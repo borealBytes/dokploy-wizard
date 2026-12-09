@@ -144,6 +144,7 @@ class DokployCoderBackend:
         gitea_hostname: str = "",
         filex_hostname: str = "",
         filex_shared_folders: str = "",
+        workspace_sudo_password: bool = False,
         litellm_admin_api: LiteLLMAdminApi | None = None,
         state_dir: Path = Path(".dokploy-wizard-state"),
         client: DokployCoderApi | None = None,
@@ -202,6 +203,10 @@ class DokployCoderBackend:
         # group membership. The raw string is passed through (the lane parses
         # it with the same fallbacks as `parse_shared_folders`).
         self._filex_shared_folders = filex_shared_folders or FILEX_SHARED_FOLDERS_DEFAULT
+        # ADR 0019: default-OFF typed-sudo toggle. Off (the doctrine) means no
+        # stack password anywhere in the bake; on bakes it once so the boot
+        # lane can chpasswd + flip sudoers and pipe the value it holds.
+        self._workspace_sudo_password = bool(workspace_sudo_password)
         self._litellm_admin_api = litellm_admin_api
         self._state_dir = state_dir
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
@@ -584,14 +589,21 @@ class DokployCoderBackend:
                     "__DOKPLOY_WIZARD_GITEA_ACCOUNT_PASSWORD__": _shell_double_quote_escape(
                         self._admin_password or "ChangeMeSoon"
                     ),
-                    "__DOKPLOY_WIZARD_OPENCODE_SERVER_PASSWORD__": _shell_double_quote_escape(
-                        self._admin_password or "ChangeMeSoon"
+                    # ADR 0019 eviction: the tile passwords (OpenCode serve,
+                    # Hermes webapp basic auth) are GONE from the bake — the
+                    # tiles are click-through (session in = logged in; the
+                    # webapp pair is a boot-derived machine secret). The one
+                    # way a human secret re-enters a workspace is the opt-in
+                    # typed-sudo toggle: the stack password rides the bake
+                    # ONLY while WORKSPACE_SUDO_PASSWORD=1, and never at all
+                    # when it is off (verification 24's grep-assert).
+                    "__DOKPLOY_WIZARD_WORKSPACE_SUDO_PASSWORD__": (
+                        "1" if self._workspace_sudo_password else "0"
                     ),
-                    # The official webapp signs in with the same admin password: the
-                    # tile is opened in a browser, where a second distinct secret is
-                    # one more thing to lose.
-                    "__DOKPLOY_WIZARD_HERMES_WEBAPP_PASSWORD__": _shell_double_quote_escape(
-                        self._admin_password or "ChangeMeSoon"
+                    "__DOKPLOY_WIZARD_SUDO_PASSWORD__": (
+                        _shell_double_quote_escape(self._admin_password or "ChangeMeSoon")
+                        if self._workspace_sudo_password
+                        else ""
                     ),
                     # Only this template needs the newer channel: the Webapp artifact it
                     # serves does not exist on the release channel, and the other Hermes

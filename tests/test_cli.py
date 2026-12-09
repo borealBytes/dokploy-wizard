@@ -1882,6 +1882,8 @@ def test_build_coder_backend_uses_litellm_virtual_key_for_hermes(
             "CODER_COLLABORATOR_PASSWORD_DEMO": "PropPw",
             # ADR 0018: the raw folder:group map rides to both backends.
             "FILEX_SHARED_FOLDERS": "Files:team,lab:scientists",
+            # ADR 0019: the default-OFF typed-sudo toggle.
+            "WORKSPACE_SUDO_PASSWORD": "1",
         },
     )
     desired_state = resolve_desired_state(raw_env)
@@ -1909,6 +1911,7 @@ def test_build_coder_backend_uses_litellm_virtual_key_for_hermes(
     assert captured["client"] is sentinel_client
     assert captured["collaborator_passwords"] == {"demo": "PropPw"}
     assert captured["filex_shared_folders"] == "Files:team,lab:scientists"
+    assert captured["workspace_sudo_password"] is True
 
 
 def test_install_persists_post_auth_target_before_later_failure(

@@ -65,6 +65,32 @@ resource "coder_agent" "main" {
       _SUDO="sudo"
     fi
 
+    # ADR 0019: the workspace ships passwordless sudo, as doctrine, not as an
+    # accident of the base image — the trust boundary is the Coder session
+    # (soon: Casdoor), the box is the person's own single-tenant machine, and
+    # a sudo password there is ceremony with a drift vector (the mailson
+    # disease: a local credential nothing manages). The WORKSPACE_SUDO_PASSWORD=1
+    # variant opts back in: chpasswd to the stack password, a sudoers drop-in
+    # that sorts AFTER the base image's `nopasswd` file (99- would not: digits
+    # sort before letters and the LAST match wins — measured sudoers ordering),
+    # and every privileged step below pipes the value the script already
+    # holds. With the flag off the stack password never enters this bake at
+    # all — verification 24 greps exactly that.
+    DOKPLOY_WIZARD_WORKSPACE_SUDO_PASSWORD="__DOKPLOY_WIZARD_WORKSPACE_SUDO_PASSWORD__"
+    DOKPLOY_WIZARD_SUDO_PASSWORD="__DOKPLOY_WIZARD_SUDO_PASSWORD__"
+    if [ "$DOKPLOY_WIZARD_WORKSPACE_SUDO_PASSWORD" = "1" ] && [ -n "$DOKPLOY_WIZARD_SUDO_PASSWORD" ]; then
+      _WIZ_SUDO_PW="$DOKPLOY_WIZARD_SUDO_PASSWORD"
+      if printf 'coder:%s\n' "$_WIZ_SUDO_PW" | command sudo -n chpasswd 2>/dev/null \
+         && printf 'coder ALL=(ALL) ALL\n' | command sudo -n tee /etc/sudoers.d/zz-dokploy-wizard-sudo >/dev/null 2>&1 \
+         && command sudo -n visudo -c -f /etc/sudoers.d/zz-dokploy-wizard-sudo >/dev/null 2>&1; then
+        _SUDO() { printf '%s\n' "$_WIZ_SUDO_PW" | command sudo -S -p '' "$@"; }
+      else
+        # A half-flipped box must still boot: keep NOPASSWD and say so.
+        command sudo -n rm -f /etc/sudoers.d/zz-dokploy-wizard-sudo 2>/dev/null || true
+        echo "dokploy-wizard: sudo password flip refused; staying passwordless this boot" >&2
+      fi
+    fi
+
     $_SUDO apt-get update -q
     $_SUDO apt-get install -y curl git ca-certificates wget btop python3 fuse3
 
@@ -130,6 +156,34 @@ resource "coder_agent" "main" {
     command -v pi
     pi --version
     bash -lc 'command -v pi && pi --version'
+
+    # ADR 0019 toolchain: gh (GitHub), tea (Gitea), wrangler (Cloudflare).
+    # Convenience, not load-bearing — every install failure is a stderr note,
+    # never a dead boot. Commit J moves this whole ladder into the baked base
+    # image; until then it installs idempotently per boot.
+    if ! command -v gh >/dev/null 2>&1; then
+      {
+        curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+          | $_SUDO tee /usr/share/keyrings/githubcli-archive-keyring.gpg >/dev/null
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+          | $_SUDO tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+        $_SUDO apt-get update -q
+        $_SUDO apt-get install -y gh
+      } >/dev/null 2>&1 || echo "dokploy-wizard: gh install failed; continuing without it" >&2
+    fi
+    if ! command -v tea >/dev/null 2>&1; then
+      # dl.gitea.com is tea's own release CDN (gitea.com/gitea/tea publishes
+      # there); route unverified at this pin, so a miss is a note, not a crash.
+      if curl -fsSL -o /tmp/tea "https://dl.gitea.com/tea/latest/tea-linux-amd64"; then
+        $_SUDO install -m 0755 /tmp/tea /usr/local/bin/tea
+      else
+        echo "dokploy-wizard: tea download refused; continuing without it" >&2
+      fi
+      rm -f /tmp/tea
+    fi
+    if ! command -v wrangler >/dev/null 2>&1; then
+      pnpm add -g wrangler >/dev/null 2>&1 || echo "dokploy-wizard: wrangler install failed; continuing without it" >&2
+    fi
 
     export HERMES_HOME=/home/coder/.hermes
     export HERMES_INSTALL_DIR=/home/coder/.hermes/hermes-agent
@@ -931,7 +985,8 @@ HELPER
     # admin-API create verifies and primaries the email instantly (measured),
     # so it works as a login identifier from the first second and the wizard
     # never needs a synthetic domain. Create-time password is the stack admin
-    # password (same choice as the OpenCode server and Hermes webapp), but the
+    # password (one credential across the human surfaces until 0016's declared
+    # passwords or Casdoor federation replace it), but the
     # every-boot re-sync is admin-login-only: personal accounts keep whatever
     # password their owner sets. The change-password
     # flag is OFF because a pending must-change turns every basic-auth API
@@ -970,9 +1025,10 @@ HELPER
       # stack admin secret on every boot; everyone else keeps the personal
       # password they were seeded with (their Coder login is theirs to change).
       export DOKPLOY_GT_ADMIN_LOGIN="__DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN__"
-      # The person signs in with the stack admin password — the same choice
-      # the OpenCode server and Hermes webapp tiles make: one operator
-      # credential, not a second secret to lose. Wizard-owned accounts get
+      # The person signs in with the stack admin password — one operator
+      # credential across the human-facing surfaces, not a second secret to
+      # lose (ADR 0016 replaces it per person when declared; the TILES no
+      # longer carry it at all, ADR 0019). Wizard-owned accounts get
       # the password re-synced every boot only for the deployer's own login;
       # everyone else's personal password survives, and a manual account that
       # owns the name keeps its own (email-mismatch guard below).
@@ -1281,6 +1337,55 @@ if host and isinstance(repo, dict) and repo.get("empty"):
         note("seeded '" + demo + "' with an initial commit over SSH")
     elif seeded:
         note("warning: '" + demo + "' seed push failed; the empty repo is ready to use")
+
+# 6) CLI auto-auth (ADR 0019): a per-(user, workspace) API token behind the
+#    tea config and the git credential store, so tea and HTTPS pushes are
+#    born signed in. It mints through the OWNER door (a token belongs to the
+#    person). Name-match replace: a token's raw value shows exactly once at
+#    creation, so a stale row the lane cannot prove is replaced, not trusted.
+#    First-measure posture: a refusal is one note; the SSH lane above stands
+#    on its own either way.
+if host:
+    token_name = "wizard-" + title
+    status, tokens = call("GET", "/api/v1/users/tokens", owner_basic)
+    for row in (tokens if isinstance(tokens, list) else []):
+        if isinstance(row, dict) and row.get("name") == token_name:
+            call("DELETE", "/api/v1/users/tokens/%s" % row.get("id"), owner_basic)
+    status, minted = call(
+        "POST", "/api/v1/users/tokens", owner_basic,
+        {"name": token_name, "scopes": ["write:repository", "read:user"]},
+    )
+    secret = ""
+    if isinstance(minted, dict):
+        secret = str(minted.get("sha1Token") or minted.get("token") or "")
+    if status in (200, 201) and secret:
+        tea_dir = os.path.expanduser("~/.config/tea")
+        os.makedirs(tea_dir, exist_ok=True)
+        tea_path = os.path.join(tea_dir, "config.yml")
+        with open(tea_path, "w", encoding="utf-8") as handle:
+            handle.write("giteas:\n")
+            handle.write("  " + host + ":\n")
+            handle.write("    url: https://" + host + "\n")
+            handle.write("    tokens:\n")
+            handle.write("      " + token_name + ": " + secret + "\n")
+            handle.write("defaults:\n  gitea:\n    default: " + host + "\n")
+        os.chmod(tea_path, 0o600)
+        cred_path = os.path.expanduser("~/.git-credentials")
+        try:
+            with open(cred_path, encoding="utf-8") as handle:
+                kept = [line for line in handle.read().splitlines() if ("@" + host) not in line]
+        except FileNotFoundError:
+            kept = []
+        kept.append("https://" + login + ":" + secret + "@" + host)
+        with open(cred_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(kept) + "\n")
+        os.chmod(cred_path, 0o600)
+        subprocess.run(["git", "config", "--global", "credential.helper", "store"], check=False)
+        note("signed tea and git into gitea as '" + login + "'")
+    elif status == 401:
+        note("skipped cli auto-auth: basic auth refused (password changed outside the lane?)")
+    else:
+        note("warning: gitea token mint refused (HTTP %s); cli auto-auth skipped" % status)
 note("ready: git over the 'gitea' host alias clones as '" + title + "'")
 GITEAPROV
       ) > /tmp/gitea-identity.log 2>&1 &
@@ -1796,22 +1901,15 @@ PY
 
     OPENCODE_WEB_PORT=4096
 
-    # opencode serve mints a random server password every boot, which kills
-    # browser pairings on every restart. The wizard seeds a stable password
-    # (the stack admin password) into the persistent home volume; browsers
-    # connect with server URL + this password, and the pairing survives
-    # rebuilds. Override per workspace by editing the file and restarting
-    # the serve process.
-    OPENCODE_SERVER_PW_FILE=/home/coder/.local/share/dokploy/opencode-server-password
-    # A released build shipped this file holding an unreplaced replacement token, because
-    # an unreplaced token breaks no Terraform plan: it silently became the serve password.
-    # Rewrite exactly those files; a password someone chose by hand is left alone.
-    if [ ! -s "$OPENCODE_SERVER_PW_FILE" ] || grep -q '__DOKPLOY_WIZARD_' "$OPENCODE_SERVER_PW_FILE"; then
-      mkdir -p "$(dirname "$OPENCODE_SERVER_PW_FILE")"
-      printf '%s' "__DOKPLOY_WIZARD_OPENCODE_SERVER_PASSWORD__" > "$OPENCODE_SERVER_PW_FILE"
-    fi
-    export OPENCODE_SERVER_PASSWORD="$(cat "$OPENCODE_SERVER_PW_FILE")"
-
+    # ADR 0019: no serve password. opencode mints a random one per boot and
+    # pairs clients against it; the browser that arrives through this tile is
+    # ALREADY past the only gate that matters — share=owner on a loopback bind
+    # behind the Coder proxy behind Cloudflare Access, the same perimeter VS
+    # Code Web trusts for years. A baked shared password here was one operator
+    # credential sitting in every collaborator's home volume to guard a port
+    # no other human can reach, so it is deleted, and the tile is
+    # click-through: session in = logged in. The pre-0019 password file stays
+    # on old volumes, unread by anything.
     nohup opencode serve --hostname 127.0.0.1 --port "$OPENCODE_WEB_PORT" >/tmp/opencode-web.log 2>&1 &
 
     NESQ_DIR=/home/coder/.cache/hermes-webui-src
@@ -2291,7 +2389,36 @@ fi
 # so a volume built when this was a fixed word has to follow the owner's name. The
 # password and signing secret below are the opposite case and stay as they are.
 upsert_env HERMES_DASHBOARD_BASIC_AUTH_USERNAME "$HERMES_WEBAPP_BASIC_AUTH_USERNAME"
-upsert_env_if_unset HERMES_DASHBOARD_BASIC_AUTH_PASSWORD "__DOKPLOY_WIZARD_HERMES_WEBAPP_PASSWORD__"
+# ADR 0019 eviction: the basic-auth password is a per-workspace MACHINE
+# secret, never the admin password (which is exactly the point — the tile's
+# real sign-in is the sessionStorage grant the front injects below; this pair
+# exists so a non-loopback bind can never serve an open dashboard, and it
+# should name the machine, not the operator). Source of truth: a 0600 file on
+# the home volume. Migration: an existing env value is adopted once unless it
+# is the stale baked marker; with nothing to adopt, derive from the wizard's
+# issuer key (same deterministic trick as the LiteLLM mint: stable across
+# rebuilds, unique per workspace) and fall back to a urandom draw when no
+# issuer exists.
+HERMES_WEBAPP_SECRET_FILE=/home/coder/.local/share/dokploy/hermes-webapp-machine-secret
+mkdir -p "$(dirname "$HERMES_WEBAPP_SECRET_FILE")"
+if [ ! -s "$HERMES_WEBAPP_SECRET_FILE" ]; then
+  HERMES_WEBAPP_CURRENT="$(grep '^HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=' "$HERMES_HOME/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+  case "$HERMES_WEBAPP_CURRENT" in
+    "") ;;
+    '__DOKPLOY_WIZARD_HERMES_WEBAPP_PASSWORD__') ;;
+    *) printf '%s' "$HERMES_WEBAPP_CURRENT" > "$HERMES_WEBAPP_SECRET_FILE" ;;
+  esac
+  if [ ! -s "$HERMES_WEBAPP_SECRET_FILE" ]; then
+    if [ -n "$${DOKPLOY_WIZARD_LITELLM_ISSUER_KEY:-}" ] \
+       && [ "$DOKPLOY_WIZARD_LITELLM_ISSUER_KEY" != "$DOKPLOY_WIZARD_LITELLM_ISSUER_KEY_SENTINEL" ]; then
+      printf '%s' "webapp-$(printf '%s' "$DOKPLOY_WIZARD_LITELLM_ISSUER_KEY:${data.coder_workspace_owner.me.name}-${data.coder_workspace.me.name}-webapp" | sha256sum | cut -c1-40)" > "$HERMES_WEBAPP_SECRET_FILE"
+    else
+      head -c 24 /dev/urandom | base64 | tr -d '\n=' > "$HERMES_WEBAPP_SECRET_FILE"
+    fi
+  fi
+fi
+chmod 600 "$HERMES_WEBAPP_SECRET_FILE"
+upsert_env HERMES_DASHBOARD_BASIC_AUTH_PASSWORD "$(cat "$HERMES_WEBAPP_SECRET_FILE")"
 # An empty secret mints a new signing key on every boot and logs every session out on
 # each restart, so the first boot's secret is kept for the life of the volume.
 upsert_env_if_unset HERMES_DASHBOARD_BASIC_AUTH_SECRET "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"

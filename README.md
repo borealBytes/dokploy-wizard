@@ -520,7 +520,22 @@ That default template installs:
 - `opencode`
 - `pi` (Pi coding agent CLI)
 - `zellij`
+- `gh` (GitHub CLI), `tea` (Gitea CLI), `wrangler` (Cloudflare CLI)
 - `fuse3` (for the storage mounts below)
+
+**Tiles are click-through, and no human secret lives in a workspace**
+(ADR 0019): the OpenCode web tile carries no serve password (loopback bind +
+`share = "owner"` means the Coder session is the gate, exactly what VS Code
+Web has always relied on), and the Hermes Desktop webapp's basic-auth pair is
+a per-workspace machine secret — issuer-derived at boot, stored 0600 on the
+home volume, never typed, never shared. The same pass gives `tea` and the git
+credential store a per-(user, workspace) Gitea API token, so CLI work is born
+signed in. Sudo is passwordless for everyone, stated as doctrine: the trust
+boundary is the Coder session (→ Casdoor), and the workspace is the person's
+own single-tenant machine. If you want typed elevation on your own box,
+`WORKSPACE_SUDO_PASSWORD=1` flips sudoers and sets the account password at
+boot — and that opt-in is the *only* way the stack password ever re-enters a
+workspace bake (with the flag off, grep for it finds nothing anywhere).
 
 When the FileX pack is enabled, every workspace gets its **storage surfaces**:
 a personal folder at **`~/private`** — mounted automatically for everyone

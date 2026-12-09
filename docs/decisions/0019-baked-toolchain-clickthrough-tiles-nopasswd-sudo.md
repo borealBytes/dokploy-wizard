@@ -1,6 +1,6 @@
 # 0019. Workspace toolchain baked; tiles click-through; NOPASSWD sudo
 
-- **Status:** Proposed → **Accepted with commit C**
+- **Status:** **Accepted** (ladder rung C, `feature/casdoor-idp`; the baked base image arrives with rung J)
 - **Decided:** 2026-12-08/09 (owner + measurements)
 - **Implementing commits:** ladder **C** (+**J** for the baked base image)
 - **Extends:** 0004

@@ -229,12 +229,30 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
     ).read_text(encoding="utf-8")
 
     assert 'nohup opencode serve --hostname 127.0.0.1 --port "$OPENCODE_WEB_PORT"' in template
-    # A stable serve password (seeded from the stack admin password) keeps
-    # browser connections alive across rebuilds; serve otherwise randomizes
-    # the password every boot.
-    assert "OPENCODE_SERVER_PASSWORD=\"$(cat \"$OPENCODE_SERVER_PW_FILE\")\"" in template
-    assert "/home/coder/.local/share/dokploy/opencode-server-password" in template
-    assert "__DOKPLOY_WIZARD_OPENCODE_SERVER_PASSWORD__" in template
+    # ADR 0019 eviction: the serve password is GONE (the password file, the
+    # export, and the bake marker with it). The tile's gate is the Coder
+    # session (share=owner + loopback bind), so a baked shared password only
+    # parked the operator's credential in every collaborator's home volume.
+    assert "OPENCODE_SERVER_PASSWORD" not in template
+    assert "opencode-server-password" not in template
+    assert "__DOKPLOY_WIZARD_OPENCODE_SERVER_PASSWORD__" not in template
+    # ADR 0019 click-through covers the webapp too: its basic-auth pair is a
+    # per-workspace machine secret (issuer-derived when the issuer rides the
+    # bake, urandom otherwise), never a baked human password.
+    assert "hermes-webapp-machine-secret" in template
+    # The marker survives at exactly ONE site: the case pattern that
+    # recognizes a stale baked value sitting in an old volume's .env.
+    assert template.count("__DOKPLOY_WIZARD_HERMES_WEBAPP_PASSWORD__") == 1
+    # ADR 0019 doctrine + toggle: passwordless sudo is stated, the typed
+    # variant is the default-OFF opt-in, and the drop-in sorts AFTER the base
+    # image's `nopasswd` file (last match wins — measured sudoers ordering).
+    assert "/etc/sudoers.d/zz-dokploy-wizard-sudo" in template
+    assert '"__DOKPLOY_WIZARD_WORKSPACE_SUDO_PASSWORD__"' in template
+    assert '"__DOKPLOY_WIZARD_SUDO_PASSWORD__"' in template
+    # ADR 0019 toolchain: gh, tea, and wrangler install idempotently (commit J
+    # bakes them); failures are notes, never a dead boot.
+    for tool in ("command -v gh", "command -v tea", "command -v wrangler"):
+        assert tool in template
     # opencode serve v2 has no base-path support: the app must ride the coder
     # wildcard host at an origin root, never behind a mounted-path proxy.
     assert "subdomain    = true" in template
@@ -521,14 +539,25 @@ def test_retired_template_names_cover_removed_templates() -> None:
     )
 
 
-def test_stable_serve_password_self_heals_a_placeholder_left_by_an_older_build() -> None:
-    # A replacement token that is never replaced does not fail a plan: the literal
-    # string becomes the password, which is exactly what one released build shipped
-    # (the stored file was 43 bytes, the length of the token). Workspaces keep that
-    # file across rebuilds, so the block has to recognize and rewrite it.
-    for name in ("default-ubuntu-vscode-hermes-desktop",):
-        template = Path(f"templates/coder/{name}/main.tf").read_text(encoding="utf-8")
-        assert "grep -q '__DOKPLOY_WIZARD_' \"$OPENCODE_SERVER_PW_FILE\"" in template
+def test_tile_secrets_are_machine_held_and_the_stale_bake_self_heals() -> None:
+    # ADR 0019: the serve-password block is gone (its file, export, and marker
+    # with it). The webapp basic-auth pair comes from a 0600 machine-secret
+    # file; a pre-0019 volume's value is ADOPTED into the file exactly once —
+    # unless it is the stale literal marker, which a never-replaced token
+    # produced on old builds (that lesson stays, moved from the deleted opencode
+    # block to the one password that still has a stored value).
+    template = Path(
+        "templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf"
+    ).read_text(encoding="utf-8")
+    assert "$OPENCODE_SERVER_PW_FILE" not in template
+    assert "chmod 600 \"$HERMES_WEBAPP_SECRET_FILE\"" in template
+    # The marker case pattern refuses adoption; anything else real is adopted.
+    assert "'__DOKPLOY_WIZARD_HERMES_WEBAPP_PASSWORD__') ;; "in template.replace("\n", " ")
+    # No issuer on the bake means the first boot draws its own secret.
+    assert "head -c 24 /dev/urandom" in template
+    # Issuer present means the same derivation trick as the LiteLLM mint.
+    assert "$DOKPLOY_WIZARD_LITELLM_ISSUER_KEY:$" in template.replace("KEY:", "KEY:$")
+    assert "-webapp\" | sha256sum | cut -c1-40" in template
 
 
 def test_hermes_desktop_template_drives_commands_the_cli_actually_ships() -> None:
@@ -889,12 +918,14 @@ def test_ensure_application_ready_reseeds_templates_for_healthy_existing_coder(
     assert notes == ("Seeded default Coder template 'ubuntu-vscode-hermes-desktop'.",)
     consolidated_replacements = template_replacements_by_name[coder_module._default_template_name()]
     assert consolidated_replacements["__DOKPLOY_WIZARD_CODER_PUBLIC_ORIGIN__"] == "https://coder.example.com"
-    assert consolidated_replacements["__DOKPLOY_WIZARD_OPENCODE_SERVER_PASSWORD__"] == "ChangeMeSoon"
+    # ADR 0019: with the toggle off (this backend's default) the sudo marker
+    # says "0" and the stack password does not appear in the bake at all.
+    assert consolidated_replacements["__DOKPLOY_WIZARD_WORKSPACE_SUDO_PASSWORD__"] == "0"
+    assert consolidated_replacements["__DOKPLOY_WIZARD_SUDO_PASSWORD__"] == ""
     assert consolidated_replacements["__DOKPLOY_WIZARD_SHARED_NETWORK_NAME__"] == "wizard-stack-shared"
     assert consolidated_replacements["__DOKPLOY_WIZARD_LITELLM_FALLBACK_MODELS_JSON__"] == (
         _expected_coder_fallback_models_json_escaped()
     )
-    assert "__DOKPLOY_WIZARD_HERMES_WEBAPP_PASSWORD__" in consolidated_replacements
     # The collapse means one dict, so a stale predecessor must not sneak back in.
     assert set(template_replacements_by_name) == {coder_module._default_template_name()}
     assert "ubuntu-vscode-openwork" not in template_replacements_by_name
@@ -3042,11 +3073,11 @@ def test_ensure_application_ready_bootstraps_first_user_with_shared_admin_creden
         # app hostname itself and the dashboard accepts any Host (measured on the box),
         # so this template gets the Coder origin for the community WebUI and nothing more.
         "__DOKPLOY_WIZARD_CODER_PUBLIC_ORIGIN__": "https://coder.example.com",
-        # Both tokens: the clone kept the opencode serve password from its parent and
-        # added the webapp sign-in password. An unreplaced token fails nothing — it
-        # silently becomes the literal password.
-        "__DOKPLOY_WIZARD_HERMES_WEBAPP_PASSWORD__": "ChangeMeSoon",
-        "__DOKPLOY_WIZARD_OPENCODE_SERVER_PASSWORD__": "ChangeMeSoon",
+        # ADR 0019: no tile passwords anymore (they were the shared crown-
+        # jewel secret in every collaborator's workspace file). The typed-sudo
+        # toggle rides here alone, off by default with an empty password bake.
+        "__DOKPLOY_WIZARD_WORKSPACE_SUDO_PASSWORD__": "0",
+        "__DOKPLOY_WIZARD_SUDO_PASSWORD__": "",
         # The browser-hosted Desktop has not shipped in a release, so this template
         # installs the channel that carries it. Only this one: an unreleased channel is
         # not a decision to make on behalf of the other Hermes templates.
@@ -4648,6 +4679,33 @@ def test_filex_shared_folders_default_and_configured_reach_the_marker() -> None:
         "Files:team,lab:scientists"
     )
     assert build()._filex_shared_folders == "Files:team"
+
+
+def test_workspace_sudo_password_defaults_off() -> None:
+    # ADR 0019: the toggle arrives as a bool from the cli (which parses the
+    # env spelling); off is the doctrine and the full-map pin proves off
+    # bakes "0" plus an empty password. The box checklist (verification 25)
+    # exercises the on-variant end to end.
+    def build(**extra: object) -> coder_module.DokployCoderBackend:
+        return coder_module.DokployCoderBackend(
+            api_url="https://dokploy.example.com/api",
+            api_key="key",
+            stack_name="wizard-stack",
+            hostname="coder.example.com",
+            wildcard_hostname="*.coder.example.com",
+            admin_email="admin@example.com",
+            admin_password="ChangeMeSoon",
+            postgres_service_name="wizard-stack-coder-postgres",
+            postgres=SharedPostgresAllocation(
+                database_name="wizard_stack_coder",
+                user_name="wizard_stack_coder",
+                password_secret_ref="wizard-stack-coder-postgres-password",
+            ),
+            **extra,
+        )
+
+    assert build()._workspace_sudo_password is False
+    assert build(workspace_sudo_password=True)._workspace_sudo_password is True
 
 
 def test_storage_surface_mount_lane_is_baked_into_the_template() -> None:

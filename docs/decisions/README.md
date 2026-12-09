@@ -48,8 +48,8 @@ commits, not from memory.
 
 ### On the `feature/casdoor-idp` ladder (Accepted when the rung lands)
 
-Rungs **A** and **B** have landed; the records for those rungs carry
-`Accepted` status below (rung B covers 0018).
+Rungs **A**, **B**, and **C** have landed; their records carry `Accepted`
+status below.
 
 | # | Title | Ladder rung | Notes |
 |---|---|---|---|
@@ -57,7 +57,7 @@ Rungs **A** and **B** have landed; the records for those rungs carry
 | [0017](0017-litellm-keys-carry-full-person-identity.md) | Every LiteLLM key carries the identity tuple | **A** ✅ Accepted | Completes 0010; sweep backfills without a reboot |
 | [0025](0025-openmerge-me-reference-box-two-path-validation.md) | openmerge.me reference box; two-path validation; prod frozen | **A** ✅ Accepted | Effective immediately |
 | [0018](0018-private-by-default-shared-by-optin.md) | `~/private` all; `~/shared` group-gated, default OFF | **B** ✅ Accepted | Extends 0012 |
-| [0019](0019-baked-toolchain-clickthrough-tiles-nopasswd-sudo.md) | Baked toolchain; click-through tiles; NOPASSWD sudo | **C** (+J) | Admin password evicted from workspace bakes |
+| [0019](0019-baked-toolchain-clickthrough-tiles-nopasswd-sudo.md) | Baked toolchain; click-through tiles; NOPASSWD sudo | **C** ✅ Accepted (+J) | Admin password evicted from workspace bakes |
 | [0020](0020-casdoor-shared-core-identity-provider.md) | Casdoor as shared-core identity provider | **D** (seed incl. signup-OFF/MFA/Google+GitHub lands at **E**) | Dokploy → Casdoor → everything else |
 | [0021](0021-federation-rollout-and-roster-pivot.md) | Surface flips, roster pivot, silent password carryover | **F** | Revises 0008 |
 | [0022](0022-gitea-actions-and-web-deployers-gate.md) | Gitea Actions; publishing = `web-deployers` group | **H** | Extends 0013 |

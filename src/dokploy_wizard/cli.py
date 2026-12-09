@@ -2548,6 +2548,10 @@ def _build_coder_backend(
         filex_hostname=desired_state.hostnames.get("filex") or "",
         # ADR 0018: the folder:group map baked into the template mount lane.
         filex_shared_folders=raw_env.values.get("FILEX_SHARED_FOLDERS", ""),
+        # ADR 0019: default-OFF typed-sudo variant (the bake carries the stack
+        # password only when this is on).
+        workspace_sudo_password=raw_env.values.get("WORKSPACE_SUDO_PASSWORD", "").strip().lower()
+        in {"1", "true", "yes"},
         litellm_admin_api=LiteLLMAdminClient(
             api_url="http://127.0.0.1:4000",
             master_key=litellm_generated_keys.master_key,
