@@ -546,6 +546,9 @@ class DokploySharedCoreBackend:
                 generated_keys=self._litellm_generated_keys.virtual_keys,
                 consumer_model_allowlists=self._litellm_consumer_model_allowlists,
                 workspace_key_policy=self._litellm_workspace_key_policy,
+                # ADR 0017: the deployer the service keys act on behalf of —
+                # every wizard key carries the owner tuple from this pass on.
+                owner_email=_optional_value(self._litellm_env, "DOKPLOY_ADMIN_EMAIL"),
             )
         except Exception as error:
             raise SharedCoreError(str(error)) from error

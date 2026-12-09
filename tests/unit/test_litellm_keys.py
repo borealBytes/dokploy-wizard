@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -40,7 +40,11 @@ from dokploy_wizard.state.models import (
 )
 from tests.helpers.litellm_group_fakes import LiteLLMGroupApiStub
 
-_MANAGED_METADATA = {"consumer": "coder-hermes", "managed_by": "dokploy-wizard"}
+_MANAGED_METADATA = {
+    "consumer": "coder-hermes",
+    "service": "coder-hermes",
+    "managed_by": "dokploy-wizard",
+}
 _EXPECTED_LITELLM_CONSUMERS = {
     "coder-hermes",
     # Not a chat consumer: the scoped key every Coder workspace mints its own
@@ -259,6 +263,7 @@ class FakeLiteLLMAdminApi(LiteLLMGroupApiStub):
         self._keys = {key.key_alias: key for key in keys}
         self.fail_create_key_for = fail_create_key_for
         self.created_teams: list[LiteLLMTeamRecord] = []
+        self.created_team_requests: list[dict[str, object]] = []
         self.created_keys: list[LiteLLMVirtualKeyRecord] = []
         self.created_key_routes: dict[str, tuple[str, ...] | None] = {}
         self.deleted_team_ids: list[str] = []
@@ -279,15 +284,24 @@ class FakeLiteLLMAdminApi(LiteLLMGroupApiStub):
         team_alias: str,
         models: tuple[str, ...],
         metadata: Mapping[str, object] | None = None,
+        team_id: str | None = None,
+        members: Sequence[Mapping[str, object]] = (),
     ) -> LiteLLMTeamRecord:
         team = LiteLLMTeamRecord(
-            team_id=f"team-{team_alias}",
+            team_id=team_id or f"team-{team_alias}",
             team_alias=team_alias,
             models=models,
             metadata=dict(metadata or {}),
         )
         self._teams[team_alias] = team
         self.created_teams.append(team)
+        self.created_team_requests.append(
+            {
+                "team_alias": team_alias,
+                "team_id": team_id,
+                "members": [dict(member) for member in members],
+            }
+        )
         return team
 
     def update_team(
@@ -409,6 +423,7 @@ def test_existing_virtual_key_is_reused_and_missing_key_is_created() -> None:
                     "local-model.internal/unsloth-active",
                     "openrouter/anthropic/claude-3.5-sonnet",
                 ),
+                metadata=_MANAGED_METADATA,
             ),
         ),
     )
@@ -440,7 +455,11 @@ def test_existing_virtual_key_is_reused_and_missing_key_is_created() -> None:
                 "local-model.internal/unsloth-active",
                 "openrouter/anthropic/claude-3.5-sonnet",
             ),
-            metadata={"consumer": "coder-kdense", "managed_by": "dokploy-wizard"},
+            metadata={
+                    "consumer": "coder-kdense",
+                    "service": "coder-kdense",
+                    "managed_by": "dokploy-wizard",
+                },
         )
     ]
     assert reconciled["coder-hermes"].key == "existing-coder-hermes-key"
@@ -500,7 +519,7 @@ def test_reconcile_virtual_keys_creates_model_restricted_consumer_key_without_pr
             team_id="team-coder-hermes",
             team_alias="coder-hermes",
             models=("openrouter/hunter-alpha", "local-model.internal/unsloth-active"),
-            metadata={"consumer": "coder-hermes", "managed_by": "dokploy-wizard"},
+            metadata=_MANAGED_METADATA,
         )
     ]
     assert api.created_keys == [
@@ -509,7 +528,7 @@ def test_reconcile_virtual_keys_creates_model_restricted_consumer_key_without_pr
             key_alias="coder-hermes",
             team_id="team-coder-hermes",
             models=("openrouter/hunter-alpha", "local-model.internal/unsloth-active"),
-            metadata={"consumer": "coder-hermes", "managed_by": "dokploy-wizard"},
+            metadata=_MANAGED_METADATA,
         )
     ]
     assert reconciled["coder-hermes"].key == "sk-litellm-coder-hermes-test"
@@ -803,7 +822,11 @@ def test_reconcile_virtual_keys_fails_closed_for_mismatched_managed_key_metadata
                 key_alias="coder-hermes",
                 team_id="team-coder-hermes",
                 models=("local-model.internal/unsloth-active",),
-                metadata={"consumer": "coder-kdense", "managed_by": "dokploy-wizard"},
+                metadata={
+                    "consumer": "coder-kdense",
+                    "service": "coder-kdense",
+                    "managed_by": "dokploy-wizard",
+                },
             ),
         ),
     )
@@ -892,7 +915,11 @@ def test_reconcile_virtual_keys_prunes_retired_managed_consumers() -> None:
                 team_id="team-coder-kdense",
                 team_alias="coder-kdense",
                 models=("local-model.internal/unsloth-active",),
-                metadata={"consumer": "coder-kdense", "managed_by": "dokploy-wizard"},
+                metadata={
+                    "consumer": "coder-kdense",
+                    "service": "coder-kdense",
+                    "managed_by": "dokploy-wizard",
+                },
             ),
             LiteLLMTeamRecord(
                 team_id="team-operator-team",
@@ -907,7 +934,11 @@ def test_reconcile_virtual_keys_prunes_retired_managed_consumers() -> None:
                 key_alias="coder-kdense",
                 team_id="team-coder-kdense",
                 models=("local-model.internal/unsloth-active",),
-                metadata={"consumer": "coder-kdense", "managed_by": "dokploy-wizard"},
+                metadata={
+                    "consumer": "coder-kdense",
+                    "service": "coder-kdense",
+                    "managed_by": "dokploy-wizard",
+                },
             ),
             LiteLLMVirtualKeyRecord(
                 key="sk-operator-key",
@@ -1365,3 +1396,232 @@ def test_workspace_key_policy_sweep_is_inert_without_issuer_material() -> None:
 
     assert api.updated_keys == []
     assert api.deleted_key_aliases == []
+
+
+# --- ADR 0017: identity tuple, personal teams, orphan report ------------------
+
+
+def test_service_keys_carry_the_owner_tuple_when_an_owner_is_configured() -> None:
+    api = FakeLiteLLMAdminApi()
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+
+    manager.reconcile_virtual_keys(
+        generated_keys={"coder-hermes": "sk-hermes"},
+        consumer_model_allowlists={"coder-hermes": ("sync/*",)},
+        owner_email="admin@example.com",
+    )
+
+    team = api.created_teams[0]
+    assert team.metadata["service"] == "coder-hermes"
+    assert team.metadata["owners"] == ["admin@example.com"]
+    key = api.created_keys[0]
+    assert key.user_id == "admin"
+    assert key.metadata["service"] == "coder-hermes"
+    assert key.metadata["owners"] == ["admin@example.com"]
+
+
+def test_identity_backfill_repairs_pre_tuple_keys_without_rotating() -> None:
+    """A standing wizard key from before the tuple converges through /key/update.
+
+    The box-state commit A meets on an upgrade (measured prod: the three
+    wizard keys, metadata without `service`): values match, so the raw token
+    never moves — only the identity fields backfill, and the next pass is
+    silent.
+    """
+    api = FakeLiteLLMAdminApi(
+        teams=(
+            LiteLLMTeamRecord(
+                team_id="team-coder-hermes",
+                team_alias="coder-hermes",
+                models=("sync/*",),
+                metadata=_MANAGED_METADATA,
+            ),
+        ),
+        keys=(
+            LiteLLMVirtualKeyRecord(
+                key="standing-key",
+                key_alias="coder-hermes",
+                team_id="team-coder-hermes",
+                models=("sync/*",),
+                metadata={"consumer": "coder-hermes", "managed_by": "dokploy-wizard"},
+            ),
+        ),
+    )
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+
+    manager.reconcile_virtual_keys(
+        generated_keys={"coder-hermes": "standing-key"},
+        consumer_model_allowlists={"coder-hermes": ("sync/*",)},
+    )
+
+    assert api.deleted_key_aliases == []
+    assert len(api.updated_keys) == 1
+    assert api.updated_keys[0].key == "standing-key"
+    assert api.updated_keys[0].metadata["service"] == "coder-hermes"
+
+    manager.reconcile_virtual_keys(
+        generated_keys={"coder-hermes": "standing-key"},
+        consumer_model_allowlists={"coder-hermes": ("sync/*",)},
+    )
+    assert len(api.updated_keys) == 1
+
+
+def test_declared_password_lock_re_upserts_quiet_rows_without_a_note() -> None:
+    """ADR 0016: the declared secret is the authority — every pass, quietly."""
+    api = UserRecordingLiteLLMApi(
+        users=(LiteLLMUserRecord("bob", "bob@example.com", "internal_user"),)
+    )
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+
+    notes = manager.ensure_user_identities(
+        (
+            LiteLLMUserAssignment(
+                user_id="bob",
+                user_email="bob@example.com",
+                user_role="internal_user",
+                password="DeclaredPw",
+                password_locked=True,
+            ),
+        )
+    )
+
+    assert notes == []
+    assert api.upserted_passwords == {"bob": "DeclaredPw"}
+
+
+def test_personal_team_is_stood_up_once_with_deterministic_identity() -> None:
+    api = UserRecordingLiteLLMApi()
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+
+    manager.ensure_user_identities((_assignment("bob", "bob@example.com", "internal_user"),))
+    # Second roster pass (the timer runs this every five minutes): the team
+    # stands, so the lane does not touch it again.
+    manager.ensure_user_identities((_assignment("bob", "bob@example.com", "internal_user"),))
+
+    assert api.created_team_requests == [
+        {
+            "team_alias": "user-bob",
+            "team_id": "user-bob",
+            "members": [{"role": "member", "user_id": "bob"}],
+        }
+    ]
+    team = api.created_teams[0]
+    assert team.metadata == {"managed_by": "dokploy-wizard", "personal_for": "bob"}
+    assert team.models == WORKSPACE_KEY_GRANTED_MODELS
+
+
+def test_personal_team_refusal_keeps_the_identity_lane_running() -> None:
+    """First-measure posture: a refused team create never fails the lane."""
+
+    class Refusing(UserRecordingLiteLLMApi):
+        def create_team(self, **kwargs: object) -> LiteLLMTeamRecord:
+            raise LiteLLMAdminError("team_id rejected")
+
+    api = Refusing()
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+
+    assignment = _assignment("bob", "bob@example.com", "internal_user")
+    notes = manager.ensure_user_identities((assignment,))
+
+    assert notes == ["Created LiteLLM user 'bob' (internal_user)."]
+
+
+def test_report_unattributed_keys_names_orphans_and_spares_the_rest() -> None:
+    api = FakeLiteLLMAdminApi(
+        keys=(
+            LiteLLMVirtualKeyRecord(
+                key="tok-orphan-hash-is-long",
+                key_alias="",
+                team_id=None,
+                models=(),
+                metadata={},
+                user_id=None,
+                token="tok-orphan-hash-is-long",
+            ),
+            LiteLLMVirtualKeyRecord(
+                key="sk-default",
+                key_alias="dash-key",
+                team_id=None,
+                models=(),
+                metadata={},
+                user_id="default_user_id",
+            ),
+            LiteLLMVirtualKeyRecord(
+                key="sk-person",
+                key_alias="coder-bob-dev",
+                team_id=None,
+                models=(),
+                metadata={"managed_by": "dokploy-wizard"},
+                user_id="bob",
+            ),
+            LiteLLMVirtualKeyRecord(
+                key="sk-other",
+                key_alias="someone-elses",
+                team_id=None,
+                models=(),
+                metadata={},
+                user_id="alice",
+            ),
+        ),
+    )
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+
+    notes = manager.report_unattributed_keys()
+
+    assert len(notes) == 1
+    assert "dash-key" in notes[0]
+    assert "tok-orph" in notes[0]
+    assert "someone-elses" not in notes[0]
+    assert "coder-bob-dev" not in notes[0]
+
+
+def test_workspace_key_policy_sweep_backfills_personal_team_and_email_metadata() -> None:
+    """ADR 0017's sweep half: the minted key's tuple completes without a reboot."""
+    issuer = "sk-litellm-coder-workspace-issuer-generated"
+    api = UserRecordingLiteLLMApi(
+        users=(LiteLLMUserRecord("guest", "guest@example.com", "internal_user"),)
+    )
+    api.create_team(
+        team_alias="user-guest",
+        models=WORKSPACE_KEY_GRANTED_MODELS,
+        metadata={"managed_by": "dokploy-wizard", "personal_for": "guest"},
+        team_id="user-guest",
+    )
+    api.create_key(
+        key="sk-stored-mint-material",
+        key_alias="coder-guest-dev",
+        team_id=None,
+        models=(WORKSPACE_KEY_DENY_MODEL,),
+        metadata={
+            "managed_by": "dokploy-wizard",
+            "coder_workspace": "dev",
+            "coder_owner": "guest",
+        },
+        user_id="guest",
+    )
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+    policy = build_litellm_workspace_key_policy(
+        allow_new_users=False, allowed_users=(), admin_email="admin@example.com"
+    )
+
+    manager.reconcile_virtual_keys(
+        generated_keys={LITELLM_WORKSPACE_ISSUER_CONSUMER: issuer},
+        consumer_model_allowlists={LITELLM_WORKSPACE_ISSUER_CONSUMER: ("sync/*",)},
+        workspace_key_policy=policy,
+    )
+
+    assert len(api.updated_keys) == 1
+    updated = api.updated_keys[0]
+    assert updated.team_id == "user-guest"
+    assert updated.metadata["casdoor_user"] == "guest@example.com"
+    # The merge keeps what the mint carried — /key/update replaces metadata
+    # wholesale, so the sweep must send the full record back.
+    assert updated.metadata["coder_workspace"] == "dev"
+    assert updated.metadata["coder_owner"] == "guest"
+
+    manager.reconcile_virtual_keys(
+        generated_keys={LITELLM_WORKSPACE_ISSUER_CONSUMER: issuer},
+        consumer_model_allowlists={LITELLM_WORKSPACE_ISSUER_CONSUMER: ("sync/*",)},
+        workspace_key_policy=policy,
+    )
+    assert len(api.updated_keys) == 1

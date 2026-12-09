@@ -1,6 +1,6 @@
 # 0025. openmerge.me is the reference box; two-path validation; showmeseewhy frozen
 
-- **Status:** Proposed → **Accepted with commit A** (process decision, effective now)
+- **Status:** **Accepted** (process decision, effective from ladder rung A)
 - **Decided:** 2026-12-09 (owner directive)
 - **Implementing:** the branch's whole validation strategy
 

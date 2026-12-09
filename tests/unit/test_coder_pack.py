@@ -2746,6 +2746,9 @@ def test_ensure_application_ready_runs_gitea_identity_sync_and_degrades_cleanly(
             "coder_users": {"clayton": "clayton@example.com"},
             # The lane seeds missing accounts too, so the stack password rides along.
             "password": "ChangeMeSoon",
+            # No CODER_COLLABORATOR_PASSWORD_* keys configured: the ADR 0016
+            # map is empty and the align pass is inert (behavior identical).
+            "collaborator_passwords": {},
         }
     ]
     if sync_failure:
@@ -3143,6 +3146,14 @@ def test_workspace_key_mint_block_is_baked_into_gateway_key_templates(template_d
     # A bare workspace name would collide across owners (Coder names are
     # unique per owner), letting a second owner's "dev" adopt the first's key.
     assert 'token = "sk-" + hashlib.sha256((issuer + ":" + label).encode()).hexdigest()[:40]' in template
+    # ADR 0017: the mint carries the person's whole identity tuple — the
+    # owner email (metadata.casdoor_user) from the workspace owner data source,
+    # and the personal team first, with a teamless retry so a not-yet- stood-up
+    # team can never push a denied owner onto the shared baked key.
+    assert 'DOKPLOY_WORKSPACE_OWNER_EMAIL="${data.coder_workspace_owner.me.email}"' in template
+    assert 'mint_metadata["casdoor_user"] = owner_email' in template
+    assert 'if with_team:\n            payload["team_id"] = "user-" + owner.lower()' in template
+    assert "mint_generate(with_team=False)" in template
     assert 'label = owner + "-" + workspace' in template
     # The identity comes from Coder itself: owner AND workspace, so LiteLLM
     # spend attributes per person and machine by construction.
@@ -4381,3 +4392,225 @@ def test_build_coder_ledger_rebuilds_identity_timer_extras() -> None:
     assert ("coder_identity_timer", "dokploy-wizard-identity.timer") in [
         (item.resource_type, item.resource_id) for item in kept.resources
     ]
+
+
+# --- ADR 0016: declared collaborator passwords --------------------------------
+
+
+def test_parse_collaborator_passwords_maps_logins_and_skips_noise() -> None:
+    declared = coder_module.parse_collaborator_passwords(
+        {
+            "CODER_COLLABORATOR_PASSWORD_MAILSON_OLIVEIRA": 'Sd!>a2N"Ctei+!7',
+            "CODER_COLLABORATOR_PASSWORD_": "empty-login-skipped",
+            "CODER_COLLABORATOR_PASSWORD_BLANK": "",
+            "DOKPLOY_ADMIN_PASSWORD": "not-a-collaborator-key",
+        }
+    )
+    assert declared == {"mailson-oliveira": 'Sd!>a2N"Ctei+!7'}
+
+
+def test_collaborator_warning_notes_flag_roster_misses() -> None:
+    notes = coder_module._collaborator_warning_notes(
+        {"typo": "x", "bob": "y"}, {"bob": "bob@example.com"}
+    )
+    assert notes == [
+        "Warning: CODER_COLLABORATOR_PASSWORD_TYPO matches no Coder user "
+        "(typo, or the person was deleted?)."
+    ]
+
+
+def test_align_coder_passwords_repairs_only_refused_logins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def fake_login(*, hostname: str, email: str, password: str) -> str:
+        if email == "carol@example.com":
+            raise coder_module._CoderHTTPError(status=401)
+        return f"session-{email}"
+
+    monkeypatch.setattr(coder_module, "_coder_login", fake_login)
+    monkeypatch.setattr(coder_module, "_coder_logout", lambda **kwargs: None)
+    monkeypatch.setattr(
+        coder_module, "_coder_user_ids", lambda **kwargs: {"carol": "uuid-carol"}
+    )
+
+    def fake_request(**kwargs: object) -> dict[str, object]:
+        calls.append((str(kwargs["method"]), str(kwargs["path"])))
+        assert kwargs["payload"] == {
+            "user_id": "uuid-carol",
+            "old_password": "",
+            "password": "Declared2",
+            "confirm_password": "Declared2",
+            "force": True,
+        }
+        return {}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    notes = coder_module._align_coder_passwords(
+        hostname="coder.example.com",
+        session_token="admin-session",
+        coder_users={"bob": "bob@example.com", "carol": "carol@example.com"},
+        collaborator_passwords={"bob": "Declared1", "carol": "Declared2"},
+    )
+
+    assert notes == ["Aligned Coder password for 'carol' to the declared collaborator password."]
+    assert calls == [("PUT", "/api/v2/users/uuid-carol/password")]
+
+
+def test_align_coder_passwords_spares_unreadable_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refusing(**kwargs: object) -> str:
+        raise coder_module._CoderHTTPError(status=503)
+
+    monkeypatch.setattr(coder_module, "_coder_login", refusing)
+
+    notes = coder_module._align_coder_passwords(
+        hostname="coder.example.com",
+        session_token="admin-session",
+        coder_users={"carol": "carol@example.com"},
+        collaborator_passwords={"carol": "Declared2"},
+    )
+
+    assert notes == ["Skipped Coder password align for 'carol': login probe answered HTTP 503."]
+
+
+def test_align_gitea_passwords_patches_refused_basic_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(coder_module, "_gitea_basic_auth_matches", lambda **kwargs: False)
+    seen: list[dict[str, object]] = []
+
+    def fake_request(**kwargs: object) -> tuple[int, object]:
+        seen.append(dict(kwargs))
+        return 200, None
+
+    monkeypatch.setattr(coder_module, "_gitea_api_request", fake_request)
+
+    notes = coder_module._align_gitea_passwords(
+        gitea_hostname="git.example.com",
+        provisioner_token="gt-token",
+        gitea_rows=[{"email": "carol@example.com", "username": "carol", "id": 3}],
+        coder_users={"carol": "carol@example.com", "bob": "bob@example.com"},
+        collaborator_passwords={"carol": "DeclaredPw", "bob": "OtherPw"},
+    )
+
+    assert notes == ["Aligned Gitea password for 'carol' to the declared collaborator password."]
+    # bob has no Gitea row in the snapshot: that is the spring lane's business.
+    assert seen[0]["path"] == "/api/v1/admin/users/carol"
+    assert seen[0]["payload"] == {"password": "DeclaredPw"}
+
+
+def test_sync_filex_identities_seeds_declared_and_aligns_drifted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_request(**kwargs: object) -> tuple[int, object]:
+        calls.append(dict(kwargs))
+        path = kwargs["path"]
+        method = kwargs["method"]
+        if method == "GET":
+            return 200, [
+                {"id": 4, "email": "carol@example.com", "username": "carol"},
+                {"id": 5, "email": "bob@example.com", "username": "bob"},
+            ]
+        if path == "/api/auth/login":
+            body = kwargs["body"]
+            assert isinstance(body, dict)
+            # The box knows only the stack password: carol's declared secret
+            # is refused (401, one strike — the measured cost of a drifted
+            # probe), which is exactly the drift signal that triggers the
+            # PATCH. bob is probed only when declared (he is not): zero
+            # strikes spent on undeclared rows.
+            return (200, {"token": "t"}) if body["password"] == "StackPw" else (401, None)
+        if path == "/api/admin/users":
+            return 201, None
+        if path == "/api/admin/users/4":
+            return 200, None
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    monkeypatch.setattr(coder_module, "_filex_api_request", fake_request)
+
+    notes = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={
+            "bob": "bob@example.com",
+            "carol": "carol@example.com",
+            "dave": "dave@example.com",
+        },
+        password="StackPw",
+        collaborator_passwords={"carol": "Pw-carol-drift", "dave": "Pw-dave-new"},
+    )
+
+    assert notes == [
+        "Created FileX account 'dave' (identity pre-flight).",
+        "Aligned FileX password for 'carol' to the declared collaborator password.",
+    ]
+    creates = [c for c in calls if c["method"] == "POST" and c["path"] == "/api/admin/users"]
+    assert creates[0]["body"] == {
+        "email": "dave@example.com",
+        "username": "dave",
+        "role": "user",
+        "password": "Pw-dave-new",
+    }
+    patches = [c for c in calls if c["method"] == "PATCH"]
+    assert patches[0]["body"] == {"password": "Pw-carol-drift"}
+    # The tokenless login POST carries no Authorization header at all.
+    logins = [c for c in calls if c["path"] == "/api/auth/login"]
+    assert len(logins) == 1  # only carol is probed; bob is undeclared, dave has no row
+
+
+def test_prestand_gitea_identities_seeds_declared_passwords(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    def fake_request(**kwargs: object) -> tuple[int, object]:
+        seen.append(dict(kwargs))
+        if kwargs["method"] == "GET":
+            return 200, []
+        return 201, {"id": 7}
+
+    monkeypatch.setattr(coder_module, "_gitea_api_request", fake_request)
+
+    notes, created = coder_module._prestand_gitea_identities(
+        gitea_hostname="git.example.com",
+        provisioner_token="gt-token",
+        coder_users={"carol": "carol@example.com"},
+        password="StackPw",
+        collaborator_passwords={"carol": "DeclaredPw"},
+    )
+
+    assert created == {"carol"}
+    assert notes == ["Created Gitea account 'carol' (identity pre-flight)."]
+    payload = seen[-1]["payload"]
+    assert isinstance(payload, dict)
+    assert payload["password"] == "DeclaredPw"
+    assert payload["must_change_password"] is False
+
+
+def test_sync_stack_identities_warns_on_unmatched_declared_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(coder_module, "_coder_login", lambda **kwargs: "session-1")
+    monkeypatch.setattr(
+        coder_module, "_coder_roster", lambda **kwargs: {"bob": "bob@example.com"}
+    )
+    monkeypatch.setattr(coder_module, "_coder_logout", lambda **kwargs: None)
+
+    notes = coder_module.sync_stack_identities(
+        coder_hostname="coder.example.com",
+        admin_email="admin@example.com",
+        admin_password="pw",
+        gitea_hostname="",
+        filex_hostname="",
+        state_dir=tmp_path,
+        collaborator_passwords={"typo": "x"},
+    )
+
+    assert any("CODER_COLLABORATOR_PASSWORD_TYPO matches no Coder user" in note for note in notes)
+    assert any("Gitea identity sync skipped" in note for note in notes)

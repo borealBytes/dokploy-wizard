@@ -142,12 +142,20 @@ class LiteLLMUserRecord:
 
 @dataclass(frozen=True)
 class LiteLLMUserAssignment:
-    """One roster person's gateway identity: login, real email, role, password."""
+    """One roster person's gateway identity: login, real email, role, password.
+
+    ``password_locked`` marks a *declared* collaborator password (ADR 0016):
+    the declared secret is the authority and the row re-upserts every pass.
+    Unlocked assignments keep the personal-password rule (measured on the
+    box): the password only rides when email or role drifts, so a person who
+    rotated their gateway password keeps it on otherwise-quiet passes.
+    """
 
     user_id: str
     user_email: str
     user_role: str
     password: str
+    password_locked: bool = False
 
 
 class LiteLLMAdminApi(Protocol):
@@ -161,6 +169,8 @@ class LiteLLMAdminApi(Protocol):
         team_alias: str,
         models: tuple[str, ...],
         metadata: Mapping[str, object] | None = None,
+        team_id: str | None = None,
+        members: Sequence[Mapping[str, object]] = (),
     ) -> LiteLLMTeamRecord: ...
 
     def update_team(
@@ -250,12 +260,19 @@ class LiteLLMAdminClient:
         team_alias: str,
         models: tuple[str, ...],
         metadata: Mapping[str, object] | None = None,
+        team_id: str | None = None,
+        members: Sequence[Mapping[str, object]] = (),
     ) -> LiteLLMTeamRecord:
-        payload = self._request_json(
-            "POST",
-            "/team/new",
-            {"team_alias": team_alias, "models": list(models), "metadata": dict(metadata or {})},
-        )
+        body: dict[str, object] = {
+            "team_alias": team_alias,
+            "models": list(models),
+            "metadata": dict(metadata or {}),
+        }
+        if team_id is not None:
+            body["team_id"] = team_id
+        if members:
+            body["members"] = [dict(member) for member in members]
+        payload = self._request_json("POST", "/team/new", body)
         return _parse_team(
             _unwrap_record_response(
                 payload,
@@ -561,16 +578,27 @@ class LiteLLMGatewayManager:
         generated_keys: Mapping[str, str],
         consumer_model_allowlists: Mapping[str, tuple[str, ...]],
         workspace_key_policy: LiteLLMWorkspaceKeyPolicy | None = None,
+        owner_email: str | None = None,
     ) -> dict[str, LiteLLMVirtualKeyRecord]:
+        """Converge every state-owned consumer key, ADR 0017's identity tuple included.
+
+        ``owner_email`` names the deployer the service keys act on behalf of:
+        every wizard key then carries ``metadata.service`` (the consumer
+        name), ``metadata.owners``, and a ``user_id`` — the UI Keys table
+        never shows a nameless wizard key again. Standing keys missing any of
+        that are repaired in place through ``/key/update`` (scope drift), not
+        churned; a raw-value drift still replaces the record as before.
+        """
         existing_teams = {team.team_alias: team for team in self._api.list_teams()}
         existing_keys = {record.key_alias: record for record in self._api.list_keys()}
         reconciled: dict[str, LiteLLMVirtualKeyRecord] = {}
+        expected_user_id = username_from_email(owner_email) if owner_email else None
         for consumer, generated_key in generated_keys.items():
             expected_models = _expected_models_for_consumer(
                 consumer,
                 consumer_model_allowlists,
             )
-            managed_metadata = _managed_metadata_for_consumer(consumer)
+            managed_metadata = _managed_metadata_for_consumer(consumer, owner_email)
             team = existing_teams.get(consumer)
             if team is None:
                 team = self._api.create_team(
@@ -607,6 +635,7 @@ class LiteLLMGatewayManager:
                     models=expected_models,
                     metadata=managed_metadata,
                     allowed_routes=key_routes,
+                    user_id=expected_user_id,
                 )
                 existing_keys[consumer] = existing_key
             else:
@@ -614,8 +643,17 @@ class LiteLLMGatewayManager:
                 key_scope_drifted = (
                     existing_key.models != expected_models or existing_key.team_id != team.team_id
                 )
+                # ADR 0017: a key minted before the identity tuple (or before
+                # an owner email was configured) is repaired in place, on the
+                # same /key/update route the model-scope drift already rode —
+                # no consumer sees a rotated token for a metadata backfill.
+                key_identity_drifted = (
+                    existing_key.metadata.get("service") != consumer
+                    or (expected_user_id is not None and existing_key.user_id != expected_user_id)
+                    or existing_key.metadata.get("owners") != managed_metadata.get("owners")
+                )
 
-                if key_value_drifted or key_scope_drifted:
+                if key_value_drifted or key_scope_drifted or key_identity_drifted:
                     _ensure_record_is_wizard_managed(
                         record_kind="key",
                         consumer=consumer,
@@ -634,9 +672,10 @@ class LiteLLMGatewayManager:
                         models=expected_models,
                         metadata=managed_metadata,
                         allowed_routes=key_routes,
+                        user_id=expected_user_id,
                     )
                     existing_keys[consumer] = existing_key
-                elif key_scope_drifted:
+                elif key_scope_drifted or key_identity_drifted:
                     # LiteLLM OSS /key/update updates settings for an existing token; use it
                     # only when the accepted raw token value already matches wizard state.
                     existing_key = self._api.update_key(
@@ -646,6 +685,7 @@ class LiteLLMGatewayManager:
                         models=expected_models,
                         metadata=managed_metadata,
                         allowed_routes=key_routes,
+                        user_id=expected_user_id,
                     )
                     existing_keys[consumer] = existing_key
             reconciled[consumer] = existing_key
@@ -667,7 +707,9 @@ class LiteLLMGatewayManager:
                 continue
             self._api.delete_team(team_id=team.team_id)
         if workspace_key_policy is not None:
-            self._apply_workspace_key_policy(existing_keys, generated_keys, workspace_key_policy)
+            self._apply_workspace_key_policy(
+                existing_keys, generated_keys, workspace_key_policy, existing_teams
+            )
         return reconciled
 
     def ensure_workspace_access_group(
@@ -709,34 +751,92 @@ class LiteLLMGatewayManager:
         password rides with the create; /v2/login by their email). Existing
         rows converge on the roster's email and role; the password is only
         re-synced when something else drifts, so a person who rotated their
-        gateway password in the UI keeps it on otherwise-quiet passes. The
-        deployment's admin login alone rides the admin role.
+        gateway password in the UI keeps it on otherwise-quiet passes — the
+        exception is `password_locked` (a declared collaborator password,
+        ADR 0016), which re-upserts every pass because the declaration is the
+        authority. The deployment's admin login alone rides the admin role.
+
+        Each person also gets their **personal team** (`user-<login>`, created
+        once with the login as member): the team is the group vehicle ADR 0017
+        hangs identity on — keys join the team, Casdoor groups later become
+        team membership without touching keys. Team creation carries the
+        workspace access group as the team model grant and an explicit
+        deterministic `team_id`, so the mint lane and the reconcile sweep can
+        name the team without a lookup (first-measure caveat: whether the
+        deployed build accepts a caller-chosen team_id and a group name as a
+        team model rides on the box proof, checklist 19–21; a rejected create
+        keeps the person on the align lane and re-tries next pass).
         """
         existing = {record.user_id: record for record in self._api.list_users()}
         notes: list[str] = []
         for item in sorted(assignments, key=lambda assignment: assignment.user_id):
             current = existing.get(item.user_id)
-            if (
-                current is not None
-                and current.user_email == item.user_email
-                and current.user_role == item.user_role
-            ):
-                continue
-            self._api.upsert_user(
-                user_id=item.user_id,
-                user_email=item.user_email,
-                user_role=item.user_role,
-                password=item.password,
+            drifted = (
+                current is None
+                or current.user_email != item.user_email
+                or current.user_role != item.user_role
             )
-            verb = "Updated" if current is not None else "Created"
-            notes.append(f"{verb} LiteLLM user '{item.user_id}' ({item.user_role}).")
+            if drifted or item.password_locked:
+                self._api.upsert_user(
+                    user_id=item.user_id,
+                    user_email=item.user_email,
+                    user_role=item.user_role,
+                    password=item.password,
+                )
+                if drifted:
+                    verb = "Updated" if current is not None else "Created"
+                    notes.append(f"{verb} LiteLLM user '{item.user_id}' ({item.user_role}).")
+            self._ensure_personal_team(item.user_id)
         return notes
+
+    def _ensure_personal_team(self, login: str) -> None:
+        team_alias = f"user-{login}"
+        if any(team.team_alias == team_alias for team in self._api.list_teams()):
+            return
+        try:
+            self._api.create_team(
+                team_alias=team_alias,
+                models=WORKSPACE_KEY_GRANTED_MODELS,
+                metadata={"managed_by": "dokploy-wizard", "personal_for": login},
+                team_id=team_alias,
+                members=({"role": "member", "user_id": login},),
+            )
+        except LiteLLMAdminError:
+            # First-measure posture: a build that refuses the explicit
+            # team_id, the group-name model grant, or the inline member keeps
+            # the person fully functional on the align lane; next pass retries.
+            return
+
+    def report_unattributed_keys(self) -> list[str]:
+        """One honest note per gateway key nobody owns (ADR 0017).
+
+        The measured prod shape: dashboard-created keys ride `default_user_id`
+        (or no alias at all) and are cleanup candidates. These are **not**
+        wizard records — the sweep spares them — so the lane reports aliases
+        (token prefixes when the alias is empty) for the operator's delete-or-
+        adopt decision and mutates nothing.
+        """
+        orphans: list[str] = []
+        for record in self._api.list_keys():
+            if record.metadata.get("managed_by") == "dokploy-wizard":
+                continue
+            user_id = (record.user_id or "").strip()
+            if user_id == "" or user_id == "default_user_id":
+                orphans.append(record.key_alias or (record.token or record.key)[:8] or "<unknown>")
+        if not orphans:
+            return []
+        shown = ", ".join(sorted(orphans)[:10])
+        more = f" (+{len(orphans) - 10} more)" if len(orphans) > 10 else ""
+        return [
+            f"Unattributed LiteLLM keys await an operator decision (delete or adopt): {shown}{more}."
+        ]
 
     def _apply_workspace_key_policy(
         self,
         existing_keys: Mapping[str, LiteLLMVirtualKeyRecord],
         generated_keys: Mapping[str, str],
         policy: LiteLLMWorkspaceKeyPolicy,
+        existing_teams: Mapping[str, LiteLLMTeamRecord],
     ) -> None:
         """Bring workspace-minted keys in line with the operator's policy.
 
@@ -747,13 +847,19 @@ class LiteLLMGatewayManager:
         address the raw token and /key/update the grant without rebooting the
         workspace. The same update carries the identity-identity migrations:
         the `coder-<login>-<workspace>` alias and the owner's user_id (a key
-        minted before person attribution predates it and is renamed in place).
+        minted before person attribution predates it and is renamed in place),
+        and ADR 0017's tuple completion: the owner's personal team once the
+        lane has stood one up (unknown team → spare that field, same
+        unknown-then-spare rule as the mint's info reads), and the owner's
+        email as `metadata.casdoor_user` (merged onto whatever the mint
+        carried — /key/update replaces metadata wholesale).
         Owners that cannot be attributed are spared: guessing a
         policy for an anonymous key could revoke a real user's access.
         """
         issuer = generated_keys.get(LITELLM_WORKSPACE_ISSUER_CONSUMER)
         if issuer is None:
             return
+        emails_by_login: Mapping[str, str] | None = None
         for alias, record in existing_keys.items():
             if alias in generated_keys:
                 continue
@@ -767,10 +873,22 @@ class LiteLLMGatewayManager:
                 continue
             expected_models = policy.models_for_owner(owner)
             expected_alias = f"coder-{owner}-{workspace}"
+            expected_team_id = record.team_id
+            personal = existing_teams.get(f"user-{owner.lower()}")
+            if personal is not None:
+                expected_team_id = personal.team_id
+            if emails_by_login is None:
+                emails_by_login = {item.user_id: item.user_email for item in self._api.list_users()}
+            expected_metadata = dict(record.metadata)
+            owner_email = emails_by_login.get(owner.lower())
+            if isinstance(owner_email, str) and owner_email:
+                expected_metadata["casdoor_user"] = owner_email
             drifted = (
                 tuple(sorted(record.models)) != tuple(sorted(expected_models))
                 or alias != expected_alias
                 or record.user_id != owner
+                or expected_team_id != record.team_id
+                or expected_metadata != dict(record.metadata)
             )
             if not drifted:
                 continue
@@ -780,9 +898,9 @@ class LiteLLMGatewayManager:
                 self._api.update_key(
                     key_alias=expected_alias,
                     key=token,
-                    team_id=record.team_id,
+                    team_id=expected_team_id,
                     models=expected_models,
-                    metadata=record.metadata,
+                    metadata=expected_metadata,
                     user_id=owner,
                 )
             except LiteLLMAdminError:
@@ -935,8 +1053,25 @@ def _metadata_mapping(value: Any) -> Mapping[str, object]:
     return {str(key): nested for key, nested in value.items()}
 
 
-def _managed_metadata_for_consumer(consumer: str) -> dict[str, object]:
-    return {"consumer": consumer, "managed_by": "dokploy-wizard"}
+def _managed_metadata_for_consumer(
+    consumer: str, owner_email: str | None = None
+) -> dict[str, object]:
+    """The ADR 0017 identity tuple for a wizard service record.
+
+    ``service`` names the consumer on the key surface (the UI's Owner column
+    finally has something to show); ``owners`` carries the deployer's email
+    when one is configured. ``consumer`` stays (it is the drift-guard's
+    anchor) — the tuple is additive, old records converge through
+    ``/key/update`` rather than a churn.
+    """
+    metadata: dict[str, object] = {
+        "consumer": consumer,
+        "service": consumer,
+        "managed_by": "dokploy-wizard",
+    }
+    if owner_email:
+        metadata["owners"] = [owner_email]
+    return metadata
 
 
 def _ensure_record_is_wizard_managed(

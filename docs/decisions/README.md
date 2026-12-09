@@ -46,13 +46,15 @@ commits, not from memory.
 | [0014](0014-plan-of-record-and-box-proof-culture.md) | Plans of record; merges ride box proof | Accepted | 2026-11-17 | `876d301` `30d1ee3` `8e947c3` |
 | [0015](0015-demo-prop-is-a-lifecycle-fixture.md) | The demo user is a capture prop | Accepted | 2026-11-19 | `1da7ba3` `c53771a` `0afd5a0` |
 
-### On the `feature/casdoor-idp` ladder (all Proposed until their rung lands)
+### On the `feature/casdoor-idp` ladder (Accepted when the rung lands)
+
+Rung **A** has landed; the three records below carry `Accepted` status.
 
 | # | Title | Ladder rung | Notes |
 |---|---|---|---|
-| [0016](0016-declared-collaborator-passwords.md) | Declared collaborator passwords (`CODER_COLLABORATOR_PASSWORD_*`) | **A** | Extends 0009; align oracles per surface's lockout behavior |
-| [0017](0017-litellm-keys-carry-full-person-identity.md) | Every LiteLLM key carries the identity tuple | **A** | Completes 0010; sweep backfills without a reboot |
-| [0025](0025-openmerge-me-reference-box-two-path-validation.md) | openmerge.me reference box; two-path validation; prod frozen | **A** (process) | Effective immediately |
+| [0016](0016-declared-collaborator-passwords.md) | Declared collaborator passwords (`CODER_COLLABORATOR_PASSWORD_*`) | **A** ✅ Accepted | Extends 0009; align oracles per surface's lockout behavior |
+| [0017](0017-litellm-keys-carry-full-person-identity.md) | Every LiteLLM key carries the identity tuple | **A** ✅ Accepted | Completes 0010; sweep backfills without a reboot |
+| [0025](0025-openmerge-me-reference-box-two-path-validation.md) | openmerge.me reference box; two-path validation; prod frozen | **A** ✅ Accepted | Effective immediately |
 | [0018](0018-private-by-default-shared-by-optin.md) | `~/private` all; `~/shared` group-gated, default OFF | **B** | Extends 0012 |
 | [0019](0019-baked-toolchain-clickthrough-tiles-nopasswd-sudo.md) | Baked toolchain; click-through tiles; NOPASSWD sudo | **C** (+J) | Admin password evicted from workspace bakes |
 | [0020](0020-casdoor-shared-core-identity-provider.md) | Casdoor as shared-core identity provider | **D** (seed incl. signup-OFF/MFA/Google+GitHub lands at **E**) | Dokploy → Casdoor → everything else |

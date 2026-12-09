@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import pytest
 
@@ -34,6 +34,8 @@ class FakeReadinessApi(LiteLLMGroupApiStub):
         team_alias: str,
         models: tuple[str, ...],
         metadata: Mapping[str, object] | None = None,
+        team_id: str | None = None,
+        members: Sequence[Mapping[str, object]] = (),
     ) -> LiteLLMTeamRecord:
         raise AssertionError(f"unexpected create_team call for {team_alias}: {models}")
 

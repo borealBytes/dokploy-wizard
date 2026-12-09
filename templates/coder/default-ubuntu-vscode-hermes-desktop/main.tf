@@ -169,6 +169,7 @@ resource "coder_agent" "main" {
         DOKPLOY_LITELLM_ISSUER_KEY="$DOKPLOY_WIZARD_LITELLM_ISSUER_KEY" \
         DOKPLOY_WORKSPACE_NAME="${data.coder_workspace.me.name}" \
         DOKPLOY_WORKSPACE_OWNER="${data.coder_workspace_owner.me.name}" \
+        DOKPLOY_WORKSPACE_OWNER_EMAIL="${data.coder_workspace_owner.me.email}" \
         DOKPLOY_WIZARD_LITELLM_ALLOW_NEW_USERS="__DOKPLOY_WIZARD_LITELLM_ALLOW_NEW_USERS__" \
         DOKPLOY_WIZARD_LITELLM_ALLOWED_USERS="__DOKPLOY_WIZARD_LITELLM_ALLOWED_USERS__" \
         DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN="__DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN__" \
@@ -181,6 +182,16 @@ base = os.environ.get("DOKPLOY_LITELLM_BASE_URL", "").rstrip("/")
 issuer = os.environ.get("DOKPLOY_LITELLM_ISSUER_KEY", "")
 workspace = os.environ.get("DOKPLOY_WORKSPACE_NAME", "")
 owner = os.environ.get("DOKPLOY_WORKSPACE_OWNER", "")
+# ADR 0017: the minted key names its person end to end — the email rides as
+# metadata.casdoor_user (the Casdoor identity from commit D on; an email today),
+# and the key joins the owner's personal team (`user-<login>`, created by the
+# identity lane). The team is tried first and dropped on refusal only: the
+# lane may not have stood it up yet (a brand-new person can boot before the
+# next timer pass), and falling back to the shared baked key there would hand
+# a denied owner the exact bypass the policy lane exists to prevent. A key
+# minted teamless converges on next boot — or on any shared-core pass sooner,
+# since the admin-side sweep backfills the team without a reboot.
+owner_email = os.environ.get("DOKPLOY_WORKSPACE_OWNER_EMAIL", "").strip().lower()
 # Operator model access is opt-in for new users: the wizard bakes the policy
 # (ALLOW_LITELLM_MODELS_FOR_NEW_USERS + ALLOWED_LITELLM_ADDITIONAL_USERS + the
 # seeded admin login, always exempt) and a denied owner mints a key scoped to
@@ -243,22 +254,30 @@ if base and issuer and workspace and owner:
         except Exception:
             return 0, None
 
-    def mint_generate():
-        mint_request(
-            "POST",
-            "/key/generate",
-            {
-                "key": token,
-                "key_alias": "coder-" + label,
-                "user_id": owner,
-                "models": models,
-                "metadata": {
-                    "managed_by": "dokploy-wizard",
-                    "coder_workspace": workspace,
-                    "coder_owner": owner,
-                },
-            },
-        )
+    mint_metadata = {
+        "managed_by": "dokploy-wizard",
+        "coder_workspace": workspace,
+        "coder_owner": owner,
+    }
+    if owner_email:
+        mint_metadata["casdoor_user"] = owner_email
+
+    def mint_generate(with_team=True):
+        payload = {
+            "key": token,
+            "key_alias": "coder-" + label,
+            "user_id": owner,
+            "models": models,
+            "metadata": mint_metadata,
+        }
+        if with_team:
+            payload["team_id"] = "user-" + owner.lower()
+        status, _body = mint_request("POST", "/key/generate", payload)
+        if with_team and status != 200:
+            # The personal team does not stand yet (or this build refuses the
+            # id): retry once teamless. A minted key beats tuple completeness
+            # — the sweep backfills the team without a reboot.
+            mint_generate(with_team=False)
 
     def minted_fields(info):
         # /key/info exposes the grant flat or nested under "info" depending on

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import json
@@ -136,6 +137,7 @@ class DokployCoderBackend:
         workspace_issuer_api_key: str | None = None,
         litellm_allow_new_users: bool = False,
         litellm_allowed_users: tuple[str, ...] = (),
+        collaborator_passwords: Mapping[str, str] | None = None,
         filex_provisioner: FilexProvisionerState | None = None,
         gitea_provisioner: GiteaProvisionerState | None = None,
         gitea_hostname: str = "",
@@ -171,6 +173,14 @@ class DokployCoderBackend:
         self._litellm_allowed_users = tuple(
             user.strip().lower() for user in litellm_allowed_users if user.strip()
         )
+        # Declared per-person passwords from CODER_COLLABORATOR_PASSWORD_*
+        # (ADR 0016): login -> secret, roster-agnostic here — the lanes filter
+        # against the live roster and the typo catcher reports the misses.
+        self._collaborator_passwords = {
+            str(login).strip().lower(): value
+            for login, value in (collaborator_passwords or {}).items()
+            if str(login).strip() and value != ""
+        }
         # When the FileX pack reconciled, its provisioner account rides into the
         # template so every workspace boot can materialize the owner's account
         # and per-(user, workspace) credentials; None keeps ~/shared unmounted.
@@ -260,7 +270,9 @@ class DokployCoderBackend:
         sync claims every Gitea row whose username and primary email match a
         current Coder user, tracks it, and only ever flips accounts it knows.
         Missing accounts spring here too (pre-flight create), so a new person
-        can sign into Gitea before their first workspace boot.
+        can sign into Gitea before their first workspace boot; declared
+        collaborator passwords (ADR 0016) seed those creates and align the
+        standing rows.
         """
         provisioner = self._gitea_provisioner_state()
         if provisioner is None or not self._gitea_hostname:
@@ -273,14 +285,35 @@ class DokployCoderBackend:
             provisioner=provisioner,
             coder_users=coder_users,
             password=self._admin_password,
+            collaborator_passwords=self._collaborator_passwords_for(coder_users),
         )
+
+    def _collaborator_passwords_for(
+        self, coder_users: Mapping[str, str] | None
+    ) -> dict[str, str]:
+        """Declared passwords intersected with the live roster (if one is known).
+
+        The backend holds every declared login (env keys are static); the
+        lanes key off the roster, so the intersection is computed at call
+        time — and when a caller hands no roster (the fallback-fetch lanes)
+        every declaration rides and the roster read filters it downstream.
+        """
+        if coder_users is None:
+            return dict(self._collaborator_passwords)
+        return {
+            login: value
+            for login, value in sorted(self._collaborator_passwords.items())
+            if login in coder_users
+        }
 
     def _sync_filex_identities(self, coder_users: Mapping[str, str]) -> list[str]:
         """Pre-stand each roster person's FileX account (one-ID plan).
 
         The boot lane keeps its adopt-or-create rules untouched; this pass
         only removes the surprise of a first boot with no account at all.
-        Inert when the pack is off (no provisioner document, no hostname).
+        Declared collaborator passwords (ADR 0016) seed those creates and
+        align the standing rows. Inert when the pack is off (no provisioner
+        document, no hostname).
         """
         provisioner = self._filex_provisioner_state()
         if provisioner is None or not self._filex_hostname:
@@ -290,14 +323,16 @@ class DokployCoderBackend:
             provisioner_token=provisioner.token,
             coder_users=coder_users,
             password=self._admin_password,
+            collaborator_passwords=self._collaborator_passwords_for(coder_users),
         )
 
     def _sync_litellm_identities(self, coder_users: Mapping[str, str]) -> list[str]:
         """Upsert each roster person as a gateway user (one-ID plan).
 
-        Every login gets `user_id=<login>`, the person's real email, the
-        stack password, and `internal_user` — the deployer's own login alone
-        rides `proxy_admin`. Workspace keys can attribute to the row from
+        Every login gets `user_id=<login>`, the person's real email, the lane
+        password (declared collaborator password when set, else the stack
+        password), and `internal_user` — the deployer's own login alone rides
+        `proxy_admin`. Workspace keys can attribute to the row from
         the first mint because the row predates the boot.
         """
         if self._litellm_admin_api is None or not coder_users:
@@ -307,6 +342,7 @@ class DokployCoderBackend:
             admin_email=self._admin_email,
             password=self._admin_password,
             api=self._litellm_admin_api,
+            collaborator_passwords=self._collaborator_passwords_for(coder_users),
         )
 
     @property
@@ -577,10 +613,14 @@ class DokployCoderBackend:
             notes.append(note)
             retired_templates = ()
         notes.extend(f"Retired removed Coder template '{name}'." for name in retired_templates)
-        # One-ID identity sync: one roster read feeds all three surfaces, and
+        # One-ID identity sync: one roster read feeds all surfaces, and
         # each surface fails alone (the doctrine the Gitea lane established —
         # identity convenience must never take a coder pass down). An empty
         # roster (unreadable users API) skips every lane with one honest note.
+        # Declared collaborator passwords (ADR 0016): the Coder surface aligns
+        # first (it is where the person types the password before anything
+        # else can attribute to them), the typo catcher fires once per pass,
+        # and the seed/align rides into the per-surface lanes below.
         roster: dict[str, str] = {}
         try:
             roster = _coder_roster(coder_hostname=self._hostname, session_token=session_token)
@@ -589,7 +629,18 @@ class DokployCoderBackend:
             _emit_coder_progress(note)
             notes.append(note)
         if roster:
+            notes.extend(_collaborator_warning_notes(self._collaborator_passwords, roster))
+            declared = self._collaborator_passwords_for(roster)
             for label, lane in (
+                (
+                    "Coder password",
+                    lambda: _align_coder_passwords(
+                        hostname=self._hostname,
+                        session_token=session_token,
+                        coder_users=roster,
+                        collaborator_passwords=declared,
+                    ),
+                ),
                 ("Gitea", lambda: self._sync_gitea_identities(session_token, coder_users=roster)),
                 ("FileX", lambda: self._sync_filex_identities(roster)),
                 ("LiteLLM", lambda: self._sync_litellm_identities(roster)),
@@ -1402,6 +1453,217 @@ def _coder_roster(*, coder_hostname: str, session_token: str) -> dict[str, str]:
     return roster
 
 
+def _coder_user_ids(*, coder_hostname: str, session_token: str) -> dict[str, str]:
+    """Current (non-deleted) Coder users as ``login -> user id``.
+
+    Same rows and the same deleted-status rule as `_coder_roster`; the align
+    lane needs the id (password mutations are addressed by user id, while the
+    roster keys everything by login).
+    """
+    users = _coder_request(
+        hostname=coder_hostname,
+        method="GET",
+        path="/api/v2/users",
+        session_token=session_token,
+    )
+    rows = users.get("users")
+    ids: dict[str, str] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or str(row.get("status") or "") == "deleted":
+            continue
+        login = str(row.get("username") or "").lower()
+        user_id = str(row.get("id") or "")
+        if login and user_id:
+            ids[login] = user_id
+    return ids
+
+
+_COLLABORATOR_PASSWORD_PREFIX = "CODER_COLLABORATOR_PASSWORD_"
+
+
+def parse_collaborator_passwords(values: Mapping[str, str]) -> dict[str, str]:
+    """Declared per-person passwords from the env file (ADR 0016).
+
+    ``CODER_COLLABORATOR_PASSWORD_<LOGIN>``: the login uppercased with ``-``
+    spelled as ``_`` (env keys cannot carry a dash); the suffix lowercased back
+    and ``_`` re-spelled as ``-`` recovers the login, and Coder usernames
+    cannot contain an underscore, so the round trip is lossless. The value is
+    verbatim what `parse_env_file` stored (it trims whitespace, never quotes —
+    passwords may carry a literal ``"``). An empty value is unset, the rule
+    every other env key follows. No roster filtering here: roster-matching (and
+    the typo catcher for misses) happens where the live roster is in hand.
+    """
+    passwords: dict[str, str] = {}
+    for key, value in values.items():
+        if not key.startswith(_COLLABORATOR_PASSWORD_PREFIX):
+            continue
+        login = key[len(_COLLABORATOR_PASSWORD_PREFIX) :].lower().replace("_", "-")
+        if login == "" or value == "":
+            continue
+        passwords[login] = value
+    return passwords
+
+
+def _collaborator_warning_notes(
+    declared: Mapping[str, str], roster: Mapping[str, str]
+) -> list[str]:
+    """One honest note per declared login that no Coder user carries.
+
+    Almost always a typo in the env key — the warning is why the parser keeps
+    unmatched declarations instead of dropping them silently.
+    """
+    return [
+        f"Warning: {_COLLABORATOR_PASSWORD_PREFIX}{login.upper().replace('-', '_')} "
+        f"matches no Coder user (typo, or the person was deleted?)."
+        for login in sorted(declared)
+        if login not in roster
+    ]
+
+
+def _align_coder_passwords(
+    *,
+    hostname: str,
+    session_token: str,
+    coder_users: Mapping[str, str],
+    collaborator_passwords: Mapping[str, str],
+) -> list[str]:
+    """Keep declared collaborator passwords true on Coder itself (ADR 0016).
+
+    The oracle is the person's own login (measured lane rules): a success
+    proves alignment, so undeclared rows and converged rows are untouched.
+    On a refused login the admin sets the password — measured at the v2.39.4
+    pin, `PUT /api/v2/users/{id}/password` by an admin session carries no old
+    password and needs `force: true` (self-service confirmations are checked
+    on that route). The login the oracle mints is logged out (session-leak
+    doctrine, `54801d4`). Anything that is not a plain refusal (network miss,
+    5xx) spares the row: aligning on an unknowable oracle is a guess.
+    """
+    notes: list[str] = []
+    ids: dict[str, str] | None = None
+    for login in sorted(collaborator_passwords):
+        email = coder_users.get(login)
+        if email is None:
+            continue
+        try:
+            probe = _coder_login(hostname=hostname, email=email, password=collaborator_passwords[login])
+        except _CoderHTTPError as exc:
+            if exc.status not in (401, 403):
+                notes.append(
+                    f"Skipped Coder password align for '{login}': login probe answered HTTP {exc.status}."
+                )
+                continue
+        except CoderError:
+            notes.append(f"Skipped Coder password align for '{login}': login probe was unreadable.")
+            continue
+        else:
+            _coder_logout(hostname=hostname, session_token=probe)
+            continue
+        if ids is None:
+            ids = _coder_user_ids(coder_hostname=hostname, session_token=session_token)
+        user_id = ids.get(login)
+        if user_id is None:
+            notes.append(f"Skipped Coder password align for '{login}': user id not found (raced delete?).")
+            continue
+        try:
+            _coder_request(
+                hostname=hostname,
+                method="PUT",
+                path=f"/api/v2/users/{user_id}/password",
+                payload={
+                    "user_id": user_id,
+                    "old_password": "",
+                    "password": collaborator_passwords[login],
+                    "confirm_password": collaborator_passwords[login],
+                    "force": True,
+                },
+                session_token=session_token,
+            )
+        except (CoderError, _CoderHTTPError) as exc:
+            status = getattr(exc, "status", None)
+            reason = f"HTTP {status}" if isinstance(status, int) else "request failed"
+            notes.append(f"Coder password align for '{login}' did not complete: {reason}.")
+            continue
+        notes.append(f"Aligned Coder password for '{login}' to the declared collaborator password.")
+    return notes
+
+
+def _gitea_basic_auth_matches(*, hostname: str, username: str, password: str) -> bool:
+    """True only when Gitea accepts ``username:password`` basic auth.
+
+    Same loopback edge as the token lane (basic auth rides the pack hostname
+    in the Host header, HTTPS, unverified context). A non-401 refusal counts
+    as "matches": the account might be inactive or the edge hiccuped, and the
+    align lane must not treat an unknowable answer as drift. Gitea basic auth
+    is stateless — no lockout oracle to protect here (unlike FileX).
+    """
+    credentials = base64.b64encode(f"{username}:{password}".encode()).decode()
+    req = urlrequest.Request(
+        "https://127.0.0.1/api/v1/user",
+        method="GET",
+        headers={
+            "Host": hostname,
+            "Accept": "application/json",
+            "Authorization": f"Basic {credentials}",
+        },
+    )
+    try:
+        context = ssl._create_unverified_context()
+        opener = urlrequest.build_opener(urlrequest.HTTPSHandler(context=context))
+        with opener.open(req, timeout=20):
+            return True
+    except urlerror.HTTPError as exc:
+        return exc.code != 401
+    except (urlerror.URLError, TimeoutError, OSError):
+        return True
+
+
+def _align_gitea_passwords(
+    *,
+    gitea_hostname: str,
+    provisioner_token: str,
+    gitea_rows: Sequence[object],
+    coder_users: Mapping[str, str],
+    collaborator_passwords: Mapping[str, str],
+) -> list[str]:
+    """Keep declared collaborator passwords true on Gitea (ADR 0016).
+
+    Only rows that already stand for the declared person's email are probed (a
+    missing account is the spring lane's job, seeded with the declared password
+    on create). A refused basic auth is repaired by the admin PATCH — measured
+    route: `PATCH /api/v1/admin/users/{username}` takes `password` directly
+    (it is the same route the active-flag flips ride).
+    """
+    notes: list[str] = []
+    rows_by_email = {
+        str(row.get("email") or "").lower(): row
+        for row in gitea_rows
+        if isinstance(row, dict) and row.get("email")
+    }
+    for login in sorted(collaborator_passwords):
+        email = coder_users.get(login)
+        if email is None:
+            continue
+        row = rows_by_email.get(email)
+        if row is None:
+            continue
+        username = str(row.get("username") or login)
+        if _gitea_basic_auth_matches(
+            hostname=gitea_hostname, username=username, password=collaborator_passwords[login]
+        ):
+            continue
+        status, _payload = _gitea_api_request(
+            hostname=gitea_hostname,
+            method="PATCH",
+            path=f"/api/v1/admin/users/{parse.quote(username, safe='')}",
+            token=provisioner_token,
+            payload={"password": collaborator_passwords[login]},
+        )
+        if status != 200:
+            raise CoderError(f"Gitea password align for '{login}' returned HTTP {status}.")
+        notes.append(f"Aligned Gitea password for '{login}' to the declared collaborator password.")
+    return notes
+
+
 # The pre-email-fix lane value (see FILEXPROV): an account row riding this
 # email is the lane's own legacy twin, not a manual account — the lane's
 # rules own it, the identity pre-flight never touches it.
@@ -1419,9 +1681,14 @@ def _filex_api_request(
     """One FileX API call with the provisioner token through the loopback edge.
 
     Same door the FileX pack itself uses (UFW blocks host->overlay; the
-    HTTPS-only edge answers on loopback with the pack hostname as Host).
+    HTTPS-only edge answers on loopback with the pack hostname as Host). An
+    empty token sends no Authorization header at all — the login oracle is a
+    tokenless POST, and a bare `Bearer ` risks a parse-rejection that would
+    read as a credential refusal.
     """
-    headers = {"Host": hostname, "Accept": "application/json", "Authorization": f"Bearer {token}"}
+    headers = {"Host": hostname, "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
@@ -1442,21 +1709,95 @@ def _filex_api_request(
         return None, None
 
 
+def _filex_login_matches(*, hostname: str, email: str, password: str) -> bool:
+    """True only when FileX accepts the credentials at its own login route.
+
+    Same door and body the pack's admin-login probe uses (`POST
+    /api/auth/login` with email + password, token on 200). Measured: the login
+    throttle is per account and locks at 5 failed strikes, so this oracle
+    burns exactly one strike **only while the row is drifted** — a converged
+    pass succeeds (and success resets strikes), an unreachable service returns
+    "matches" so align never guesses.
+    """
+    status, body = _filex_api_request(
+        hostname=hostname,
+        method="POST",
+        path="/api/auth/login",
+        token="",
+        body={"email": email, "password": password},
+    )
+    if status is None:
+        return True
+    return status == 200 and isinstance(body, dict) and isinstance(body.get("token"), str)
+
+
+def _align_filex_passwords(
+    *,
+    hostname: str,
+    provisioner_token: str,
+    rows: Sequence[object],
+    coder_users: Mapping[str, str],
+    collaborator_passwords: Mapping[str, str],
+) -> list[str]:
+    """Keep declared collaborator passwords true on FileX (ADR 0016).
+
+    Only accounts that already stand for the declared email are probed (the
+    pre-flight spring seeds missing rows with the declared password). On a
+    refused login the admin PATCH carries the declared secret — measured
+    route: `PATCH /api/admin/users/{id}` with `{"password": ...}` answers
+    200. The row id rides the same users snapshot the pre-flight already lists.
+    """
+    notes: list[str] = []
+    rows_by_email = {
+        str(row.get("email") or "").lower(): row
+        for row in rows
+        if isinstance(row, dict) and row.get("email")
+    }
+    for login in sorted(collaborator_passwords):
+        email = coder_users.get(login)
+        if email is None:
+            continue
+        row = rows_by_email.get(email)
+        if row is None:
+            continue
+        if _filex_login_matches(hostname=hostname, email=email, password=collaborator_passwords[login]):
+            continue
+        user_id = row.get("id")
+        if not isinstance(user_id, (int, str)) or str(user_id) == "":
+            notes.append(f"Skipped FileX password align for '{login}': account row carries no id.")
+            continue
+        status, _body = _filex_api_request(
+            hostname=hostname,
+            method="PATCH",
+            path=f"/api/admin/users/{parse.quote(str(user_id), safe='')}",
+            token=provisioner_token,
+            body={"password": collaborator_passwords[login]},
+        )
+        if status != 200:
+            raise CoderError(f"FileX password align for '{login}' returned HTTP {status}.")
+        notes.append(f"Aligned FileX password for '{login}' to the declared collaborator password.")
+    return notes
+
+
 def _sync_filex_identities(
     *,
     hostname: str,
     provisioner_token: str,
     coder_users: Mapping[str, str],
     password: str,
+    collaborator_passwords: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Pre-stand each roster person's FileX account (the one-ID plan).
 
     The lookup mirrors the boot lane exactly — find the person's row by their
     real email; a username owned by any other email is a manual account (or
     a legacy twin) and keeps its own secret and meaning; only a fully free
-    login gets created, with the stack password the lane would have used. A
-    person whose account already stands changes nothing here, so the pre-flight
-    and the boot lane converge on the same row and never twin.
+    login gets created, with the lane password for them (declared collaborator
+    password when one is set, else the stack password the lane would always
+    have used). A person whose account already stands changes nothing here —
+    except declared people, whose standing row gets the password align (ADR
+    0016): the pre-flight and the boot lane converge on the same row and never
+    twin, and the align oracle only consumes a lockout strike while drifted.
     """
     status, users = _filex_api_request(
         hostname=hostname, method="GET", path="/api/admin/users", token=provisioner_token
@@ -1476,6 +1817,7 @@ def _sync_filex_identities(
     names = {
         str(row.get("username") or "").lower() for row in rows if isinstance(row, dict)
     }
+    declared = collaborator_passwords or {}
     notes: list[str] = []
     for login in sorted(coder_users):
         email = coder_users[login]
@@ -1489,11 +1831,25 @@ def _sync_filex_identities(
             method="POST",
             path="/api/admin/users",
             token=provisioner_token,
-            body={"email": email, "username": login, "role": "user", "password": password},
+            body={
+                "email": email,
+                "username": login,
+                "role": "user",
+                "password": declared.get(login) or password,
+            },
         )
         if status not in (200, 201):
             raise CoderError(f"FileX identity pre-flight create for '{login}' failed (HTTP {status}).")
         notes.append(f"Created FileX account '{login}' (identity pre-flight).")
+    notes.extend(
+        _align_filex_passwords(
+            hostname=hostname,
+            provisioner_token=provisioner_token,
+            rows=rows,
+            coder_users=coder_users,
+            collaborator_passwords=declared,
+        )
+    )
     return notes
 
 
@@ -1561,21 +1917,26 @@ def _prestand_gitea_identities(
     provisioner_token: str,
     coder_users: Mapping[str, str],
     password: str,
+    collaborator_passwords: Mapping[str, str] | None = None,
 ) -> tuple[list[str], set[str]]:
     """Spring missing roster accounts into Gitea (the one-ID pre-flight lane).
 
     Mirrors `_sync_filex_identities` across the Gitea surface: email-first
-    lookup, the same manual-owner/legacy-twin skip, and the same stack-password
-    seed — with one addition the FileX lane does not need: the create carries
-    `must_change_password: False` because a pending must-change turns every
-    basic-auth call into a 403 (measured). An admin-API create verifies and
-    primaries the given email instantly (measured), so the person signs in
-    with username or email from the first second and the sync lane's own
-    email match claims the row on this very pass. The workspace boot lane
+    lookup, the same manual-owner/legacy-twin skip, and the same lane password
+    on the seed (declared collaborator password when one is set, else the
+    stack password) — with one addition the FileX lane does not need: the
+    create carries `must_change_password: False` because a pending must-change
+    turns every basic-auth call into a 403 (measured). An admin-API create
+    verifies and primaries the given email instantly (measured), so the person
+    signs in with username or email from the first second and the sync lane's
+    own email match claims the row on this very pass. The workspace boot lane
     keeps its spring untouched: this only removes the surprise of an account
-    that does not exist yet. Returns notes plus the logins created this pass
-    (the caller unions them into the ledger claims — the sync above pruned
-    against the pre-create snapshot, so a fresh row would otherwise be lost).
+    that does not exist yet. (A boot lane that wins the race before any lane
+    pass seeds with the stack password; the align below heals a declared
+    person's row on the next pass — FileX-style, one note, self-converging.)
+    Returns notes plus the logins created this pass (the caller unions them
+    into the ledger claims — the sync above pruned against the pre-create
+    snapshot, so a fresh row would otherwise be lost).
     """
     rows = _gitea_admin_user_rows(hostname=gitea_hostname, token=provisioner_token)
     emails = {
@@ -1584,6 +1945,7 @@ def _prestand_gitea_identities(
     names = {
         str(row.get("username") or "").lower() for row in rows if isinstance(row, dict)
     }
+    declared = collaborator_passwords or {}
     notes: list[str] = []
     created: set[str] = set()
     for login in sorted(coder_users):
@@ -1601,7 +1963,7 @@ def _prestand_gitea_identities(
             payload={
                 "username": login,
                 "email": email,
-                "password": password,
+                "password": declared.get(login) or password,
                 "must_change_password": False,
                 "send_notify_email": False,
             },
@@ -1629,15 +1991,17 @@ def _sync_gitea_identities(
     tracked: set[str],
     coder_users: Mapping[str, str] | None = None,
     password: str = "",
+    collaborator_passwords: Mapping[str, str] | None = None,
 ) -> tuple[list[str], set[str]]:
     """Keep wizard-sprung Gitea accounts aligned with the Coder roster.
 
     ``coder_users`` (login -> email) may be supplied by the caller when the
     roster was already read for another identity surface; fetching it here is
     the fallback. ``password`` seeds accounts this pass springs (empty keeps
-    the lane to flips-only, for callers with no secret to hand). Returns the
-    human-readable notes and the updated claim set to persist in the state
-    ledger.
+    the lane to flips-only, for callers with no secret to hand);
+    ``collaborator_passwords`` overrides the seed per declared person and
+    enables the password align (ADR 0016). Returns the human-readable notes
+    and the updated claim set to persist in the state ledger.
     """
     roster = (
         dict(coder_users)
@@ -1667,11 +2031,21 @@ def _sync_gitea_identities(
         else:
             notes.append(f"Disabled Gitea account '{username}' (Coder user deleted).")
     if password:
+        notes.extend(
+            _align_gitea_passwords(
+                gitea_hostname=gitea_hostname,
+                provisioner_token=provisioner_token,
+                gitea_rows=gitea_rows,
+                coder_users=roster,
+                collaborator_passwords=collaborator_passwords or {},
+            )
+        )
         preflight_notes, created = _prestand_gitea_identities(
             gitea_hostname=gitea_hostname,
             provisioner_token=provisioner_token,
             coder_users=roster,
             password=password,
+            collaborator_passwords=collaborator_passwords,
         )
         notes.extend(preflight_notes)
         # Freshly created rows were not in the snapshot the claim prune above
@@ -1689,6 +2063,7 @@ def _gitea_identity_lane(
     provisioner: GiteaProvisionerState,
     coder_users: Mapping[str, str] | None,
     password: str,
+    collaborator_passwords: Mapping[str, str] | None = None,
 ) -> list[str]:
     """The Gitea identity surface end to end: sync, spring, persist claims.
 
@@ -1709,6 +2084,7 @@ def _gitea_identity_lane(
         tracked=tracked,
         coder_users=coder_users,
         password=password,
+        collaborator_passwords=collaborator_passwords,
     )
     if updated != tracked:
         write_gitea_identities(
@@ -1727,12 +2103,19 @@ def _litellm_identity_lane(
     admin_email: str,
     password: str,
     api: LiteLLMAdminApi,
+    collaborator_passwords: Mapping[str, str] | None = None,
 ) -> list[str]:
     """The gateway identity surface: upsert every roster person as a user.
 
     Password re-sync is drift-only inside `ensure_user_identities`, so a
     person's personal password survives later passes (measured on the box).
+    A **declared** person flips that rule: their assignment carries
+    `password_locked`, the declared secret is the authority, and the row
+    re-upserts every pass (ADR 0016). The lane also reports unattributed
+    dashboard keys for operator decision (ADR 0017) — a report, never a
+    silent mutation of records the ledger does not own.
     """
+    declared = collaborator_passwords or {}
     admin_login = username_from_email(admin_email).lower()
     assignments = tuple(
         LiteLLMUserAssignment(
@@ -1743,12 +2126,15 @@ def _litellm_identity_lane(
                 if login == admin_login
                 else LITELLM_USER_ROLE_INTERNAL
             ),
-            password=password,
+            password=declared.get(login) or password,
+            password_locked=login in declared,
         )
         for login, email in sorted(coder_users.items())
     )
     manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
-    return manager.ensure_user_identities(assignments)
+    notes = manager.ensure_user_identities(assignments)
+    notes.extend(manager.report_unattributed_keys())
+    return notes
 
 
 _CODER_IDENTITY_TIMER_NAME = "dokploy-wizard-identity"
@@ -1869,16 +2255,22 @@ def sync_stack_identities(
     filex_hostname: str,
     state_dir: Path,
     litellm_admin_api: LiteLLMAdminApi | None = None,
+    collaborator_passwords: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Reconcile every identity surface against the live Coder roster.
 
     The standalone twin of the coder phase's identity block — the exact body
     the host timer runs, and what `sync-identities` exposes for operators.
-    One login, one roster read, then the three lanes each fail alone (the
-    doctrine the Gitea lane established). The login session created here is
-    logged out on the way: `/api/v2/users/login` mints a persistent session
-    per call, and a timer pass must not pile them up (measured: each login
-    row shows in the Coder access tokens UI).
+    One login, one roster read, then the lanes each fail alone (the doctrine
+    the Gitea lane established). ``collaborator_passwords`` (parsed from the
+    env file by `parse_collaborator_passwords`) drives the ADR 0016 align: the
+    Coder surface aligns first (it is where the person types the password
+    before anything else can attribute to them), then the per-surface lanes
+    seed and align. A declared login the roster does not carry is warned about
+    once per pass. The login session created here is logged out on the way:
+    `/api/v2/users/login` mints a persistent session per call, and a timer
+    pass must not pile them up (measured: each login row shows in the Coder
+    access tokens UI).
     """
     from dokploy_wizard.state.store import load_filex_provisioner, load_gitea_provisioner
 
@@ -1893,6 +2285,23 @@ def sync_stack_identities(
         if not roster:
             notes.append("Skipped identity sync: Coder roster is empty.")
             return notes
+        declared = {
+            login: value
+            for login, value in sorted((collaborator_passwords or {}).items())
+            if login in roster
+        }
+        notes.extend(_collaborator_warning_notes(collaborator_passwords or {}, roster))
+        try:
+            notes.extend(
+                _align_coder_passwords(
+                    hostname=coder_hostname,
+                    session_token=session_token,
+                    coder_users=roster,
+                    collaborator_passwords=declared,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - lane doctrine
+            notes.append(f"Skipped Coder password align: {_safe_progress_reason(str(exc))}")
         gitea_provisioner = load_gitea_provisioner(state_dir) if gitea_hostname else None
         if gitea_provisioner is not None:
             try:
@@ -1905,6 +2314,7 @@ def sync_stack_identities(
                         provisioner=gitea_provisioner,
                         coder_users=roster,
                         password=admin_password,
+                        collaborator_passwords=declared,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - lane doctrine
@@ -1920,6 +2330,7 @@ def sync_stack_identities(
                         provisioner_token=filex_provisioner.token,
                         coder_users=roster,
                         password=admin_password,
+                        collaborator_passwords=declared,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - lane doctrine
@@ -1934,6 +2345,7 @@ def sync_stack_identities(
                         admin_email=admin_email,
                         password=admin_password,
                         api=litellm_admin_api,
+                        collaborator_passwords=declared,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - lane doctrine

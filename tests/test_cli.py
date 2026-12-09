@@ -1877,6 +1877,9 @@ def test_build_coder_backend_uses_litellm_virtual_key_for_hermes(
             "DOKPLOY_ADMIN_PASSWORD": "ChangeMeSoon",
             "AI_DEFAULT_API_KEY": "upstream-shared-key",
             "AI_DEFAULT_BASE_URL": "https://upstream.example.invalid/v1",
+            # ADR 0016: the whole declared map rides the backend ctor; the
+            # lanes filter it against the live roster.
+            "CODER_COLLABORATOR_PASSWORD_DEMO": "PropPw",
         },
     )
     desired_state = resolve_desired_state(raw_env)
@@ -1902,6 +1905,7 @@ def test_build_coder_backend_uses_litellm_virtual_key_for_hermes(
     assert captured["ai_default_api_key"] == generated_keys.virtual_keys["coder-hermes"]
     assert captured["ai_default_api_key"] != raw_env.values["AI_DEFAULT_API_KEY"]
     assert captured["client"] is sentinel_client
+    assert captured["collaborator_passwords"] == {"demo": "PropPw"}
 
 
 def test_install_persists_post_auth_target_before_later_failure(
@@ -3154,7 +3158,8 @@ def test_handle_sync_identities_forwards_state_and_prints_notes(
         "STACK_NAME=example\n"
         "ROOT_DOMAIN=example.com\n"
         "DOKPLOY_ADMIN_EMAIL=admin@example.com\n"
-        "DOKPLOY_ADMIN_PASSWORD=pw\n",
+        "DOKPLOY_ADMIN_PASSWORD=pw\n"
+        "CODER_COLLABORATOR_PASSWORD_DEMO=PropPw\n",
         encoding="utf-8",
     )
     env_file.chmod(0o600)
@@ -3198,6 +3203,7 @@ def test_handle_sync_identities_forwards_state_and_prints_notes(
     assert captured_kwargs["gitea_hostname"] == "gitea.example.com"
     assert captured_kwargs["filex_hostname"] == "files.example.com"
     assert captured_kwargs["state_dir"] == tmp_path / "state"
+    assert captured_kwargs["collaborator_passwords"] == {"demo": "PropPw"}
     # The gateway door is built from the state master key, not a fresh guess.
     assert isinstance(captured_kwargs["litellm_admin_api"], cli.LiteLLMAdminClient)
 

@@ -1,6 +1,6 @@
 # 0017. Every LiteLLM key carries the identity tuple (user/team/metadata)
 
-- **Status:** Proposed → **Accepted with commit A**
+- **Status:** **Accepted** (ladder rung A, `feature/casdoor-idp`)
 - **Decoded:** 2026-12-08 (owner ask — measured against the prod DB)
 - **Implementing commit:** ladder **A** on `feature/casdoor-idp`
 - **Completes:** 0010

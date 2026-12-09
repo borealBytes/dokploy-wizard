@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -171,9 +171,11 @@ class RecordingManagedDriftLiteLLMAdminApi(LiteLLMGroupApiStub):
         team_alias: str,
         models: tuple[str, ...],
         metadata: Mapping[str, object] | None = None,
+        team_id: str | None = None,
+        members: Sequence[Mapping[str, object]] = (),
     ) -> LiteLLMTeamRecord:
         record = LiteLLMTeamRecord(
-            team_id=f"team-{team_alias}",
+            team_id=team_id or f"team-{team_alias}",
             team_alias=team_alias,
             models=models,
             metadata=metadata or {},
@@ -566,7 +568,12 @@ def test_litellm_admin_reconciliation_adopts_live_managed_keys_into_generated_st
                 "team_id": f"team-{consumer}",
                 "team_alias": consumer,
                 "models": models,
-                "metadata": {"consumer": consumer, "managed_by": "dokploy-wizard"},
+                # ADR 0017: the update carries the converged identity tuple.
+                "metadata": {
+                    "consumer": consumer,
+                    "service": consumer,
+                    "managed_by": "dokploy-wizard",
+                },
             } in admin_api.update_team_calls
         assert {"key_alias": consumer} in admin_api.delete_key_calls
         assert {
@@ -574,7 +581,11 @@ def test_litellm_admin_reconciliation_adopts_live_managed_keys_into_generated_st
             "key": generated_keys.virtual_keys[consumer],
             "team_id": f"team-{consumer}",
             "models": models,
-            "metadata": {"consumer": consumer, "managed_by": "dokploy-wizard"},
+            "metadata": {
+                "consumer": consumer,
+                "service": consumer,
+                "managed_by": "dokploy-wizard",
+            },
         } in admin_api.create_key_calls
 
 

@@ -47,6 +47,7 @@ from dokploy_wizard.dokploy import (
     DokploySeaweedFsBackend,
     DokploySharedCoreBackend,
     build_litellm_consumer_model_allowlists,
+    parse_collaborator_passwords,
     sync_stack_identities,
 )
 from dokploy_wizard.host_prereqs import (
@@ -745,6 +746,9 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
                             master_key=litellm_keys.master_key,
                         )
                     ),
+                    # Declared collaborator passwords (ADR 0016) ride the same
+                    # env file the timer unit baked into its ExecStart line.
+                    collaborator_passwords=parse_collaborator_passwords(raw_env.values),
                 )
             )
         except CoderError as error:
@@ -2530,6 +2534,9 @@ def _build_coder_backend(
         # (the seeded admin login is derived inside the backend).
         litellm_allow_new_users=desired_state.litellm_model_access_allow_new_users,
         litellm_allowed_users=desired_state.litellm_model_access_allowed_users,
+        # Declared per-person passwords (ADR 0016): the whole declared map;
+        # the lanes filter against the live roster and warn on the misses.
+        collaborator_passwords=parse_collaborator_passwords(raw_env.values),
         filex_provisioner=filex_provisioner,
         gitea_provisioner=gitea_provisioner,
         gitea_hostname=desired_state.hostnames.get("gitea") or "",

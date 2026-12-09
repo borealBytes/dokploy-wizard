@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 from urllib import error, request
@@ -103,9 +103,11 @@ class FakeLiteLLMAdminApi(LiteLLMGroupApiStub):
         team_alias: str,
         models: tuple[str, ...],
         metadata: Mapping[str, object] | None = None,
+        team_id: str | None = None,
+        members: Sequence[Mapping[str, object]] = (),
     ) -> LiteLLMTeamRecord:
         team = LiteLLMTeamRecord(
-            team_id=f"team-{team_alias}",
+            team_id=team_id or f"team-{team_alias}",
             team_alias=team_alias,
             models=models,
             metadata=dict(metadata or {}),
@@ -411,7 +413,11 @@ def test_dokploy_ai_reconciles_with_shared_visible_aliases() -> None:
             DEFAULT_LOCAL_CANONICAL_ALIAS,
             "openrouter/anthropic/claude-3.5-sonnet",
         ),
-        metadata={"consumer": "dokploy-ai", "managed_by": "dokploy-wizard"},
+        metadata={
+            "consumer": "dokploy-ai",
+            "service": "dokploy-ai",
+            "managed_by": "dokploy-wizard",
+        },
     )
 
 

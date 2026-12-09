@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -1224,9 +1224,11 @@ class _FakeLiteLLMAdminApi(LiteLLMGroupApiStub):
         team_alias: str,
         models: tuple[str, ...],
         metadata: Mapping[str, object] | None = None,
+        team_id: str | None = None,
+        members: Sequence[Mapping[str, object]] = (),
     ) -> LiteLLMTeamRecord:
         team = LiteLLMTeamRecord(
-            team_id=f"team-{team_alias}",
+            team_id=team_id or f"team-{team_alias}",
             team_alias=team_alias,
             models=models,
             metadata=dict(metadata or {}),

@@ -493,6 +493,20 @@ falling back to the shared template key. Flipping the policy reruns
 admin-side (no workspace reboot needed), and future boots mint under the fresh
 policy.
 
+Per-person login passwords are declarable with
+`CODER_COLLABORATOR_PASSWORD_<LOGIN>` (the login uppercased, `-` spelled `_`,
+the value used verbatim — no quoting rules). A declared person gets that exact
+password on Coder, Gitea, FileX, and the LiteLLM gateway, seeded before their
+first login and re-aligned on every wizard pass or timer run: the declaration
+is the authority, so a person who changes their Coder password gets the
+declared one back on the next five-minute pass. Undeclared people are untouched
+— they keep the stack default until they change it themselves, and the wizard
+never fights them. The align is a repair, not a brute-force reset: each surface
+is probed first (Coder as-user login, Gitea basic auth, FileX login), and only
+rows that actually refuse the declared secret are rewritten. A declared login
+that matches no Coder user produces a warning note instead of a silent miss,
+and the admin account ignores these keys (its password is `DOKPLOY_ADMIN_PASSWORD`).
+
 - creates a default workspace for the operator
 
 Removed templates are retired automatically on the next wizard rerun or modify; workspaces still on a retired template are migrated in place before the delete.

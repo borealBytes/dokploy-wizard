@@ -1,6 +1,6 @@
 # 0016. Declared collaborator passwords (Phase A lane)
 
-- **Status:** Proposed → **Accepted with commit A**
+- **Status:** **Accepted** (ladder rung A, `feature/casdoor-idp`)
 - **Decided:** 2026-12-08 (owner decision, Q resolved)
 - **Implementing commit:** ladder **A** on `feature/casdoor-idp`
 - **Extends:** 0009
