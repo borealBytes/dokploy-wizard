@@ -1,0 +1,67 @@
+# Architecture Decision Records
+
+The *why* behind the stack, one file per decision, in [Nygard ADR
+format](https://github.com/joelparkerhenderson/architecture-decision-record)
+(Context → Decision → Consequences) with the fields this repo adds: status,
+decision date, and the **implementing commits** — so any record can be walked
+back to code.
+
+**Read this index before changing doctrine.** If a record says *measured on
+the box*, the fact beat a plan assumption somewhere; re-derive from the
+commits, not from memory.
+
+## Lifecycle rules
+
+- Statuses: `Proposed` → `Accepted` (with the implementing commit) →
+  `Deprecated` / `Superseded by NNNN`.
+- **Supersede, don't rewrite.** An accepted ADR's Context/Decision text is
+  history; append a dated addendum section if the reasoning evolved, or write
+  a new ADR that supersedes it. Status-line annotations (like 0008's roster
+  note) are allowed because they only point forward.
+- Every behavior-changing decision ships **with** its PR/commit. Retro-captured
+  records (0001–0015, captured 2026-12-09 from `git log`) carry the real
+  deciding date.
+- Measured facts belong in code comments *and* the ADR that acted on them;
+  plans of record (`docs/plans/`) cite ADR numbers instead of restating them.
+
+## Index
+
+### Shipped doctrine
+
+| # | Title | Status | Decided | Implementing commits |
+|---|---|---|---|---|
+| [0001](0001-dokploy-is-the-control-plane.md) | Dokploy is the control plane | Accepted | 2026-04-08 | `f34f17d` |
+| [0002](0002-cloudflare-tunnel-only-ingress.md) | Cloudflare Tunnel-only ingress; HTTPS-only at the box | Accepted | 2026-11-18 | `c26437f` `4b0a306` `96920c3` |
+| [0003](0003-shared-core-not-per-pack-infrastructure.md) | Shared core: one Postgres/Redis/Postfix | Accepted | 2026-11-17 | `7b106d4` `96920c3` |
+| [0004](0004-one-coder-template-stable-workspace-name.md) | One Coder template; stable workspace name | Accepted | 2026-11-17 | `dd78ba9` `444bfaf` `ae339f4` |
+| [0005](0005-pin-by-digest-gated-upgrades.md) | Pin by digest; gated upgrades | Accepted | 2026-11-17 | `0d3ac80` `42683e7` |
+| [0006](0006-ownership-ledger-is-the-uninstall-authority.md) | The ownership ledger is the uninstall authority | Accepted | 2026-11-19 | `ef15642` `80dd116` `143401f` |
+| [0007](0007-convergence-first-modify.md) | Convergence-first modify; `--force-phase` | Accepted | 2026-11-19 | `a503a88` |
+| [0008](0008-one-id-identity-lanes.md) | One-ID identity lanes (roster → all surfaces) | Accepted, roster pivot pending 0021 | 2026-11-18 | `c4ce7d6` `e69c264` `ebca77c` `0afd5a0` `6f5b6ec` `54801d4` `c53771a` |
+| [0009](0009-one-stack-password-for-humans.md) | One stack password for humans | Accepted, extended by 0016 | 2026-10-14 | `5317f7d` `3b3bf4b` `3fad887` |
+| [0010](0010-workspace-keys-minted-not-shared.md) | Per-workspace LiteLLM keys; named access group | Accepted, completed by 0017 | 2026-11-18 | `c26437f` `2fd40bd` `489e6f4` `3929678` |
+| [0011](0011-model-autosync-by-name.md) | Model autosync by name | Accepted | 2026-10-14 | `5a8e559` `0171723` `b92f553` |
+| [0012](0012-filex-on-owned-storage-replaces-nextcloud.md) | FileX on owned SeaweedFS replaces Nextcloud | Accepted | 2026-11-18 | `96920c3` `1ee15ce` `446b522` `ca1abb3` |
+| [0013](0013-gitea-first-class-private-by-default.md) | Gitea first-class, private by default | Accepted | 2026-11-18 | `fcfa5f9` `c6263b0` `561a7d1` |
+| [0014](0014-plan-of-record-and-box-proof-culture.md) | Plans of record; merges ride box proof | Accepted | 2026-11-17 | `876d301` `30d1ee3` `8e947c3` |
+| [0015](0015-demo-prop-is-a-lifecycle-fixture.md) | The demo user is a capture prop | Accepted | 2026-11-19 | `1da7ba3` `c53771a` `0afd5a0` |
+
+### On the `feature/casdoor-idp` ladder (all Proposed until their rung lands)
+
+| # | Title | Ladder rung | Notes |
+|---|---|---|---|
+| [0016](0016-declared-collaborator-passwords.md) | Declared collaborator passwords (`CODER_COLLABORATOR_PASSWORD_*`) | **A** | Extends 0009; align oracles per surface's lockout behavior |
+| [0017](0017-litellm-keys-carry-full-person-identity.md) | Every LiteLLM key carries the identity tuple | **A** | Completes 0010; sweep backfills without a reboot |
+| [0025](0025-openmerge-me-reference-box-two-path-validation.md) | openmerge.me reference box; two-path validation; prod frozen | **A** (process) | Effective immediately |
+| [0018](0018-private-by-default-shared-by-optin.md) | `~/private` all; `~/shared` group-gated, default OFF | **B** | Extends 0012 |
+| [0019](0019-baked-toolchain-clickthrough-tiles-nopasswd-sudo.md) | Baked toolchain; click-through tiles; NOPASSWD sudo | **C** (+J) | Admin password evicted from workspace bakes |
+| [0020](0020-casdoor-shared-core-identity-provider.md) | Casdoor as shared-core identity provider | **D** (seed incl. signup-OFF/MFA/Google+GitHub lands at **E**) | Dokploy → Casdoor → everything else |
+| [0021](0021-federation-rollout-and-roster-pivot.md) | Surface flips, roster pivot, silent password carryover | **F** | Revises 0008 |
+| [0022](0022-gitea-actions-and-web-deployers-gate.md) | Gitea Actions; publishing = `web-deployers` group | **H** | Extends 0013 |
+| [0023](0023-hardening-ships-in-the-installer.md) | SSH hardening in the installer | **I** | Closes the Contabo window permanently |
+| [0024](0024-baked-ready-to-go-images.md) | `bake`: env-free image bundles; baked workspace base | **J** | Extends 0005/0019 |
+
+Ladder rungs **E** (Casdoor seeding) and **G** (docs/gallery) are implementation
+of 0020 and 0014 respectively — no separate ADR until a real choice splits.
+The full design, measured facts, verification checklist (1–25), and addenda:
+[`docs/plans/casdoor-idp-pack.md`](../plans/casdoor-idp-pack.md).

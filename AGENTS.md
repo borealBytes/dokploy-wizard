@@ -196,6 +196,18 @@ The wizard performs real destructive operations on real hosts. Follow these safe
 - This is a fresh-host workflow, not a migration framework. Do not run it against hosts with existing unmanaged Dokploy or Docker workloads unless you understand the collision risk.
 - Test changes on a disposable VPS before running against production targets.
 
+## Decision Records (ADRs)
+
+Every significant decision lives as an ADR in
+[docs/decisions/](docs/decisions/README.md) — status, reasoning, and the
+commits that implemented it. Read the index before changing doctrine.
+Behavior-changing work lands **with** an ADR: new decisions get a number,
+superseded ones get a status annotation, never a rewrite. Plans of record
+(the full design docs with measured facts and verification checklists) live
+in `docs/plans/` and cite ADR numbers instead of restating them.
+
 ## See Also
 
+- [docs/decisions/](docs/decisions/README.md) — the ADR index: why the stack
+  is the way it is, and what each pending decision waits on.
 - [bin/AGENTS.md](bin/AGENTS.md) — bin shim pattern, wrapper naming, and remote helper conventions.
