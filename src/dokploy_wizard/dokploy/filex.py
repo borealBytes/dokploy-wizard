@@ -28,6 +28,7 @@ import re
 import ssl
 import subprocess
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -66,6 +67,41 @@ from dokploy_wizard.state.store import (
     write_filex_provisioner,
 )
 from dokploy_wizard.verification import ServiceVerificationResult
+
+# Shared-folder config (ADR 0018): `FILEX_SHARED_FOLDERS=Files:team,lab:scientists`
+# maps one FileX team folder to the FileX group that gates it. The default keeps
+# today's behavior under an explicit name — the `Files` folder (the pack's
+# default storage) gated by a `team` group whose only initial member is the
+# deployer admin, so sharing becomes something the admin checks per person.
+FILEX_SHARED_FOLDERS_DEFAULT = "Files:team"
+
+
+def parse_shared_folders(spec: str | None) -> tuple[tuple[str, str], ...]:
+    """Parse `folder:group` pairs; the first entry per folder wins.
+
+    Folder names are kept verbatim (the S3 door exposes the folder by its
+    exact name, and the built-in one is capitalized `Files`). An entry without
+    a colon uses the folder name as its own group (a `lab` folder gated by a
+    `lab` group is the boring majority). Empty spec falls back to the default.
+    """
+    raw = (spec or "").strip() or FILEX_SHARED_FOLDERS_DEFAULT
+    folders: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        folder, sep, group = entry.partition(":")
+        folder = folder.strip()
+        if not folder:
+            continue
+        group = (group.strip() if sep else "") or folder
+        if folder.lower() in seen:
+            continue
+        seen.add(folder.lower())
+        folders.append((folder, group))
+    return tuple(folders) if folders else parse_shared_folders(FILEX_SHARED_FOLDERS_DEFAULT)
+
 
 # Pinned to filex v0.61.2 (BRF-Tech/filex release, 2026-11-18). The tag names the
 # release for humans; the digest is what Docker resolves, so reruns and reinstalls
@@ -303,6 +339,7 @@ class DokployFilexBackend:
         s3_access_key: str,
         s3_secret_key: str,
         bucket: str = FILEX_BUCKET,
+        shared_folders: str = "",
         state_dir: Path = Path(".dokploy-wizard-state"),
         client: DokployFilexApi | None = None,
         s3_client: S3Requester | None = None,
@@ -318,6 +355,11 @@ class DokployFilexBackend:
         self._s3_access_key = s3_access_key
         self._s3_secret_key = s3_secret_key
         self._bucket = bucket
+        # ADR 0018: every wizard-managed team folder and its gate group. The
+        # lane keeps folder + group in existence (drift-only) and seeds each
+        # group with the deployer admin as its only initial member; membership
+        # is the checkbox from here on (Casdoor takes the click at commit E).
+        self._shared_folders = parse_shared_folders(shared_folders)
         self._secret_key_secret_ref = _secret_key_secret_ref(stack_name)
         self._state_dir = state_dir
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
@@ -478,6 +520,7 @@ class DokployFilexBackend:
         if provisioner_note is not None:
             notes.append(provisioner_note)
         del provisioner  # persisted to its own 0600 state document, not the phase result
+        notes.extend(self._ensure_folder_surfaces(admin_session))
         notes.extend(self._ensure_office_sidecar())
         return (
             FilexBootstrapState(
@@ -631,6 +674,148 @@ class DokployFilexBackend:
         raise FilexError(
             f"SeaweedFS S3 endpoint (internal host '{self._s3_internal_host}') did not become reachable for bucket provisioning: {last_error}"
         )
+
+    # -- shared folders and gate groups (ADR 0018) --------------------------------
+
+    def _ensure_folder_surfaces(self, admin_session: str | None) -> list[str]:
+        """Keep every configured team folder and its gate group in existence.
+
+        Drift-only, first-measure-tolerant (the same posture the LiteLLM
+        personal-team lane takes): a FileX build that refuses a create route
+        leaves the pack healthy and says so in one honest note — the operator
+        clicks the folder into existence and the next pass is quiet. Two
+        facts are box-pending here (openmerge checklist 12–13): whether the
+        folder admin surface is `/api/admin/folders` or `/api/admin/storages`,
+        and which membership route the group API serves. The S3 door itself
+        needs neither: it exposes every folder the account may see as a plain
+        bucket (measured with `Files` today), which is what the workspace
+        mount lane rides.
+        """
+        if admin_session is None:
+            return [
+                "FileX shared-folder lane skipped: no admin session (login probe failed)."
+            ]
+        notes: list[str] = []
+        folders = self._shared_folders
+
+        # 1) The folder surface. One probe picks the route family for the pass.
+        folders_route: str | None = None
+        existing_folders: set[str] = set()
+        for candidate in ("/api/admin/folders", "/api/admin/storages"):
+            status, body = self._fx_api("GET", candidate, token=admin_session)
+            if status == 200:
+                folders_route = candidate
+                existing_folders = {
+                    str(_first_key(row, ("name", "folder_name", "storage_name")) or "").lower()
+                    for row in _rows_of(body, ("folders", "storages"))
+                    if isinstance(row, dict)
+                }
+                break
+        for folder, group in folders:
+            if folder.lower() in existing_folders:
+                continue
+            if folders_route is None:
+                notes.append(
+                    f"FileX folder admin API unmeasured at this build; ensure '{folder}' "
+                    "exists in the FileX UI (the workspace mount lane notes the same)."
+                )
+                break
+            status, _body = self._fx_api(
+                "POST", folders_route, token=admin_session, body={"name": folder}
+            )
+            if status in (200, 201):
+                notes.append(f"Created FileX shared folder '{folder}'.")
+            else:
+                notes.append(
+                    f"FileX refused to create shared folder '{folder}' (HTTP {status}); "
+                    "create it in the FileX UI and rerun."
+                )
+
+        # 2) The gate groups. GET /api/admin/groups is measured at this pin
+        #    (it answers {"groups": []} on a fresh box); create bodies are
+        #    tried in both plausible shapes before giving up in a note.
+        status, groups_body = self._fx_api("GET", "/api/admin/groups", token=admin_session)
+        if status != 200:
+            notes.append(
+                f"FileX group lane skipped: /api/admin/groups answered HTTP {status}."
+            )
+            return notes
+        group_rows = [row for row in _rows_of(groups_body, ("groups",)) if isinstance(row, dict)]
+        admin_row = next(
+            (
+                row
+                for row in _rows_of(
+                    self._fx_api("GET", "/api/admin/users", token=admin_session)[1],
+                    ("users",),
+                )
+                if isinstance(row, dict)
+                and str(_first_key(row, ("email",)) or "").lower()
+                == self._admin_email.lower()
+            ),
+            None,
+        )
+        for _folder, group in folders:
+            row = next(
+                (
+                    candidate
+                    for candidate in group_rows
+                    if str(_first_key(candidate, ("name", "group_name")) or "").lower()
+                    == group.lower()
+                ),
+                None,
+            )
+            if row is None:
+                created_status: int | None = None
+                for payload in ({"name": group}, {"group_name": group}):
+                    created_status, created_body = self._fx_api(
+                        "POST", "/api/admin/groups", token=admin_session, body=payload
+                    )
+                    if created_status in (200, 201):
+                        row = (
+                            created_body
+                            if isinstance(created_body, dict) and "id" in created_body
+                            else None
+                        )
+                        notes.append(f"Created FileX group '{group}'.")
+                        break
+                if row is None and created_status not in (200, 201):
+                    notes.append(
+                        f"FileX refused to create group '{group}' (HTTP {created_status}); "
+                        "create it in the FileX UI and rerun."
+                    )
+                    continue
+            if row is None or admin_row is None:
+                continue
+            group_id = _first_key(row, ("id", "group_id"))
+            member_ids = _first_key(row, ("members", "user_ids", "member_ids"))
+            members = {str(value) for value in member_ids} if isinstance(member_ids, list) else set()
+            admin_id = str(_first_key(admin_row, ("id", "user_id")) or "")
+            if not group_id or not admin_id or admin_id in members:
+                continue
+            # Seed the admin as the group's only initial member (ADR 0018's
+            # deliberate cutover: everyone else joins by checkbox). Membership
+            # routes are box-pending; both plausible shapes get one try.
+            joined = self._fx_api(
+                "POST",
+                f"/api/admin/groups/{group_id}/members",
+                token=admin_session,
+                body={"user_ids": [admin_id]},
+            )
+            if joined[0] not in (200, 201, 204):
+                joined = self._fx_api(
+                    "PATCH",
+                    f"/api/admin/groups/{group_id}",
+                    token=admin_session,
+                    body={"member_ids": sorted(members | {admin_id})},
+                )
+            if joined[0] in (200, 201, 204):
+                notes.append(f"Seeded FileX group '{group}' with the deployer admin as member.")
+            else:
+                notes.append(
+                    f"FileX group '{group}' exists but its membership route is unmeasured "
+                    f"(HTTP {joined[0]}); add the admin in the FileX UI once."
+                )
+        return notes
 
     def _probe_admin_login(self) -> tuple[bool, str | None]:
         payload = json.dumps(
@@ -1061,6 +1246,31 @@ def _parse_resource_id(resource_id: str, kind: str) -> str | None:
         return None
     compose_id = resource_id.removeprefix(prefix).removesuffix(suffix)
     return compose_id or None
+
+
+def _rows_of(body: object, list_keys: tuple[str, ...]) -> list[object]:
+    """Normalize a FileX collection response to rows (list, or {key: rows}).
+
+    The API returns bare arrays on some routes and wrapped objects on others
+    (measured: /api/admin/users is an array; /api/admin/groups answers
+    {"groups": []}) — the lane must not care which shape a route picked.
+    """
+    if isinstance(body, list):
+        return list(body)
+    if isinstance(body, dict):
+        for key in list_keys:
+            value = body.get(key)
+            if isinstance(value, list):
+                return list(value)
+    return []
+
+
+def _first_key(row: Mapping[str, object], keys: tuple[str, ...]) -> object:
+    """First present, non-None value among candidate field names."""
+    for key in keys:
+        if key in row and row[key] is not None:
+            return row[key]
+    return None
 
 
 def _pick_environment(project: DokployProjectSummary) -> DokployEnvironmentSummary | None:

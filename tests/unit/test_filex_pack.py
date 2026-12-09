@@ -1191,3 +1191,150 @@ def test_build_filex_ledger_replaces_the_office_row_and_omits_it_when_none() -> 
         FILEX_SERVICE_RESOURCE_TYPE,
         FILEX_DATA_RESOURCE_TYPE,
     }
+
+
+# --- ADR 0018: shared folders and gate groups (pack side) ---------------------
+
+
+def _lane_backend(tmp_path: Path, shared_folders: str = "") -> DokployFilexBackend:
+    # s3_client stays None: the folder/group lane is pure FileX API, the S3
+    # door belongs to the bucket lane exercised elsewhere in this file.
+    backend = _filex_backend(tmp_path, None)
+    if shared_folders:
+        backend._shared_folders = filex_module.parse_shared_folders(shared_folders)
+    return backend
+
+
+class _LaneFxApi:
+    """Queue FileX responses per (method, path); record everything."""
+
+    def __init__(self, routes: dict[tuple[str, str], list[tuple[int | None, object]]]) -> None:
+        self.routes = routes
+        self.calls: list[tuple[str, str, object]] = []
+
+    def __call__(self, method, path, *, token=None, body=None):
+        self.calls.append((method, path, body))
+        scripted = self.routes.get((method, path))
+        if scripted is None:
+            return (404, None)
+        return scripted.pop(0) if len(scripted) > 1 else scripted[0]
+
+
+def _install_lane_api(backend, routes):
+    api = _LaneFxApi(routes)
+    backend._fx_api = api
+    return api
+
+
+def test_parse_shared_folders_defaults_dedup_and_bare_groups() -> None:
+    from dokploy_wizard.dokploy.filex import parse_shared_folders
+
+    assert parse_shared_folders(None) == (("Files", "team"),)
+    assert parse_shared_folders("") == (("Files", "team"),)
+    assert parse_shared_folders("Files:team,lab:scientists") == (
+        ("Files", "team"),
+        ("lab", "scientists"),
+    )
+    # Bare entry: the folder gates itself.
+    assert parse_shared_folders("lab") == (("lab", "lab"),)
+    # First entry per folder wins, case-insensitively; junk entries drop; an
+    # all-junk spec falls back to the default rather than an empty plan.
+    assert parse_shared_folders("Files:other,Files:team") == (("Files", "other"),)
+    assert parse_shared_folders(",, : ,Files:team") == (("Files", "team"),)
+    assert parse_shared_folders(",,") == (("Files", "team"),)
+
+
+def test_folder_lane_seeds_missing_group_and_admin_membership(tmp_path: Path) -> None:
+    backend = _lane_backend(tmp_path)
+    api = _install_lane_api(
+        backend,
+        {
+            ("GET", "/api/admin/folders"): [(200, [{"name": "Files"}])],
+            ("GET", "/api/admin/groups"): [
+                (200, {"groups": []}),
+                (200, {"groups": [{"id": 7, "name": "team", "members": []}]}),
+            ],
+            ("POST", "/api/admin/groups"): [(201, {"id": 7, "name": "team"})],
+            ("GET", "/api/admin/users"): [(200, [{"id": 1, "email": "admin@example.com"}])],
+            ("POST", "/api/admin/groups/7/members"): [(204, None)],
+        },
+    )
+
+    notes = backend._ensure_folder_surfaces("admin-session")
+
+    assert ("POST", "/api/admin/groups", {"name": "team"}) in api.calls
+    assert ("POST", "/api/admin/groups/7/members", {"user_ids": ["1"]}) in api.calls
+    assert "Created FileX group 'team'." in notes
+    assert "Seeded FileX group 'team' with the deployer admin as member." in notes
+    # The existing Files folder is never re-created.
+    assert ("POST", "/api/admin/folders", {"name": "Files"}) not in api.calls
+
+
+def test_folder_lane_creates_configured_folder_and_second_group(tmp_path: Path) -> None:
+    backend = _lane_backend(tmp_path, shared_folders="Files:team,lab:scientists")
+    api = _install_lane_api(
+        backend,
+        {
+            ("GET", "/api/admin/folders"): [(200, {"folders": [{"name": "Files"}]})],
+            ("POST", "/api/admin/folders"): [(201, {"id": 9, "name": "lab"})],
+            ("GET", "/api/admin/groups"): [
+                (200, {"groups": [{"id": 7, "name": "team", "member_ids": ["1"]}]}),
+            ],
+            ("POST", "/api/admin/groups"): [(201, {"id": 8, "name": "scientists"})],
+            ("GET", "/api/admin/users"): [(200, [{"id": 1, "email": "admin@example.com"}])],
+            ("POST", "/api/admin/groups/8/members"): [(200, None)],
+        },
+    )
+
+    notes = backend._ensure_folder_surfaces("admin-session")
+
+    assert ("POST", "/api/admin/folders", {"name": "lab"}) in api.calls
+    assert "Created FileX shared folder 'lab'." in notes
+    assert "Created FileX group 'scientists'." in notes
+    # team already lists the admin: no re-seed call, no note.
+    assert ("POST", "/api/admin/groups/7/members", {"user_ids": ["1"]}) not in api.calls
+    assert not any("'team'" in note for note in notes)
+
+
+def test_folder_lane_tolerates_unmeasured_routes(tmp_path: Path) -> None:
+    backend = _lane_backend(tmp_path, shared_folders="Files:team,lab:scientists")
+    _install_lane_api(backend, {})  # every route 404s
+
+    notes = backend._ensure_folder_surfaces("admin-session")
+
+    # One honest fallback note for folders (not one per entry), and the group
+    # lane states its skip instead of raising.
+    assert sum(1 for note in notes if "folder admin API unmeasured" in note) == 1
+    assert any("/api/admin/groups answered HTTP 404" in note for note in notes)
+
+
+def test_folder_lane_falls_back_to_group_name_payload_and_patch_members(
+    tmp_path: Path,
+) -> None:
+    backend = _lane_backend(tmp_path)
+    api = _install_lane_api(
+        backend,
+        {
+            ("GET", "/api/admin/folders"): [(200, [{"name": "Files"}])],
+            ("GET", "/api/admin/groups"): [(200, {"groups": [{"id": 7, "group_name": "team"}]})],
+            ("POST", "/api/admin/groups"): [(422, {"message": "name required"}), (201, {"id": 8})],
+            ("GET", "/api/admin/users"): [(200, [{"id": 1, "email": "admin@example.com"}])],
+            ("POST", "/api/admin/groups/7/members"): [(405, None)],
+            ("PATCH", "/api/admin/groups/7"): [(200, None)],
+        },
+    )
+
+    notes = backend._ensure_folder_surfaces("admin-session")
+
+    # The existing (field-spelling-variant) group row is found without a
+    # create; membership falls through to the PATCH route and merges members.
+    assert ("POST", "/api/admin/groups", {"name": "team"}) not in api.calls
+    assert ("PATCH", "/api/admin/groups/7", {"member_ids": ["1"]}) in api.calls
+    assert any("Seeded FileX group 'team'" in note for note in notes)
+
+
+def test_folder_lane_skips_without_admin_session(tmp_path: Path) -> None:
+    backend = _lane_backend(tmp_path)
+    assert backend._ensure_folder_surfaces(None) == [
+        "FileX shared-folder lane skipped: no admin session (login probe failed)."
+    ]

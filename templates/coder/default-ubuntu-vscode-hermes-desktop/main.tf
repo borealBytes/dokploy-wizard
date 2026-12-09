@@ -342,23 +342,29 @@ MINTPY
     export DOKPLOY_WIZARD_LITELLM_FALLBACK_MODELS_JSON="__DOKPLOY_WIZARD_LITELLM_FALLBACK_MODELS_JSON__"
     export HERMES_PUBLIC_ORIGIN="__DOKPLOY_WIZARD_CODER_PUBLIC_ORIGIN__"
 
-    # -- wizard: ~/shared (FileX team folder) ---------------------------------
-    # The FileX bucket rides into every workspace as a live folder at ~/shared:
-    # an rclone FUSE mount over FileX's own S3 door with a disk-backed hot
-    # cache. Names are always visible, content arrives on first open, idle
-    # files are evicted — a window onto the bucket, never a full clone. Each
-    # workspace mints its own S3 key labeled <login>-<workspace>, so every
-    # write names a person and a machine: file rows record the key's owner,
-    # overwrites snapshot into FileX's version catalogue, and the label ties
-    # the write to one workspace. The account IS the person — their real
-    # Coder email, springing at first boot if they have no FileX account yet
-    # (the deployer's does exist: the pack's admin bootstrap, which the lane
-    # then adopts rather than duplicating) — and a manual account owning the
-    # login name under a different email keeps its own secret and its own
-    # meaning (the mount then skips, never resets). Every
+    # -- wizard: storage surfaces (~/private + group-gated ~/shared[-name]) ----
+    # FileX folders ride into every workspace as live FUSE folders: rclone
+    # mounts over FileX's own S3 door with a disk-backed hot cache. Names are
+    # always visible, content arrives on first open, idle files are evicted —
+    # a window onto the storage, never a full clone. ADR 0018 doctrine: the
+    # person's PRIVATE folder mounts automatically for everyone (admin
+    # included; created on first use; nobody else browses it), and every
+    # SHARED folder mounts only for members of its gate group — the admin is
+    # the only initial member of every group, so a fresh collaborator sees
+    # plain folders until someone checks the box. Each workspace mints its own
+    # S3 key labeled <login>-<workspace>, so every write names a person and a
+    # machine: file rows record the key's owner, overwrites snapshot into
+    # FileX's version catalogue, and the label ties the write to one workspace.
+    # The account IS the person — their real Coder email, springing at first
+    # boot if they have no FileX account yet (the deployer's does exist: the
+    # pack's admin bootstrap, which the lane then adopts rather than
+    # duplicating) — and a manual account owning the login name under a
+    # different email keeps its own secret and its own meaning (the mount then
+    # skips, never resets). Every
     # workspace, the admin's included, rides these same rules. Nothing in the
     # setup can take a workspace down: the whole thing runs in the background,
-    # every failure logs and exits, and ~/shared simply stays a plain folder.
+    # every failure logs and exits, and the mount points simply stay plain
+    # folders.
     DOKPLOY_WIZARD_FILEX_URL="__DOKPLOY_WIZARD_FILEX_INTERNAL_URL__"
     # The *_SENTINEL__ markers are deliberately absent from the wizard's
     # replacement map (same trick as the issuer guard): a guard comparing
@@ -368,6 +374,7 @@ MINTPY
     DOKPLOY_WIZARD_FILEX_PROVISIONER_TOKEN="__DOKPLOY_WIZARD_FILEX_PROVISIONER_TOKEN__"
     DOKPLOY_WIZARD_FILEX_PROVISIONER_SENTINEL="__DOKPLOY_WIZARD_FILEX_PROVISIONER_TOKEN_SENTINEL__"
     DOKPLOY_WIZARD_FILEX_ACCOUNT_PASSWORD="__DOKPLOY_WIZARD_FILEX_ACCOUNT_PASSWORD__"
+    DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS="__DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS__"
     if [ -n "$DOKPLOY_WIZARD_FILEX_URL" ] && \
        [ "$DOKPLOY_WIZARD_FILEX_URL" != "$DOKPLOY_WIZARD_FILEX_URL_SENTINEL" ] && \
        [ -n "$DOKPLOY_WIZARD_FILEX_PROVISIONER_TOKEN" ] && \
@@ -385,12 +392,17 @@ MINTPY
       # after rotation. The pre-identity-fix derivation seed is retired.
       export DOKPLOY_FX_REAL_EMAIL="${data.coder_workspace_owner.me.email}"
       export DOKPLOY_FX_PASSWORD="$DOKPLOY_WIZARD_FILEX_ACCOUNT_PASSWORD"
+      # ADR 0018: the folder:group map and the deployer's own login (the admin
+      # is a member of every gate group by construction, so their mounts never
+      # wait on a checkbox).
+      export DOKPLOY_FX_SHARED_FOLDERS="$DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS"
+      export DOKPLOY_FX_ADMIN_LOGIN="__DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN__"
       (
         # Background on purpose: identity calls and the first rclone download
         # must never hold the IDE hostage. set -e inside so the first real
         # failure ends this subshell quietly; the boot does not care.
         set -e
-        mkdir -p "$HOME/.config/rclone" "$HOME/.config/dokploy" "$HOME/.local/share/dokploy" "$HOME/shared"
+        mkdir -p "$HOME/.config/rclone" "$HOME/.config/dokploy" "$HOME/.local/share/dokploy" "$HOME/private" "$HOME/shared"
         if ! command -v fusermount3 >/dev/null 2>&1; then
           # The foreground apt may still be running behind us; retry past the
           # dpkg lock for a minute before giving the mount up in the log.
@@ -400,7 +412,7 @@ MINTPY
             $_SUDO apt-get -qq -y install fuse3 >/dev/null 2>&1 || true
           done
         fi
-        command -v fusermount3 >/dev/null 2>&1 || { echo "shared: no fusermount3; skipping ~/shared"; exit 0; }
+        command -v fusermount3 >/dev/null 2>&1 || { echo "shared: no fusermount3; skipping storage mounts"; exit 0; }
         [ -e /dev/fuse ] || { echo "shared: /dev/fuse not exposed to this workspace; skipping"; exit 0; }
 
         RCLONE_BIN="$HOME/.local/bin/rclone"
@@ -421,9 +433,10 @@ os.chmod(dest, os.stat(dest).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOT
 RCLONEPY
           rm -f /tmp/rclone.zip
         fi
+        export DOKPLOY_RCLONE="$RCLONE_BIN"
 
         python3 - <<'FILEXPROV'
-import json, os, urllib.error, urllib.request
+import json, os, subprocess, urllib.error, urllib.request
 
 base = os.environ["DOKPLOY_FX_URL"].rstrip("/")
 token = os.environ["DOKPLOY_FX_TOKEN"]
@@ -433,11 +446,13 @@ password = os.environ["DOKPLOY_FX_PASSWORD"]
 email = os.environ["DOKPLOY_FX_REAL_EMAIL"].strip().lower()
 legacy_email = login + "@coder.wizard.local"  # pre-fix lane value; never minted again
 label = login + "-" + workspace
+admin_login = os.environ.get("DOKPLOY_FX_ADMIN_LOGIN", "").strip().lower()
+rclone = os.environ.get("DOKPLOY_RCLONE", "")
 env_path = os.path.expanduser("~/.config/dokploy/shared-mount.env")
 
 
-def note(message):
-    print("shared: " + message)
+def note(mount, message):
+    print("shared: " + mount + ": " + message)
 
 
 def call(method, path, bearer=None, body=None):
@@ -474,8 +489,34 @@ def read_env(path):
 
 existing = read_env(env_path)
 if not email:
-    note("skipped: no real email for '" + login + "'; ~/shared stays a plain folder")
+    note("storage", "skipped: no real email for '" + login + "'; mounts stay plain folders")
     raise SystemExit
+
+# The ADR 0018 folder spec, same grammar as the wizard's parse_shared_folders.
+# An UNMAPPED marker (template rendered by a pre-0018 coder build) or a stray
+# dollar-form reads as "no config" and keeps the Files:team default.
+spec = os.environ.get("DOKPLOY_FX_SHARED_FOLDERS", "")
+if spec.startswith("__") or spec.startswith("$"):
+    spec = ""
+spec = spec.strip() or "Files:team"
+folders = []  # (mount dir, folder/bucket name, gate group)
+_seen = set()
+for entry in spec.split(","):
+    entry = entry.strip()
+    if not entry:
+        continue
+    folder, sep, group = entry.partition(":")
+    folder = folder.strip()
+    if not folder:
+        continue
+    group = (group.strip() if sep else "") or folder
+    if folder.lower() in _seen:
+        continue
+    _seen.add(folder.lower())
+    # `Files` is the built-in default storage and keeps its historical mount
+    # point (no breaking change); every extra folder gets ~/shared-<name>.
+    mount_dir = "shared" if folder.lower() == "files" else "shared-" + folder.lower()
+    folders.append((mount_dir, folder, group))
 
 # 1) The person's own FileX account, found by their real email, lazily
 #    created through the provisioner when missing. The deployer's email
@@ -487,7 +528,7 @@ if not email:
 #    this lane skips it, never resets it.
 status, users = call("GET", "/api/admin/users", token)
 if status != 200:
-    note("skipped: provisioner token rejected by /api/admin/users (HTTP %s)" % status)
+    note("storage", "skipped: provisioner token rejected by /api/admin/users (HTTP %s)" % status)
     raise SystemExit
 rows = users if isinstance(users, list) else (users or {}).get("users", [])
 user = next(
@@ -505,18 +546,18 @@ if user is None:
     )
     if by_name is not None:
         if str(by_name.get("email") or "").lower() == legacy_email:
-            note("skipped: '" + login + "' still rides the pre-fix coder.wizard.local account")
+            note("storage", "skipped: '" + login + "' still rides the pre-fix coder.wizard.local account")
         else:
-            note("skipped: a manual FileX account owns '" + login + "'")
+            note("storage", "skipped: a manual FileX account owns '" + login + "'")
         raise SystemExit
     status, user = call(
         "POST", "/api/admin/users", token,
         {"email": email, "username": login, "role": "user", "password": password},
     )
     if status not in (200, 201) or not isinstance(user, dict) or "id" not in user:
-        note("skipped: could not create the FileX account (HTTP %s)" % status)
+        note("storage", "skipped: could not create the FileX account (HTTP %s)" % status)
         raise SystemExit
-    note("created the FileX account for '" + login + "'")
+    note("storage", "created the FileX account for '" + login + "'")
 else:
     # Adopted account (the deployer's admin included): re-sync the password
     # to the stack admin password, so one rotation strands neither the mount
@@ -525,9 +566,9 @@ else:
         "PATCH", "/api/admin/users/%s" % user.get("id"), token, {"password": password}
     )
     if status == 200:
-        note("synced the FileX password for '" + login + "' to the stack admin password")
+        note("storage", "synced the FileX password for '" + login + "' to the stack admin password")
     else:
-        note("warning: password sync for '" + login + "' refused (HTTP %s)" % status)
+        note("storage", "warning: password sync for '" + login + "' refused (HTTP %s)" % status)
 
 # 2) Sign in as the owner: every credential below belongs to that person, not
 #    to the provisioner — this is where the provisioner's admin power retires.
@@ -536,7 +577,7 @@ status, session = call(
     body={"email": email, "password": password},
 )
 if status != 200 or not isinstance(session, dict) or not session.get("token"):
-    note("skipped: FileX sign-in as '" + login + "' refused (password not ours?)")
+    note("storage", "skipped: FileX sign-in as '" + login + "' refused (password not ours?)")
     raise SystemExit
 user_jwt = session["token"]
 
@@ -562,9 +603,9 @@ if not adopted:
     access = key_row.get("access_key_id") or payload.get("access_key_id")
     secret = payload.get("secret")
     if not access or not secret:
-        note("skipped: S3 key mint failed (HTTP %s)" % status)
+        note("storage", "skipped: S3 key mint failed (HTTP %s)" % status)
         raise SystemExit
-    note("minted S3 key '" + label + "'")
+    note("storage", "minted S3 key '" + label + "'")
 
 # 4) A scoped ai token for the helper commands (/api/ai is token-only by
 #    design; FileX issues read/write/delete/mcp/admin — no narrower "list"
@@ -586,19 +627,145 @@ if not ai_alive:
     )
     ai_token = (minted or {}).get("token") if isinstance(minted, dict) else None
     if not ai_token:
-        note("warning: helper token mint failed (HTTP %s); shared-versions stays offline" % status)
+        note("storage", "warning: helper token mint failed (HTTP %s); shared-versions stays offline" % status)
+
+# 5) The ADR 0018 mount plan: the private folder always, each shared folder
+#    only for members of its gate group.
+status, group_body = call("GET", "/api/admin/groups", token)
+groups_readable = status == 200
+group_rows = [
+    row
+    for row in (group_body if isinstance(group_body, list) else (group_body or {}).get("groups", []))
+    if isinstance(row, dict)
+]
+
+
+def group_names_of(row):
+    raw = row.get("groups") or row.get("group_names") or row.get("member_of") or []
+    names = set()
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str):
+                names.add(item.lower())
+            elif isinstance(item, dict):
+                name = item.get("name") or item.get("group_name")
+                if name:
+                    names.add(str(name).lower())
+    return names
+
+
+row_groups = group_names_of(user)
+
+
+def holds(group):
+    """True / False / None (= "the data cannot answer; mount anyway").
+
+    The deployer admin holds every gate group by construction. A user row
+    that carries a groups field is the authority for that person. A group
+    list that answers but has never heard of the name means nobody holds it
+    (fresh-box state after the pack's creation refusal included). A group row
+    without any membership field cannot distinguish member from not-yet —
+    None, and the mount proceeds: the FileX S3 door itself is the real gate
+    (a key that may not see the folder gets 403 at read time), so the wrong
+    guess costs an empty folder, never leaked content.
+    """
+    if admin_login and login == admin_login:
+        return True
+    if group.lower() in row_groups:
+        return True
+    if not groups_readable:
+        return None
+    for row in group_rows:
+        if str(row.get("name") or row.get("group_name") or "").lower() != group.lower():
+            continue
+        for key in ("members", "user_ids", "member_ids"):
+            value = row.get(key)
+            if not isinstance(value, list):
+                continue
+            for item in value:
+                if isinstance(item, dict):
+                    if str(item.get("id") or item.get("user_id") or "") == str(user.get("id") or ""):
+                        return True
+                    if str(item.get("email") or "").lower() == email:
+                        return True
+                elif str(item) == str(user.get("id") or "") or str(item).lower() == email:
+                    return True
+        # The row carries at least one membership field and it says "no": that
+        # is an answer. Only a row that never speaks about membership at all
+        # leaves the question open.
+        if any(isinstance(row.get(key), list) for key in ("members", "user_ids", "member_ids")):
+            return False
+        return None
+    return False  # the group is not in a readable list: it does not exist yet
+
+
+# The personal folder: whatever bucket the S3 door already serves for this
+# account (candidate names checked in order — the box probe decides which one
+# FileX actually uses), or the conventional `<login>-private` claimed through
+# the door itself. Whether a door-minted bucket also surfaces as a FileX UI
+# folder is box-pending (openmerge checklist 14); the MOUNT works either way,
+# because the door serves every bucket the key may see.
+private_bucket = None
+try:
+    listing = subprocess.run(
+        [rclone, "lsd", "filex:"], capture_output=True, text=True, timeout=30
+    ) if rclone else None
+    bucket_names = {
+        line.split()[-1]
+        for line in (listing.stdout if listing else "").splitlines()
+        if line.split()
+    }
+    for candidate in ("Personal", "Home", login, "Files-" + login, login + "-private"):
+        if candidate in bucket_names:
+            private_bucket = candidate
+            break
+    if private_bucket is None:
+        private_bucket = login + "-private"
+        made = subprocess.run(
+            [rclone, "mkdir", "filex:" + private_bucket], capture_output=True, text=True, timeout=30
+        )
+        if made.returncode != 0:
+            note("private", "skipped: personal storage unreachable (%s)" % (made.stderr.strip()[:120] or "rclone mkdir failed"))
+            private_bucket = None
+except Exception as exc:
+    note("private", "skipped: bucket listing failed (%s)" % exc)
+    private_bucket = None
+
+mounts = []  # (mount dir, bucket)
+if private_bucket is not None:
+    mounts.append(("private", private_bucket))
+for mount_dir, folder, group in folders:
+    # The dir exists either way: a non-member's ~/shared-lab is an honest
+    # plain folder with a lane note, not a missing path.
+    os.makedirs(os.path.expanduser("~/" + mount_dir), exist_ok=True)
+    verdict = holds(group)
+    if verdict is False:
+        note(mount_dir, "not a member of '" + group + "'; skipped")
+        continue
+    if verdict is None:
+        note(mount_dir, "group data unreadable; mounting anyway (FileX's S3 door is the real gate)")
+    mounts.append((mount_dir, folder))
 
 with open(env_path, "w", encoding="utf-8") as handle:
     handle.write('DOKPLOY_FX_URL="%s"\n' % base)
     handle.write('SHARED_ACCESS_KEY_ID="%s"\n' % access)
     handle.write('SHARED_SECRET_ACCESS_KEY="%s"\n' % (secret or ""))
-    handle.write('SHARED_BUCKET="Files"\n')
     handle.write('SHARED_LABEL="%s"\n' % label)
     handle.write('SHARED_LOGIN="%s"\n' % login)
     handle.write('SHARED_PASSWORD="%s"\n' % password)
     handle.write('SHARED_AI_TOKEN="%s"\n' % (ai_token or ""))
     handle.write('SHARED_CACHE_SIZE="%s"\n' % (existing.get("SHARED_CACHE_SIZE") or "10G"))
     handle.write('SHARED_CACHE_AGE="%s"\n' % (existing.get("SHARED_CACHE_AGE") or "48h"))
+    # ADR 0018 mount plane: one BUCKET_<dir> entry per live mount. The
+    # SHARED_* bucket names below stay for the legacy-env-file supervisor path
+    # and for helpers called without a mount argument.
+    handle.write('MOUNT_DIRS="%s"\n' % " ".join(mount_dir for mount_dir, _ in mounts))
+    for mount_dir, bucket in mounts:
+        handle.write('BUCKET_%s="%s"\n' % (mount_dir.replace("-", "_"), bucket))
+    first_shared = next((bucket for mount_dir, bucket in mounts if mount_dir != "private"), "Files")
+    first_shared_dir = next((mount_dir for mount_dir, _ in mounts if mount_dir != "private"), "shared")
+    handle.write('SHARED_BUCKET="%s"\n' % first_shared)
+    handle.write('SHARED_MOUNT_DIR="%s"\n' % first_shared_dir)
 os.chmod(env_path, 0o600)
 
 with open(os.path.expanduser("~/.config/rclone/rclone.conf"), "w", encoding="utf-8") as handle:
@@ -617,71 +784,96 @@ with open(os.path.expanduser("~/.config/rclone/rclone.conf"), "w", encoding="utf
     handle.write("secret_access_key = %s\n" % (secret or ""))
     handle.write("force_path_style = true\n")
 os.chmod(os.path.expanduser("~/.config/rclone/rclone.conf"), 0o600)
-note("ready: ~/shared mounts as '" + label + "'")
+note("storage", "ready: " + (", ".join("~/%s -> %s" % pair for pair in mounts) if mounts else "no mounts configured"))
 FILEXPROV
 
         test -f "$HOME/.config/dokploy/shared-mount.env" || exit 0
 
         cat > "$HOME/.local/bin/filex-shared-supervisor" <<'SUPERVISOR'
 #!/bin/bash
-# dokploy-wizard ~/shared supervisor: keeps the FileX mount alive, and
-# re-reads the env file every cycle so `shared-cache 20G` takes effect on the
-# next remount without restarting anything. flock (held by the launcher) keeps
-# exactly one supervisor per workspace across agent restarts.
-# --allow-non-empty: the mount point lives on the persistent home volume, so
-# anything written while the mount was down (its whole design promise: stay a
+# dokploy-wizard storage-mount supervisor: keeps every configured FileX mount
+# (~/private plus each group-gated ~/shared[-name]) alive, and re-reads the env
+# file every cycle so `shared-cache 20G` takes effect on the next remount
+# without restarting anything. flock (held by the launcher) keeps exactly one
+# supervisor per workspace across agent restarts.
+# --allow-non-empty: the mount points live on the persistent home volume, so
+# anything written while a mount was down (its whole design promise: stay a
 # plain folder, never eat the boot) sits there when the mount returns. FUSE
 # would refuse a non-empty directory by default and retry forever (measured);
 # the flag mounts over the top, shadowing those files until the mount dies.
 umask 022
 ENV_FILE="$HOME/.config/dokploy/shared-mount.env"
-MOUNT_POINT="$HOME/shared"
-mkdir -p "$MOUNT_POINT"
 while :; do
-  if mountpoint -q "$MOUNT_POINT"; then
-    sleep 15
-    continue
-  fi
   # shellcheck disable=SC1090
   . "$ENV_FILE" 2>/dev/null || { sleep 30; continue; }
-  "$HOME/.local/bin/rclone" mount "filex:$${SHARED_BUCKET:-Files}" "$MOUNT_POINT" \
-    --config "$HOME/.config/rclone/rclone.conf" \
-    --s3-disable-checksum \
-    --allow-non-empty \
-    --vfs-cache-mode full \
-    --vfs-cache-max-size "$${SHARED_CACHE_SIZE:-10G}" \
-    --vfs-cache-max-age "$${SHARED_CACHE_AGE:-48h}" \
-    --vfs-write-back 5s \
-    --dir-cache-time 1m \
-    --log-file "$HOME/.local/share/dokploy/shared-mount.log" \
-    --log-level NOTICE
-  sleep 5
+  dirs="$MOUNT_DIRS"
+  if [ -z "$dirs" ]; then
+    # Env file written before ADR 0018: one ~/shared mount, today's behavior,
+    # until the next boot re-renders it in the multi-mount format.
+    dirs="shared"
+    BUCKET_shared="$SHARED_BUCKET"
+  fi
+  for dir in $dirs; do
+    key="BUCKET_$${dir//-/_}"
+    bucket="$${!key:-}"
+    [ -n "$bucket" ] || continue
+    point="$HOME/$dir"
+    mkdir -p "$point"
+    mountpoint -q "$point" && continue
+    # A launch still settling looks unmounted for a second: check for the
+    # live rclone child before spawning a mount onto itself.
+    pgrep -f "rclone mount filex:$bucket $point" >/dev/null 2>&1 && continue
+    "$HOME/.local/bin/rclone" mount "filex:$bucket" "$point" \
+      --config "$HOME/.config/rclone/rclone.conf" \
+      --s3-disable-checksum \
+      --allow-non-empty \
+      --vfs-cache-mode full \
+      --vfs-cache-max-size "$${SHARED_CACHE_SIZE:-10G}" \
+      --vfs-cache-max-age "$${SHARED_CACHE_AGE:-48h}" \
+      --vfs-write-back 5s \
+      --dir-cache-time 1m \
+      --log-file "$HOME/.local/share/dokploy/$dir-mount.log" \
+      --log-level NOTICE &
+  done
+  sleep 15
 done
 SUPERVISOR
         chmod +x "$HOME/.local/bin/filex-shared-supervisor"
 
         cat > "$HOME/.local/bin/shared-cache" <<'HELPER'
 #!/bin/bash
-# shared-cache [<size>|--status] — inspect or change the ~/shared hot cache
-# cap (default 10G / 48h idle eviction). The cache holds only what has been
-# touched: raising the cap costs disk, never time. The supervisor picks a new
-# cap up on its next remount; passing a size forces that cycle now.
+# shared-cache [<dir>] [<size>|--status] — inspect or change the FileX mount
+# hot cache cap (default 10G / 48h idle eviction; one knob for every mount).
+# The cache holds only what has been touched: raising the cap costs disk,
+# never time. The supervisor picks a new cap up on its next remount; passing a
+# size forces that cycle now — for one mount when a dir names it, for all of
+# them otherwise.
 ENV_FILE="$HOME/.config/dokploy/shared-mount.env"
-case "$${1:-}" in
+[ -f "$ENV_FILE" ] || { echo "no FileX storage mounts configured"; exit 1; }
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+[ -n "$MOUNT_DIRS" ] || MOUNT_DIRS="shared"  # pre-0018 env file: ~/shared only
+ARG1="$${1:-}"
+DIR=""
+for d in $MOUNT_DIRS; do
+  if [ "$ARG1" = "$d" ]; then DIR="$d"; ARG1="$${2:-}"; break; fi
+done
+case "$ARG1" in
   --status|"")
-    if [ -f "$ENV_FILE" ]; then
-      grep -E '^(SHARED_CACHE_SIZE|SHARED_CACHE_AGE)=' "$ENV_FILE" || true
-      mountpoint -q "$HOME/shared" && echo "mounted: $HOME/shared" || echo "not mounted (remount inside ~20s)"
-      du -sh "$HOME/.cache/rclone" 2>/dev/null | sed 's/^/cache on disk: /'
-    else
-      echo "no ~/shared mount configured"
-    fi
+    grep -E '^(SHARED_CACHE_SIZE|SHARED_CACHE_AGE)=' "$ENV_FILE" || true
+    for d in $MOUNT_DIRS; do
+      [ -n "$DIR" ] && [ "$d" != "$DIR" ] && continue
+      mountpoint -q "$HOME/$d" && echo "mounted: $HOME/$d" || echo "not mounted: $HOME/$d (remount inside ~20s)"
+    done
+    du -sh "$HOME/.cache/rclone" 2>/dev/null | sed 's/^/cache on disk: /'
     ;;
   *)
-    [ -f "$ENV_FILE" ] || { echo "no ~/shared mount configured"; exit 1; }
-    sed -i "s/^SHARED_CACHE_SIZE=.*/SHARED_CACHE_SIZE=\"$1\"/" "$ENV_FILE"
-    fusermount3 -u "$HOME/shared" 2>/dev/null || true
-    echo "hot cache cap set to $1; the supervisor remounts within ~20s"
+    sed -i "s/^SHARED_CACHE_SIZE=.*/SHARED_CACHE_SIZE=\"$ARG1\"/" "$ENV_FILE"
+    for d in $MOUNT_DIRS; do
+      [ -n "$DIR" ] && [ "$d" != "$DIR" ] && continue
+      fusermount3 -u "$HOME/$d" 2>/dev/null || true
+    done
+    echo "hot cache cap set to $ARG1; the supervisor remounts within ~20s"
     ;;
 esac
 HELPER
@@ -689,16 +881,25 @@ HELPER
 
         cat > "$HOME/.local/bin/shared-versions" <<'HELPER'
 #!/bin/bash
-# shared-versions <path-under-shared> [--restore <version-id>]
-# FileX records every overwrite of the shared folder in its own version
-# catalogue (independent of backend bucket versioning). List, or restore an
-# older revision by id. Rides the workspace's scoped read/list helper token —
-# the /api/ai surface is token-only, so this is exactly the power needed.
+# shared-versions [<dir>] <path> [--restore <version-id>]
+# FileX records every overwrite in its own version catalogue (independent of
+# backend bucket versioning), for team folders and personal storage alike.
+# List, or restore an older revision by id. The optional first argument picks
+# the mount (any configured dir — private included); bare calls ride the first
+# shared mount, which is the historical behavior. Rides the workspace's scoped
+# read/list helper token — the /api/ai surface is token-only, so this is
+# exactly the power needed.
 ENV_FILE="$HOME/.config/dokploy/shared-mount.env"
-[ -f "$ENV_FILE" ] || { echo "no ~/shared mount configured"; exit 1; }
+[ -f "$ENV_FILE" ] || { echo "no FileX storage mounts configured"; exit 1; }
 # shellcheck disable=SC1090
 . "$ENV_FILE"
-TARGET="Files://$${1:?usage: shared-versions <path> [--restore <version-id>]}"
+DIR="$${SHARED_MOUNT_DIR:-shared}"
+for d in $MOUNT_DIRS; do
+  if [ "$${1:-}" = "$d" ]; then DIR="$d"; shift; break; fi
+done
+key="BUCKET_$${DIR//-/_}"
+BUCKET="$${!key:-$${SHARED_BUCKET:-Files}}"
+TARGET="$BUCKET://$${1:?usage: shared-versions [<dir>] <path> [--restore <version-id>]}"
 shift || true
 if [ "$${1:-}" = "--restore" ]; then
   VID="$${2:?usage: shared-versions <path> --restore <version-id>}"
@@ -714,10 +915,12 @@ fi
 HELPER
         chmod +x "$HOME/.local/bin/shared-versions"
 
-        if ! mountpoint -q "$HOME/shared" 2>/dev/null; then
-          setsid flock -n "$HOME/.config/dokploy/shared-mount.lock" \
-            "$HOME/.local/bin/filex-shared-supervisor" >/dev/null 2>&1 &
-        fi
+        # Always attempt the launch: flock is the single-supervisor guard (a
+        # live supervisor holds the lock and the second instance exits), and
+        # the mountpoint/pgrep checks keep a re-adopted supervisor from
+        # double-mounting anything.
+        setsid flock -n "$HOME/.config/dokploy/shared-mount.lock" \
+          "$HOME/.local/bin/filex-shared-supervisor" >/dev/null 2>&1 &
       ) > /tmp/filex-shared.log 2>&1 &
     fi
 

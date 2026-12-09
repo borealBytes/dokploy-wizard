@@ -3060,6 +3060,9 @@ def test_ensure_application_ready_bootstraps_first_user_with_shared_admin_creden
         # The FileX account password rides the stack admin password whenever
         # the lane is armed (the account IS the person, one credential).
         "__DOKPLOY_WIZARD_FILEX_ACCOUNT_PASSWORD__": "ChangeMeSoon",
+        # ADR 0018: the folder:group map rides even with the pack off (the
+        # lane is armed by the URL/token guards above, not by this value).
+        "__DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS__": "Files:team",
         # Same for the Gitea identity lane: no provisioner document, so the
         # GITEAPROV boot lane is disabled and the coder phase runs no sync.
         "__DOKPLOY_WIZARD_GITEA_INTERNAL_URL__": "",
@@ -4614,3 +4617,57 @@ def test_sync_stack_identities_warns_on_unmatched_declared_key(
 
     assert any("CODER_COLLABORATOR_PASSWORD_TYPO matches no Coder user" in note for note in notes)
     assert any("Gitea identity sync skipped" in note for note in notes)
+
+
+# --- ADR 0018: storage surfaces ride the template -----------------------------
+
+
+def test_filex_shared_folders_default_and_configured_reach_the_marker() -> None:
+    # The marker value is the raw config with a default (the full-map equality
+    # pin in the bootstrap test proves it reaches the template; the cli wiring
+    # test proves the env value reaches the ctor).
+    def build(**extra: object) -> coder_module.DokployCoderBackend:
+        return coder_module.DokployCoderBackend(
+            api_url="https://dokploy.example.com/api",
+            api_key="key",
+            stack_name="wizard-stack",
+            hostname="coder.example.com",
+            wildcard_hostname="*.coder.example.com",
+            admin_email="admin@example.com",
+            admin_password="ChangeMeSoon",
+            postgres_service_name="wizard-stack-coder-postgres",
+            postgres=SharedPostgresAllocation(
+                database_name="wizard_stack_coder",
+                user_name="wizard_stack_coder",
+                password_secret_ref="wizard-stack-coder-postgres-password",
+            ),
+            **extra,
+        )
+
+    assert build(filex_shared_folders="Files:team,lab:scientists")._filex_shared_folders == (
+        "Files:team,lab:scientists"
+    )
+    assert build()._filex_shared_folders == "Files:team"
+
+
+def test_storage_surface_mount_lane_is_baked_into_the_template() -> None:
+    template = Path(
+        "templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf"
+    ).read_text(encoding="utf-8")
+
+    # The env file carries a mount plan, not one bucket: one BUCKET_<dir> per
+    # live mount, and the pre-0018 single-mount fallback in the supervisor.
+    assert 'MOUNT_DIRS="' in template
+    assert "BUCKET_%s=" in template
+    assert 'dirs="shared"' in template  # legacy env-file fallback mounts ~/shared only
+    # ~/private is automatic; shared folders are gated by group membership,
+    # with the plan-note wording the checklist greps for.
+    assert 'mount_dir = "shared" if folder.lower() == "files" else "shared-" + folder.lower()' in template
+    assert "not a member of '" in template
+    assert "group data unreadable; mounting anyway (FileX's S3 door is the real gate)" in template
+    # The deployer admin holds every gate group by construction.
+    assert 'export DOKPLOY_FX_ADMIN_LOGIN="__DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN__"' in template
+    assert 'export DOKPLOY_FX_SHARED_FOLDERS="$DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS"' in template
+    # Personal bucket: candidates first, conventional name claimed otherwise.
+    assert '("Personal", "Home", login, "Files-" + login, login + "-private")' in template
+    assert 'filex:' in template

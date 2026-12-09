@@ -42,6 +42,7 @@ from dokploy_wizard.dokploy.compose_noop import (
 )
 from dokploy_wizard.dokploy.container_resolution import resolve_compose_container_name
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.dokploy.filex import FILEX_SHARED_FOLDERS_DEFAULT
 from dokploy_wizard.identity import display_name_from_email, username_from_email
 from dokploy_wizard.litellm.admin import (
     LITELLM_USER_ROLE_ADMIN,
@@ -142,6 +143,7 @@ class DokployCoderBackend:
         gitea_provisioner: GiteaProvisionerState | None = None,
         gitea_hostname: str = "",
         filex_hostname: str = "",
+        filex_shared_folders: str = "",
         litellm_admin_api: LiteLLMAdminApi | None = None,
         state_dir: Path = Path(".dokploy-wizard-state"),
         client: DokployCoderApi | None = None,
@@ -195,6 +197,11 @@ class DokployCoderBackend:
         # Empty hostname / absent api (packs off, no key material) makes each
         # lane quietly inert.
         self._filex_hostname = filex_hostname
+        # ADR 0018: the folder:group config rides into the template so the
+        # boot lane gates each ~/shared[-name] mount on the person's FileX
+        # group membership. The raw string is passed through (the lane parses
+        # it with the same fallbacks as `parse_shared_folders`).
+        self._filex_shared_folders = filex_shared_folders or FILEX_SHARED_FOLDERS_DEFAULT
         self._litellm_admin_api = litellm_admin_api
         self._state_dir = state_dir
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
@@ -558,6 +565,11 @@ class DokployCoderBackend:
                     # so the derived-password seed is gone.
                     "__DOKPLOY_WIZARD_FILEX_ACCOUNT_PASSWORD__": _shell_double_quote_escape(
                         self._admin_password or "ChangeMeSoon"
+                    ),
+                    # ADR 0018: the folder:group map the boot lane mounts from,
+                    # verbatim (no commas or quotes can hurt; escape for safety).
+                    "__DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS__": _shell_double_quote_escape(
+                        self._filex_shared_folders
                     ),
                     # Gitea identity lane: the overlay door + provisioner token
                     # for the GITEAPROV boot lane (account spring with the stack

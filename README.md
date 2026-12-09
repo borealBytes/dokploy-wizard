@@ -520,32 +520,53 @@ That default template installs:
 - `opencode`
 - `pi` (Pi coding agent CLI)
 - `zellij`
-- `fuse3` (for the `~/shared` mount below)
+- `fuse3` (for the storage mounts below)
 
-When the FileX pack is enabled, every workspace also gets **`~/shared`**: the
-FileX bucket mounted as a live folder through an rclone FUSE mount over FileX's
-own S3 door. It behaves as a window onto the bucket, never a clone of it — file
-names are always visible, content is fetched on first open, and a disk-backed
-hot cache on the home volume keeps only recently touched files (defaults: 10 G
-cap, 48 h idle eviction, raisable at runtime with `shared-cache 20G`). The
-mount, its supervisor, and the helpers bootstrap themselves in the background
-at workspace start: any failure (account, network, FUSE) logs to
-`/tmp/filex-shared.log` and leaves `~/shared` a plain folder — the workspace
-never loses its boot over a mount. A wizard `modify` that changes the template
-also brings the default workspace onto the new active template version
-(`coder update`), so pushed changes land in running workspaces on the same
-pass.
+When the FileX pack is enabled, every workspace gets its **storage surfaces**:
+a personal folder at **`~/private`** — mounted automatically for everyone
+including the admin, created on first use, and nobody else browses it — plus
+the team folders you are member of: **`~/shared`** (FileX's built-in `Files`
+folder) and one **`~/shared-<folder>`** per extra shared folder. Every one of
+them is an rclone FUSE mount over FileX's own S3 door, behaving as a window
+onto the storage, never a clone of it — file names are always visible, content
+is fetched on first open, and a disk-backed hot cache on the home volume keeps
+only recently touched files (defaults: 10 G cap, 48 h idle eviction, raisable
+at runtime with `shared-cache [dir] 20G`). The mounts, their supervisor, and
+the helpers bootstrap themselves in the background at workspace start: any
+failure (account, network, FUSE) logs to `/tmp/filex-shared.log` and leaves
+the mount points plain folders — a workspace never loses its boot over a
+mount. A wizard `modify` that changes the template also brings the default
+workspace onto the new active template version (`coder update`), so pushed
+changes land in running workspaces on the same pass.
+
+**Shared folders are opt-in, per person, per folder** (ADR 0018):
+`FILEX_SHARED_FOLDERS=Files:team,lab:scientists` maps each FileX team folder
+to the FileX group that gates it (default `Files:team`; an entry without a
+colon takes its folder name as its group; the `Files` folder keeps its
+historical mount point `~/shared`, any extra folder `lab` gets `~/shared-lab`).
+The wizard keeps every configured folder and group in existence, and seeds the
+deployer admin as the group's **only initial member** — on the pass that flips
+this in, everyone else keeps `~/shared` only after the admin adds them (today
+the FileX UI checkbox, from commit E the Casdoor one). A non-member gets an
+honest plain folder and a lane note (`shared-lab: not a member of
+'scientists'; skipped`); the FileX S3 door enforces the same boundary for APIs
+and the web UI, where a non-member's key cannot even list the bucket. Personal
+storage is not policy: the private mount needs no checkbox because the account
+*is* the gate.
 
 Attribution is per **(user, workspace)**: each workspace mints its own FileX
 S3 key labeled `<login>-<workspace>`, owned by the workspace owner's own FileX
-account (created lazily at first boot with a deterministic password derived
-from the LiteLLM issuer key). The rclone remote is configured with
+account (created lazily at first boot with the stack password — the same
+credential they sign the rest of the stack in with, and a declared
+collaborator password when one exists, ADR 0016). The rclone remote is configured with
 `provider = Other` deliberately: rclone's AWS-provider path computes a flexible
 checksum from a seekable body and never sends the PUT to FileX's door
 (measured on the box), while the Other provider signs plain PUTs the door
 accepts, catalogues under the key's owner, and snapshots on overwrite. File
 rows therefore record the person, the label names the machine, and
-`shared-versions <path>` lists or `--restore <id>` rolls back history. A manually
+`shared-versions [<dir>] <path>` lists or `--restore <id>` rolls back history
+(on any mount, personal included — the version catalogue is FileX's own, not a
+bucket feature). A manually
 created FileX account with the same name keeps its own secret — the mount then
 skips instead of resetting a human's password. Every workspace, the admin's
 included, rides the same rules. The wizard-managed service account behind all

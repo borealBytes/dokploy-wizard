@@ -1,6 +1,6 @@
 # 0018. `~/private` for everyone; `~/shared` group-gated, opt-in, default OFF
 
-- **Status:** Proposed → **Accepted with commit B**
+- **Status:** **Accepted** (ladder rung B, `feature/casdoor-idp`)
 - **Decided:** 2026-12-08 (owner: rejected `~/home` — path doubling)
 - **Implementing commit:** ladder **B** on `feature/casdoor-idp`
 - **Extends:** 0012

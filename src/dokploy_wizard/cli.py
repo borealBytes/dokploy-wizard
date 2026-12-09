@@ -2345,6 +2345,8 @@ def _build_filex_backend(
         ),
         s3_access_key=access_key,
         s3_secret_key=secret_key,
+        # ADR 0018: team folders and their gate groups, drift-only lane.
+        shared_folders=raw_env.values.get("FILEX_SHARED_FOLDERS", ""),
         client=_build_dokploy_api_client(
             raw_env=raw_env,
             api_url=api_url,
@@ -2544,6 +2546,8 @@ def _build_coder_backend(
         # the gateway itself. The loopback:4000 door is the same one the
         # shared-core reconciler rides; master key comes from state.
         filex_hostname=desired_state.hostnames.get("filex") or "",
+        # ADR 0018: the folder:group map baked into the template mount lane.
+        filex_shared_folders=raw_env.values.get("FILEX_SHARED_FOLDERS", ""),
         litellm_admin_api=LiteLLMAdminClient(
             api_url="http://127.0.0.1:4000",
             master_key=litellm_generated_keys.master_key,
