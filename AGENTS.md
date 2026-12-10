@@ -165,7 +165,9 @@ services. Availability and shapes below were measured on the reference box
   ```
   Mutating subcommands (`stop`, `start`, `restart`) prompt and die on `EOF`
   when stdin is not a tty — always pass `--yes`. `workspaces ls` has no
-  `--output json` flag at the pinned version.
+  `--output json` flag at the pinned version, and the raw
+  `POST /api/v2/workspaces/{id}/stop|start` endpoints measured 404 at the
+  pin — drive lifecycle through the CLI, not hand-rolled API calls.
   A host-side `coder` CLI exists (`/usr/local/bin`, v2.38.5) but the box pins
   v2.39.4 — use the in-container copy for anything parse-sensitive. Get the
   token from the login recipe below; the wizard's own state dir does not store it.
