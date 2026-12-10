@@ -113,13 +113,18 @@ instances ... net::ERR_CONNECTION_TIMED_OUT` (registry.terraform.io) is an
 upstream flake measured twice on the reference box: rerun the same
 `modify --force-phase coder` once before investigating — the provisioner
 reuses the locked provider versions on a good pass. If instead a push HANGS
-for minutes, the same flake likely wedged the version's import job in
-`running` (a tombstone: same-name pushes then answer "already exists" and
-restarts keep rebuilding the stale active version). Cancel it with
-`PATCH /api/v2/templateversions/<id>/cancel` (there is no DELETE), land any
-template content change (version names are content-derived), and rerun;
-since ADR 0019's tombstone addendum the wizard fails the phase loudly in
-this state instead of no-op'ing.
+with NO job logs, suspect your template's HCL before the network: coder
+turns a parse failure into a silent init stall (measured: an hour of
+"registry flake" that was one missing paren plus a heredoc nested inside
+string interpolation, invalid at the image's terraform 1.17.2 pin). Pre-gate
+template changes with the pinned binary in the coder container —
+`terraform init && terraform validate` on the uploaded dir costs seconds and
+catches it immediately. A version whose import got canceled is burned:
+same-name pushes answer "already exists" (there is no delete verb; recover
+a stuck job with `PATCH /api/v2/templateversions/<id>/cancel`); since ADR
+0019's tombstone addendum the wizard fails the phase loudly in this state
+instead of no-op'ing, and a clean re-push means changing template content
+because version names are content-derived.
 
 What the helper does:
 

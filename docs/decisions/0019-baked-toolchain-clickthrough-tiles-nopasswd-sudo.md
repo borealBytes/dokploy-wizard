@@ -107,6 +107,23 @@ Doctrine: the wizard's duplicate-tolerant push now verifies activation
 with the cancel → content-bump → rerun (or `promote`) recovery. Silent
 staleness is the failure mode; verification is the fix.
 
+**Correction (same evening, decisive experiment).** The repeating
+"wedged import" was NOT the flake: manual `terraform init` with the pinned
+1.17.2 binary inside the coder container failed INSTANTLY with a parse
+error — the 47d7550 gzip-wrap nested a heredoc inside string interpolation
+and closed the call chain with one paren instead of two. Terraform 1.17.2
+parses heredocs only at statement level. coder surfaces a config parse
+failure as a silent, log-less init stall, which is why three consecutive
+pushes looked like network wedges while every host/container probe was
+healthy. The genuine flake was only the very first (fast, explicit
+`ERR_CONNECTION_TIMED_OUT`). The fix moves the boot body to
+`local.startup_body` + one-line `startup_script`; the same-container
+`terraform init && terraform validate` now passes and is the pre-push gate
+going forward — a parse error you can only find through coder's silent
+stream costs an hour, the manual run costs seconds. The tombstone/cancel
+facts above remain true (they were all measured against the poisoned
+versions).
+
 Two operational details, measured in the same window: graceful job
 cancellation does NOT kill a stalled `terraform init` — the orphan holds the
 shared plugin-dir lock and every later push queues behind it silently (a
