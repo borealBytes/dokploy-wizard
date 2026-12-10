@@ -1,6 +1,6 @@
 # 0020. Casdoor is the identity provider, as a shared-core service
 
-- **Status:** **Accepted** (ladder rung D, `feature/casdoor-idp`; the seed lane lands with rung E)
+- **Status:** **Accepted** (ladder rungs D and E, `feature/casdoor-idp`; on-box proof pending PENDING-VPS)
 - **Decided:** 2026-12-08 (owner decision; landscape measured same day)
 - **Implementing commit:** ladder **D** on `feature/casdoor-idp`
 - **Extends:** 0003, 0005; related: 0018, 0021, 0022
@@ -74,3 +74,36 @@ section only annotates.
   tunnel ingress. On OTP boxes the console gets its own Cloudflare Access app
   using Cloudflare's own email OTP — no chicken-and-egg with the IdP.
 - Dokploy stays local-auth exactly as decided.
+
+### Rung E addendum (seed lane, 2026-12-09)
+
+- Casdoor has **no static API tokens** (documented Dec 2026), so the seed lane
+  signs in as the image's built-in admin over the same `/api/login` form door a
+  human uses — the built-in app (`app-built-in`) is the only OAuth client that
+  predates seeding. The init password is the deterministic derived secret the
+  compose renders, shared with state via `casdoor-provisioner.json`.
+- The human admin is seeded from `DOKPLOY_ADMIN_EMAIL`/`DOKPLOY_ADMIN_PASSWORD`
+  inside the session; per-surface client credentials are derived per surface
+  (the `dw-sha256` lane) with **server-wins adoption**: the values Casdoor
+  carries are the values recorded in `casdoor-clients.json`, and only redirect
+  URIs converge wizard-ward.
+- `passwordType: bcrypt` with Casdoor hashing the plaintext it receives, so
+  reseeds never double-hash — and the lane **never re-sends a human password**
+  once the account exists; rotations live in Casdoor.
+- Org `enableSignup` is False (S-5): accounts arrive through the wizard's
+  lanes, not the open door.
+- The SMTP provider is seeded from `CASDOOR_SMTP_*` — Cloudflare Email Sending
+  compatible: any SMTP host works.
+- Google and GitHub ride as org-owned OAuth providers, plus per-app
+  `providers` rows with rule `Last` (social buttons after password login,
+  never replacing it).
+- `CASDOOR_REQUIRE_MFA` wires the org's `enableMfa` with Required Email/TOTP
+  items (S-6).
+- The cert fingerprint is recorded in `casdoor-clients.json`; a changed
+  fingerprint surfaces as a loud WARNING note — this ADR's lost-volume
+  assertion, caught at apply instead of as a token-not-found ticket.
+- Collaborator passwords declared via `CODER_COLLABORATOR_PASSWORD_*` are
+  carried into the org as normal verified users (`login@<root-domain>`), so
+  the roster is complete before the first sign-in.
+- Every `/api` path spelling in `client.py` is PENDING-VPS checklist 5–8 —
+  the first box pass confirms or amends; the lane refuses to guess silently.

@@ -751,6 +751,164 @@ class CasdoorImagePin:
 
 
 @dataclass(frozen=True)
+class CasdoorClientRecord:
+    """One OIDC client the seed lane issued (ADR 0020, rung E).
+
+    ``client_id``/``client_secret`` are the values the server carries after
+    adoption (server-wins doctrine): consumers get exactly what Casdoor
+    authenticates against, so a manual rotation in the console surfaces here
+    on the next pass rather than drifting silently.
+    """
+
+    surface: str
+    app_name: str
+    client_id: str
+    client_secret: str
+    redirect_uris: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if self.surface == "" or self.app_name == "":
+            msg = "Casdoor client record surface and app_name must be non-empty strings."
+            raise StateValidationError(msg)
+        if self.client_id == "" or self.client_secret == "":
+            msg = "Casdoor client record client_id and client_secret must be non-empty strings."
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "surface": self.surface,
+            "app_name": self.app_name,
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "redirect_uris": list(self.redirect_uris),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> CasdoorClientRecord:
+        return cls(
+            surface=_require_string(payload, "surface"),
+            app_name=_require_string(payload, "app_name"),
+            client_id=_require_string(payload, "client_id"),
+            client_secret=_require_string(payload, "client_secret"),
+            redirect_uris=_require_string_list(payload, "redirect_uris"),
+        )
+
+
+@dataclass(frozen=True)
+class CasdoorClientsDocument:
+    """Seed-lane output persisted in the state directory (ADR 0020, rung E).
+
+    ``cert_fingerprint`` is the signing-keypair assertion the ADR promised:
+    the first pass records the baseline, a later mismatch is a rotated key
+    (lost volume), and the seed lane raises it as a loud note.
+    """
+
+    format_version: int
+    updated_at: str
+    clients: tuple[CasdoorClientRecord, ...]
+    cert_fingerprint: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.format_version != STATE_FORMAT_VERSION:
+            msg = (
+                f"Unsupported format_version {self.format_version}; "
+                f"expected {STATE_FORMAT_VERSION}."
+            )
+            raise StateValidationError(msg)
+        if self.updated_at == "":
+            msg = "Casdoor clients document updated_at must be a non-empty string."
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "format_version": self.format_version,
+            "updated_at": self.updated_at,
+            "cert_fingerprint": self.cert_fingerprint,
+            "clients": [client.to_dict() for client in self.clients],
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> CasdoorClientsDocument:
+        fingerprint = payload.get("cert_fingerprint")
+        if fingerprint is not None and not isinstance(fingerprint, str):
+            msg = "Casdoor clients document cert_fingerprint must be a string or null."
+            raise StateValidationError(msg)
+        raw_clients = payload.get("clients")
+        if not isinstance(raw_clients, list):
+            msg = "Casdoor clients document clients must be a list."
+            raise StateValidationError(msg)
+        return cls(
+            format_version=_require_format_version(payload),
+            updated_at=_require_string(payload, "updated_at"),
+            clients=tuple(
+                CasdoorClientRecord.from_dict(row)
+                if isinstance(row, dict)
+                else _bad_client_row(row)
+                for row in raw_clients
+            ),
+            cert_fingerprint=fingerprint,
+        )
+
+
+def _bad_client_row(row: Any) -> CasdoorClientRecord:
+    msg = f"Casdoor clients document row must be an object, got {type(row).__name__}."
+    raise StateValidationError(msg)
+
+
+@dataclass(frozen=True)
+class CasdoorProvisionerDocument:
+    """The seed lane's service identity (ADR 0020, rung E).
+
+    Casdoor has no static API tokens, so provisioning authenticates as the
+    image's built-in admin over the same form-login door a human uses. The
+    document records that identity plus the init password the lane logs in
+    with: deterministic (derived from the stack), visible for rotation, and
+    enough for a future audit to reproduce the login without the source.
+    """
+
+    format_version: int
+    updated_at: str
+    organization: str
+    username: str
+    init_password: str
+
+    def __post_init__(self) -> None:
+        if self.format_version != STATE_FORMAT_VERSION:
+            msg = (
+                f"Unsupported format_version {self.format_version}; "
+                f"expected {STATE_FORMAT_VERSION}."
+            )
+            raise StateValidationError(msg)
+        if self.updated_at == "" or self.organization == "" or self.username == "":
+            msg = (
+                "Casdoor provisioner document updated_at, organization, and username are required."
+            )
+            raise StateValidationError(msg)
+        if self.init_password == "":
+            msg = "Casdoor provisioner document init_password must be a non-empty string."
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "format_version": self.format_version,
+            "updated_at": self.updated_at,
+            "organization": self.organization,
+            "username": self.username,
+            "init_password": self.init_password,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> CasdoorProvisionerDocument:
+        return cls(
+            format_version=_require_format_version(payload),
+            updated_at=_require_string(payload, "updated_at"),
+            organization=_require_string(payload, "organization"),
+            username=_require_string(payload, "username"),
+            init_password=_require_string(payload, "init_password"),
+        )
+
+
+@dataclass(frozen=True)
 class FilexProvisionerState:
     """FileX service account the wizard uses to provision per-user identities.
 

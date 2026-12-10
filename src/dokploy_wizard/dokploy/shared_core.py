@@ -9,10 +9,18 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol, cast, runtime_checkable
 
+from dokploy_wizard.casdoor.client import BUILTIN_ORG, CasdoorClient, CasdoorError
+from dokploy_wizard.casdoor.seed import (
+    CasdoorRuntimeApi,
+    CasdoorSeedConfig,
+    CasdoorSeedResult,
+    seed_casdoor,
+)
 from dokploy_wizard.core import (
     SharedCoreError,
     SharedCorePlan,
@@ -69,10 +77,18 @@ from dokploy_wizard.litellm.model_sync import (
     model_sync_service_name,
     render_model_sync_sources_document,
 )
-from dokploy_wizard.state import write_litellm_generated_keys
+from dokploy_wizard.state import (
+    write_casdoor_clients,
+    write_casdoor_provisioner,
+    write_litellm_generated_keys,
+)
 from dokploy_wizard.state.models import (
     LITELLM_CONSUMER_VIRTUAL_KEY_NAMES,
     LITELLM_WORKSPACE_ISSUER_CONSUMER,
+    STATE_FORMAT_VERSION,
+    CasdoorClientRecord,
+    CasdoorClientsDocument,
+    CasdoorProvisionerDocument,
     ComposeArtifactHashState,
     LiteLLMGeneratedKeys,
 )
@@ -169,6 +185,8 @@ class DokploySharedCoreBackend:
         litellm_admin_api: LiteLLMAdminApi | None = None,
         litellm_admin_hostname: str | None = None,
         litellm_workspace_key_policy: LiteLLMWorkspaceKeyPolicy | None = None,
+        casdoor_seed: CasdoorSeedConfig | None = None,
+        casdoor_api: CasdoorRuntimeApi | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         state_dir: Path = Path(".dokploy-wizard-state"),
     ) -> None:
@@ -192,6 +210,9 @@ class DokploySharedCoreBackend:
         )
         self._litellm_admin_api = litellm_admin_api
         self._litellm_workspace_key_policy = litellm_workspace_key_policy
+        self._casdoor_seed = casdoor_seed
+        self._casdoor_api = casdoor_api
+        self._casdoor_seed_notes: tuple[str, ...] = ()
         self._sleep_fn = sleep_fn
         self._state_dir = state_dir
 
@@ -407,8 +428,93 @@ class DokploySharedCoreBackend:
         self._ensure_compose_applied()
         self._wait_for_shared_core_containers()
 
+    @property
+    def casdoor_seed_notes(self) -> tuple[str, ...]:
+        """Notes from the last seed pass (empty before the first apply)."""
+
+        return self._casdoor_seed_notes
+
     def reconcile_litellm_runtime(self) -> None:
         self._ensure_litellm_runtime_ready_and_reconciled()
+
+    def reconcile_casdoor_runtime(self) -> None:
+        """Seed the identity provider after the compose applied (ADR 0020, rung E).
+
+        Same shape as the LiteLLM runtime reconcile: wait for readiness, then
+        converge the seed lane over the REST API and persist what the server
+        actually carries. Sign-in rides the image's own built-in admin — the
+        deterministic init password the compose renders — because Casdoor has
+        no static API tokens; the human admin is seeded inside the lane.
+        """
+
+        if self._plan.casdoor is None or self._casdoor_seed is None:
+            return
+        api = self._casdoor_api or CasdoorClient()
+        self._wait_for_casdoor_ready(api)
+        init_password = _shared_core_generated_secret(
+            f"{self._plan.casdoor.service_name}-admin-password"
+        )
+        if not api.sign_in(
+            organization=BUILTIN_ORG, username="admin", password=init_password
+        ):
+            raise SharedCoreError(
+                "Casdoor rejected the built-in admin sign-in; the seed lane cannot "
+                "converge (wrong init password, or the image changed its login contract)."
+            )
+        try:
+            result = seed_casdoor(api, self._casdoor_seed)
+        except CasdoorError as error:
+            raise SharedCoreError(str(error)) from error
+        self._write_casdoor_state(result, init_password=init_password)
+
+    def _wait_for_casdoor_ready(self, api: CasdoorRuntimeApi) -> None:
+        assert self._plan.casdoor is not None
+        _wait_for_container_name(
+            self._plan.casdoor.service_name, attempts=30, delay_seconds=2.0
+        )
+        for _ in range(30):
+            try:
+                if api.health():
+                    return
+            except CasdoorError:
+                pass
+            self._sleep_fn(2.0)
+        raise SharedCoreError(
+            f"Casdoor service '{self._plan.casdoor.service_name}' never became healthy."
+        )
+
+    def _write_casdoor_state(self, result: CasdoorSeedResult, *, init_password: str) -> None:
+        assert self._casdoor_seed is not None
+        updated_at = datetime.now(UTC).astimezone(UTC).isoformat()
+        write_casdoor_clients(
+            self._state_dir,
+            CasdoorClientsDocument(
+                format_version=STATE_FORMAT_VERSION,
+                updated_at=updated_at,
+                cert_fingerprint=result.cert_fingerprint,
+                clients=tuple(
+                    CasdoorClientRecord(
+                        surface=client.surface,
+                        app_name=client.app_name,
+                        client_id=client.client_id,
+                        client_secret=client.client_secret,
+                        redirect_uris=client.redirect_uris,
+                    )
+                    for client in result.clients
+                ),
+            ),
+        )
+        write_casdoor_provisioner(
+            self._state_dir,
+            CasdoorProvisionerDocument(
+                format_version=STATE_FORMAT_VERSION,
+                updated_at=updated_at,
+                organization=BUILTIN_ORG,
+                username="admin",
+                init_password=init_password,
+            ),
+        )
+        self._casdoor_seed_notes = result.notes
 
     def _wait_for_shared_core_containers(
         self, *, attempts: int = 30, delay_seconds: float = 2.0

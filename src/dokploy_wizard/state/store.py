@@ -20,7 +20,9 @@ from dokploy_wizard.state.models import (
     SEAWEEDFS_GENERATED_SECRET_PREFIXES,
     STATE_FORMAT_VERSION,
     AppliedStateCheckpoint,
+    CasdoorClientsDocument,
     CasdoorImagePin,
+    CasdoorProvisionerDocument,
     DesiredState,
     FilexProvisionerState,
     GiteaIdentityLedger,
@@ -53,6 +55,8 @@ OUTBOUND_DELIVERIES_FILE = "outbound-deliveries.json"
 LITELLM_GENERATED_KEYS_FILE = "litellm-generated-keys.json"
 LITELLM_IMAGE_PIN_FILE = "litellm-image-pin.json"
 CASDOOR_IMAGE_PIN_FILE = "casdoor-image-pin.json"
+CASDOOR_CLIENTS_FILE = "casdoor-clients.json"
+CASDOOR_PROVISIONER_FILE = "casdoor-provisioner.json"
 SEAWEEDFS_GENERATED_SECRETS_FILE = "seaweedfs-generated-secrets.json"
 FILEX_PROVISIONER_FILE = "filex-provisioner.json"
 FILEX_OFFICE_JWT_FILE = "filex-office-jwt.json"
@@ -546,6 +550,34 @@ def write_casdoor_image_pin(state_dir: Path, pin: CasdoorImagePin) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / CASDOOR_IMAGE_PIN_FILE
     _write_document(path, pin.to_dict())
+    path.chmod(0o600)
+
+
+def load_casdoor_clients(state_dir: Path) -> CasdoorClientsDocument | None:
+    return _load_optional_document(
+        state_dir / CASDOOR_CLIENTS_FILE,
+        CasdoorClientsDocument.from_dict,
+    )
+
+
+def write_casdoor_clients(state_dir: Path, clients: CasdoorClientsDocument) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / CASDOOR_CLIENTS_FILE
+    _write_document(path, clients.to_dict())
+    path.chmod(0o600)
+
+
+def load_casdoor_provisioner(state_dir: Path) -> CasdoorProvisionerDocument | None:
+    return _load_optional_document(
+        state_dir / CASDOOR_PROVISIONER_FILE,
+        CasdoorProvisionerDocument.from_dict,
+    )
+
+
+def write_casdoor_provisioner(state_dir: Path, provisioner: CasdoorProvisionerDocument) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / CASDOOR_PROVISIONER_FILE
+    _write_document(path, provisioner.to_dict())
     path.chmod(0o600)
 
 

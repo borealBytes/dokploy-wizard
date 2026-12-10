@@ -864,12 +864,28 @@ def test_modify_casdoor_projection_only_drift_schedules_shared_core() -> None:
 
 
 def test_casdoor_shared_config_env_key_contract() -> None:
+    # Rung E widened the set: every seed-lane input re-runs shared_core, where
+    # the seed lane converges the corresponding Casdoor row.
     assert _CASDOOR_SHARED_CONFIG_ENV_KEYS == {
         "CASDOOR_ENABLED",
         "CASDOOR_IMAGE",
         "CASDOOR_IMAGE_TAG",
         "CASDOOR_SUBDOMAIN",
+        "CASDOOR_SMTP_HOST",
+        "CASDOOR_SMTP_PORT",
+        "CASDOOR_SMTP_USERNAME",
+        "CASDOOR_SMTP_PASSWORD",
+        "CASDOOR_SMTP_FROM_ADDRESS",
+        "CASDOOR_GOOGLE_CLIENT_ID",
+        "CASDOOR_GOOGLE_CLIENT_SECRET",
+        "CASDOOR_GITHUB_CLIENT_ID",
+        "CASDOOR_GITHUB_CLIENT_SECRET",
+        "CASDOOR_REQUIRE_MFA",
     }
+    # The human admin password rides the seed's server-wins doctrine: after the
+    # first seed it lives in Casdoor, so DOKPLOY_ADMIN_PASSWORD never forces a
+    # reseed pass.
+    assert "DOKPLOY_ADMIN_PASSWORD" not in _CASDOOR_SHARED_CONFIG_ENV_KEYS
 
 
 # --- networking -----------------------------------------------------------------

@@ -584,7 +584,7 @@ So the owner's eyes were right and slightly generous: it's not that keys lack a 
 | 2 | **Commit B** FileX storage surfaces (first-measure list first) | checklist 12–15 |
 | 3 | **Commit C** toolchain preinstall + Gitea baked-issuer mint | checklist 16–18 (zero-auth push; disable→401; boot delta) |
 | 4 | **Commit D** casdoor shared-core skeleton + pin + `upgrade --casdoor` + ledger | healthy BEFORE any pack deploys (checks 1–3); offline ✅, on-box checks 1–3 pending PENDING-VPS |
-| 5 | **Commit E** CasdoorClient + seeding + SMTP + roster import (silent carryover) | second pass noop; cert stable; invite email lands |
+| 5 | **Commit E** CasdoorClient + seeding + SMTP + roster import (silent carryover) | second pass noop; cert stable; invite email lands; offline ✅, on-box checks (seed first-measures 5-8) pending PENDING-VPS |
 | 6 | **Commit F** flips: legacy retrofit path (one env line/surface + email links), timer→Casdoor roster (B4), optional LiteLLM SSO with debug-flow proof | checks 4–7 + break-glass 9 |
 | 7 | **Commit G** docs + `screenshots/casdoor/` gallery via extended `demo_prop.py`, per ladder rung (checklist addendum 26–28: full-coverage shots for A–J, deterministic PII scrub, vision + delta-from-before sign-off) | full gallery; teardown parity (check 8); delta verdict in `docs/verification.md` |
 | 7b | **Commit H** Gitea Actions + `act_runner` + Dokploy-webhook deploy (default-OFF flag, independent like B/C; deferrable) | CI/CD addendum proof: workflow → registry → webhook deploy → `<repo>-ci` rows in FileX versions |

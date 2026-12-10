@@ -256,6 +256,13 @@ def reconcile_shared_core(
         reconcile_litellm = getattr(backend, "reconcile_litellm_runtime", None)
         if callable(reconcile_litellm):
             reconcile_litellm()
+        # ADR 0020 rung E: seed the IdP over its REST API right after the
+        # compose applied, inside the same phase that deployed it. Guarded
+        # like the LiteLLM lane: backends without the method (fakes, opt-out
+        # boxes) simply skip.
+        reconcile_casdoor = getattr(backend, "reconcile_casdoor_runtime", None)
+        if callable(reconcile_casdoor):
+            reconcile_casdoor()
     actions = [network.action]
     if postgres is not None:
         actions.append(postgres.action)

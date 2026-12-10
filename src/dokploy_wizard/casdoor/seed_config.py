@@ -1,0 +1,127 @@
+# ruff: noqa: E501
+"""Derive the Casdoor seed input from the wizard's desired state (ADR 0020, rung E).
+
+One chokepoint, mirroring the LiteLLM config chokepoints: the seed lane never
+invents hostnames or credentials of its own — everything here is read off the
+resolved desired state and the env contract, so the same inputs always produce
+the same seed and a reviewer can trace every URI back to its source.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from dokploy_wizard.casdoor.seed import (
+    CasdoorSeedConfig,
+    CasdoorSmtp,
+    CasdoorSocial,
+    CasdoorSurfaceClient,
+)
+from dokploy_wizard.dokploy.coder import parse_collaborator_passwords
+from dokploy_wizard.identity import username_from_email
+from dokploy_wizard.networking.planner import resolve_litellm_admin_hostname
+from dokploy_wizard.state.store import load_casdoor_clients
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from dokploy_wizard.state.models import DesiredState, RawEnvInput
+
+# Callback URIs per surface. Coder's and Gitea's are documented upstream
+# spellings; FileX's is the route the rung-F patch reads back, marked
+# PENDING-VPS checklist 11 (the exact path is a FileX-side measurement).
+_CALLBACKS: dict[str, str] = {
+    "coder": "/api/v1/users/oidc/callback",
+    "gitea": "/user/oauth2/casdoor/callback",
+    "filex": "/api/auth/oidc/callback",
+    "litellm": "/oidc/callback",
+}
+
+
+def _truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def build_casdoor_seed_config(
+    *, raw_env: RawEnvInput, desired_state: DesiredState, state_dir: Path | None = None
+) -> CasdoorSeedConfig | None:
+    """The seed input for this box, or None when casdoor is opted out."""
+
+    casdoor = desired_state.shared_core.casdoor
+    if casdoor is None:
+        return None
+
+    clients: list[CasdoorSurfaceClient] = []
+    for surface in ("coder", "gitea", "filex"):
+        hostname = desired_state.hostnames.get(surface)
+        if hostname is None:
+            continue
+        clients.append(
+            CasdoorSurfaceClient(
+                surface=surface,
+                redirect_uris=(f"https://{hostname}{_CALLBACKS[surface]}",),
+            )
+        )
+    if _truthy(raw_env.values.get("LITELLM_SSO_ENABLED")) and desired_state.shared_core.litellm is not None:
+        admin_hostname = resolve_litellm_admin_hostname(
+            raw_env=raw_env, desired_state=desired_state
+        )
+        if admin_hostname is not None:
+            clients.append(
+                CasdoorSurfaceClient(
+                    surface="litellm",
+                    redirect_uris=(f"https://{admin_hostname}{_CALLBACKS['litellm']}",),
+                )
+            )
+
+    admin_email = raw_env.values.get("DOKPLOY_ADMIN_EMAIL", "admin@example.com").strip()
+    admin_password = raw_env.values.get("DOKPLOY_ADMIN_PASSWORD", "").strip()
+
+    smtp = _build_smtp(raw_env)
+    social = _build_social(raw_env)
+
+    previous_fingerprint: str | None = None
+    if state_dir is not None:
+        document = load_casdoor_clients(state_dir)
+        previous_fingerprint = document.cert_fingerprint if document is not None else None
+
+    return CasdoorSeedConfig(
+        organization=desired_state.stack_name,
+        display_name=desired_state.root_domain,
+        origin=f"https://{casdoor.hostname}",
+        admin_email=admin_email,
+        admin_login=username_from_email(admin_email) if admin_email else "admin",
+        admin_password=admin_password,
+        clients=tuple(clients),
+        smtp=smtp,
+        social=social,
+        require_mfa=_truthy(raw_env.values.get("CASDOOR_REQUIRE_MFA")),
+        collaborator_passwords=parse_collaborator_passwords(raw_env.values),
+        previous_cert_fingerprint=previous_fingerprint,
+    )
+
+
+def _build_smtp(raw_env: RawEnvInput) -> CasdoorSmtp | None:
+    host = (raw_env.values.get("CASDOOR_SMTP_HOST") or "").strip()
+    username = (raw_env.values.get("CASDOOR_SMTP_USERNAME") or "").strip()
+    password = (raw_env.values.get("CASDOOR_SMTP_PASSWORD") or "").strip()
+    from_address = (raw_env.values.get("CASDOOR_SMTP_FROM_ADDRESS") or "").strip()
+    if not all((host, username, password, from_address)):
+        return None
+    try:
+        port = int((raw_env.values.get("CASDOOR_SMTP_PORT") or "587").strip())
+    except ValueError:
+        port = 587
+    return CasdoorSmtp(
+        host=host, port=port, username=username, password=password, from_address=from_address
+    )
+
+
+def _build_social(raw_env: RawEnvInput) -> tuple[CasdoorSocial, ...]:
+    social: list[CasdoorSocial] = []
+    for kind, prefix in (("Google", "CASDOOR_GOOGLE"), ("GitHub", "CASDOOR_GITHUB")):
+        client_id = (raw_env.values.get(f"{prefix}_CLIENT_ID") or "").strip()
+        client_secret = (raw_env.values.get(f"{prefix}_CLIENT_SECRET") or "").strip()
+        if client_id and client_secret:
+            social.append(CasdoorSocial(kind=kind, client_id=client_id, client_secret=client_secret))
+    return tuple(social)

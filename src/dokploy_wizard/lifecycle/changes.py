@@ -217,6 +217,22 @@ _CASDOOR_SHARED_CONFIG_ENV_KEYS = {
     "CASDOOR_IMAGE",
     "CASDOOR_IMAGE_TAG",
     "CASDOOR_SUBDOMAIN",
+    # Rung E seed-lane inputs: changing any of these re-runs shared_core,
+    # where the seed lane converges the corresponding Casdoor row. SMTP and
+    # social secrets compare env-over-server on that pass (the operator edited
+    # the env file, that IS the intent); the human admin password is NOT here
+    # — after the first seed the password lives in Casdoor (ADR 0020), so a
+    # rotation there never triggers a reseed.
+    "CASDOOR_SMTP_HOST",
+    "CASDOOR_SMTP_PORT",
+    "CASDOOR_SMTP_USERNAME",
+    "CASDOOR_SMTP_PASSWORD",
+    "CASDOOR_SMTP_FROM_ADDRESS",
+    "CASDOOR_GOOGLE_CLIENT_ID",
+    "CASDOOR_GOOGLE_CLIENT_SECRET",
+    "CASDOOR_GITHUB_CLIENT_ID",
+    "CASDOOR_GITHUB_CLIENT_SECRET",
+    "CASDOOR_REQUIRE_MFA",
 }
 
 _SUPPORTED_MODIFY_KEYS |= (

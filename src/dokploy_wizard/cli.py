@@ -25,6 +25,7 @@ from dokploy_wizard.bootstrap import (
     ShellDokployBootstrapBackend,
     reconcile_dokploy,
 )
+from dokploy_wizard.casdoor import CasdoorClient, build_casdoor_seed_config
 from dokploy_wizard.core import (
     SharedCoreBackend,
     SharedCoreError,
@@ -2103,6 +2104,18 @@ def _build_shared_core_backend(
             # (`upgrade --casdoor`).
             casdoor_env=apply_casdoor_image_pin_to_env(
                 casdoor_env=dict(raw_env.values), state_dir=state_dir
+            ),
+            # ADR 0020 rung E: the seed lane converges org/clients/providers
+            # right after the service deploys, inside the same phase. Input is
+            # derived from desired state; the client talks to the loopback URL
+            # (same-host doctrine as the LiteLLM admin client).
+            casdoor_seed=build_casdoor_seed_config(
+                raw_env=raw_env, desired_state=desired_state, state_dir=state_dir
+            ),
+            casdoor_api=(
+                None
+                if desired_state.shared_core.casdoor is None
+                else CasdoorClient()
             ),
             litellm_generated_keys=litellm_generated_keys,
             litellm_consumer_model_allowlists=build_litellm_consumer_model_allowlists(
