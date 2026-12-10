@@ -443,6 +443,15 @@ def test_every_template_installs_pi_and_opencode_and_preseeds_litellm(template_d
     template = Path(f"templates/coder/{template_dir}/main.tf").read_text(encoding="utf-8")
 
     assert "curl -fsSL https://opencode.ai/v2/install" in template
+    # 2026-12-10 (f16): the installer must be VERSION-pinned and the default
+    # model must carry the provider prefix, or fresh boots drift the UI and
+    # the composer renders with no model pill (see ADR 0019 addendum).
+    assert 'opencode_version = "2.5.1"' in template
+    assert "VERSION=${local.opencode_version}" in template
+    assert '"model": f"litellm/{default_model}"' in template
+    # The Basic password must be reused across boots once persisted.
+    assert 'OPENCODE_WEB_PASSWORD="$(sed -n' in template
+    assert 'if [ -z "$OPENCODE_WEB_PASSWORD" ]' in template
     assert "pnpm add -g @earendil-works/pi-coding-agent" in template
     assert "command -v pi" in template
     assert "pi --version" in template

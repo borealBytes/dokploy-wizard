@@ -188,3 +188,48 @@ default model alias. Two corrections this pass forced:
   Desktop and code-server tiles both ship from the agent extensions,
   making five. The removed tile is the community WebUI app; the board
   matches the measured list above.
+
+### Version drift & the disappearing picker (2026-12-10, f16)
+
+The operator reported the OpenCode web composer showed "no models and no
+plan/build mode" plus a "Timed out waiting for the server to respond" toast.
+Dissection (box-measured, curl + camoufox + bundle grep):
+
+- The workspace install step runs the v2 installer WITHOUT a version pin, and
+  a same-day workspace rebuild silently moved the binary from the v1.17.8
+  lineage to v2.5.1. The v2.5 web redesign hides composer controls by default
+  (agent picker documented behind Settings → General → Show agent), so the
+  UI changed under the wizard with no wizard change at all.
+- Independently, the boot-generated `opencode.json` carried the default model
+  as `opencode-go/deepseek-v4.1-flash`. v2 model ids are
+  `<providerID>/<modelID>` and our provider key is `litellm`, so the default
+  dangled: `/api/model/default` answered a catalog freebie (`muse-ember`),
+  and the composer rendered with no model pill. Prefixed to
+  `litellm/opencode-go/deepseek-v4.1-flash` on the box, serve restarted: the
+  default now resolves to the gateway model. Server-side the catalog was
+  always complete — `/api/model` returns 86 litellm models.
+- The timeout toasts rode the rebuild window: the app's own request queue
+  (`[server-request-queue] server thrashing detected`) aborts pending calls
+  while its `/api/event` stream flaps, and Coder subdomain-forwarded SSE
+  flapped hard (29 reconnects/200s) during rebuild churn. Loopback SSE holds
+  >90s with server heartbeats; the lane recovers once builds settle.
+- A trap that amplifies all of the above: the Basic password is generated
+  PER BOOT (0600 env file rewritten every start) while the v2 serve answers
+  `/api/*` with NO Cache-Control — Firefox heuristically caches those JSON
+  GETs, so a restart that rotates the password leaves the app shell loading
+  with a 401 backend, stale cached API bodies, an empty picker, and no
+  visible 401. Fixes shipped with this addendum: the boot script now REUSES
+  the persisted password when present (rotation only on a wiped home volume),
+  the installer is pinned via `VERSION=${local.opencode_version}` (2.5.1 at
+  the time of writing), and the default model carries the provider prefix.
+- Hermes Desktop (Web) showed "couldn't start" for the same reason it always
+  does mid-rebuild: the gateway dies with the old container and the front
+  proxy answers 401/502 until boot completes (measured: gateway lifecycle
+  ledger logged the unclean exit at exactly the rebuild minute; all listeners
+  up after). Not a second failure.
+
+Doctrine: rolling installers are banned in workspace bakes — every component
+the boot script fetches pins its version in the template, and a pin bump is a
+deliberate, ADR-noticed change. The picker must be verified through a REAL
+browser after any serve-side change; API-level green does not mean the
+composer renders.

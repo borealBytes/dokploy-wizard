@@ -189,6 +189,13 @@ resource "docker_container" "workspace" {
 
 
 locals {
+  # Pinned OpenCode release (f16, ADR 0019 addendum). The v2 installer without
+  # VERSION fetches whatever is latest at first boot, and an unpinned fresh
+  # workspace moved the UI under us (measured 2026-12-10: v1.17.8 -> v2.5.1;
+  # the redesign hides composer pills and re-brokade the model/mode selector,
+  # which then surfaced as "no models / no plan-build"). Bump deliberately.
+  opencode_version = "2.5.1"
+
   # The workspace boot script body (moved here from the agent resource, ADR 0019).
   startup_body = <<-STARTUP
     set -e
@@ -227,9 +234,12 @@ locals {
     $_SUDO apt-get update -q
     $_SUDO apt-get install -y curl git ca-certificates wget btop python3 fuse3
 
-    # OpenCode, skip if already installed
+    # OpenCode, skip if already installed. VERSION is pinned (f16): the v2
+    # installer defaults to latest, and an unpinned fresh-volume boot silently
+    # moved v1.17.8 -> v2.5.1 under the wizard (measured 2026-12-10: new layout,
+    # hidden composer pills, "no models" reports). Bump deliberately with an ADR.
     if ! command -v opencode >/dev/null 2>&1; then
-      if ! OPENCODE_INSTALL_DIR=/usr/local/bin curl -fsSL https://opencode.ai/v2/install | bash; then
+      if ! OPENCODE_INSTALL_DIR=/usr/local/bin VERSION=${local.opencode_version} curl -fsSL https://opencode.ai/v2/install | bash; then
         if [ ! -x /home/coder/.opencode/bin/opencode ]; then
           echo "OpenCode installer did not produce a usable binary" >&2
           exit 1
@@ -2032,7 +2042,11 @@ opencode_config = {
             "models": _priced_models(),
         }
     },
-    "model": default_model,
+    # v2 model ids are "<providerID>/<modelID>"; the provider key registered
+    # above is "litellm", so the default must carry that prefix. Without it
+    # (measured f16) /api/model/default silently resolved to a catalog freebie
+    # and the composer rendered with no model pill at all.
+    "model": f"litellm/{default_model}",
 }
 Path("/home/coder/.config/opencode/opencode.json").write_text(
     json.dumps(opencode_config, indent=2) + "\n",
@@ -2241,9 +2255,21 @@ class Shim(http.server.BaseHTTPRequestHandler):
 
 http.server.ThreadingHTTPServer(("127.0.0.1", LISTEN), Shim).serve_forever()
 SHIMEOF
-    OPENCODE_WEB_PASSWORD="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)"
+    # The serve password is STABLE across boots: regenerated once, persisted on
+    # the home volume thereafter (measured f16: a per-boot rotation made every
+    # restart silently invalidate the browser's cached Basic credentials, and
+    # the app's heuristic-cached /api/* responses then rendered a "no models,
+    # no plan/build" shell over a 401 backend that looks healthy to curl).
+    OPENCODE_WEB_ENV=/home/coder/.config/dokploy/opencode-web.env
+    OPENCODE_WEB_PASSWORD=""
+    if [ -f "$OPENCODE_WEB_ENV" ]; then
+      OPENCODE_WEB_PASSWORD="$(sed -n 's/^OPENCODE_SERVER_PASSWORD=//p' "$OPENCODE_WEB_ENV" | head -1)"
+    fi
+    if [ -z "$OPENCODE_WEB_PASSWORD" ]; then
+      OPENCODE_WEB_PASSWORD="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)"
+    fi
     umask 077
-    cat > /home/coder/.config/dokploy/opencode-web.env <<ENVEOF
+    cat > "$OPENCODE_WEB_ENV" <<ENVEOF
 OPENCODE_SERVER_PASSWORD=$${OPENCODE_WEB_PASSWORD}
 OPENCODE_SERVE_PORT=$${OPENCODE_SERVE_PORT}
 OPENCODE_WEB_PORT=$${OPENCODE_WEB_PORT}
