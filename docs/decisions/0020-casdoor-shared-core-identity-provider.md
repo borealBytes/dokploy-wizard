@@ -604,3 +604,18 @@ rolling task picked it up (first env probe raced the roll — inspect the
 task, not just `docker exec` timing), and the clients document marked
 `litellm_sso_shipped: true`. Pass 2 (resume, one phase) takes the stale
 gate out. Pass 3 must answer pure noop.
+
+### Correction 10, addendum (pass 3): the drift probe was oracle-blind — door boxes resumed the Access phase forever
+
+Pass 2 converged the provider (stale gate gone, console gate adopted into the
+ledger at `access-app:auth.openmerge.me`), and the checkpoint completed with
+`cloudflare_access`. Pass 3 still refused pure noop: `resume
+phases_to_run: ["cloudflare_access"]`, reason *"Preserved phase drift
+detected"*. Cause: the drift validator's dry-run Access probe calls
+`reconcile_cloudflare_access` WITHOUT `state_dir`, so on a door box the
+shipped-SSO oracle reads False, the probe re-plans the litellm gate the box
+no longer wants, and the action set says `create` — permanent drift, permanent
+single-phase resume every pass. Fixed by threading `state_dir` through
+`validate_preserved_phases` → `_validate_phase` → the probe (and the engine's
+preserved-phase mirror); test-pinned that the probe now receives it. Box
+answer owed: the next modify must finally read `"mode": "noop"`.

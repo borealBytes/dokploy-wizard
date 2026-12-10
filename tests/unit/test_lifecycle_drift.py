@@ -44,6 +44,7 @@ def _validate(
     desired_state: Any,
     ownership_ledger: OwnershipLedger,
     preserved_phases: tuple[str, ...],
+    state_dir: Any = None,
     bootstrap_backend: Any = _UNUSED_BACKEND,
     tailscale_backend: Any = _UNUSED_BACKEND,
     networking_backend: Any = _UNUSED_BACKEND,
@@ -60,6 +61,7 @@ def _validate(
         desired_state=desired_state,
         ownership_ledger=ownership_ledger,
         preserved_phases=preserved_phases,
+        state_dir=state_dir,
         bootstrap_backend=bootstrap_backend,
         tailscale_backend=tailscale_backend,
         networking_backend=networking_backend,
@@ -973,3 +975,55 @@ def test_validate_preserved_phases_rejects_unhealthy_preserved_seaweedfs_and_cod
             preserved_phases=("coder",),
             coder_backend=coder_backend,
         )
+
+
+def test_preserved_access_probe_is_state_dir_aware(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ADR 0020 correction 10 addendum: the dry-run probe must receive the
+    # state dir or a door box re-plans the litellm gate it no longer wants —
+    # every modify then resumes the access phase forever (box-measured).
+    from pathlib import Path as _P
+
+    desired_state = resolve_desired_state(
+        RawEnvInput(
+            format_version=1,
+            values={
+                "STACK_NAME": "openmerge",
+                "ROOT_DOMAIN": "openmerge.me",
+                "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
+                "CASDOOR_FRONT_DOOR": "1",
+            },
+        )
+    )
+    raw_env = RawEnvInput(
+        format_version=1,
+        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"},
+    )
+    captured: dict[str, Any] = {}
+
+    def _fake(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return SimpleNamespace(
+            result=SimpleNamespace(
+                outcome="skipped",
+                otp_provider=None,
+                applications=(),
+                policies=(),
+            )
+        )
+
+    monkeypatch.setattr(
+        "dokploy_wizard.lifecycle.drift.reconcile_cloudflare_access", _fake
+    )
+
+    report = _validate(
+        raw_env=raw_env,
+        desired_state=desired_state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        preserved_phases=("cloudflare_access",),
+        state_dir=_P(tmp_path),
+    )
+
+    assert report.entries[0].status == "ok"
+    assert captured["state_dir"] == _P(tmp_path)

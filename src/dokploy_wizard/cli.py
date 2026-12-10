@@ -1639,6 +1639,7 @@ def _run_lifecycle_flow(
             desired_state=desired_state,
             ownership_ledger=ownership_ledger,
             preserved_phases=lifecycle_plan.preserved_phases,
+            state_dir=state_dir,
             bootstrap_backend=backend,
             tailscale_backend=tailscale_phase_backend,
             networking_backend=cloudflare_backend,

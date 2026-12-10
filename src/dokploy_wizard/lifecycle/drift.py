@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from dokploy_wizard.bootstrap import DokployBootstrapBackend, reconcile_dokploy
 from dokploy_wizard.core import SharedCoreBackend, reconcile_shared_core
@@ -84,6 +85,7 @@ def validate_preserved_phases(
     desired_state: DesiredState,
     ownership_ledger: OwnershipLedger,
     preserved_phases: tuple[str, ...],
+    state_dir: Path | None = None,
     bootstrap_backend: DokployBootstrapBackend,
     tailscale_backend: TailscaleBackend,
     networking_backend: CloudflareBackend,
@@ -108,6 +110,7 @@ def validate_preserved_phases(
                 raw_env=raw_env,
                 desired_state=desired_state,
                 ownership_ledger=ownership_ledger,
+                state_dir=state_dir,
                 bootstrap_backend=bootstrap_backend,
                 tailscale_backend=tailscale_backend,
                 networking_backend=networking_backend,
@@ -140,6 +143,7 @@ def _validate_phase(
     raw_env: RawEnvInput,
     desired_state: DesiredState,
     ownership_ledger: OwnershipLedger,
+    state_dir: Path | None = None,
     bootstrap_backend: DokployBootstrapBackend,
     tailscale_backend: TailscaleBackend,
     networking_backend: CloudflareBackend,
@@ -253,6 +257,11 @@ def _validate_phase(
                 desired_state=desired_state,
                 ownership_ledger=ownership_ledger,
                 backend=networking_backend,
+                # ADR 0020 correction 10 addendum: the probe must see the
+                # shipped-SSO oracle or a door box re-plans the litellm gate
+                # it no longer wants and every modify resumes the phase
+                # forever (box-measured on pass 3).
+                state_dir=state_dir,
             ).result
             if access.outcome == "skipped":
                 return DriftEntry(

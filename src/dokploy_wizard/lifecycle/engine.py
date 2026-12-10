@@ -113,6 +113,7 @@ def execute_lifecycle_plan(
                     desired_state=desired_state,
                     ownership_ledger=current_ledger,
                     backends=backends,
+                    state_dir=state_dir,
                 )
         return _build_summary(
             lifecycle_plan=lifecycle_plan,
@@ -132,6 +133,7 @@ def execute_lifecycle_plan(
                     desired_state=desired_state,
                     ownership_ledger=current_ledger,
                     backends=backends,
+                    state_dir=state_dir,
                 )
             continue
         _emit_lifecycle_phase_progress(phase, "starting")
@@ -473,6 +475,7 @@ def _preserved_result(
     desired_state: DesiredState,
     ownership_ledger: OwnershipLedger,
     backends: LifecycleBackends,
+    state_dir: Path | None = None,
 ) -> dict[str, Any]:
     if phase == "dokploy_bootstrap":
         return reconcile_dokploy(dry_run=True, backend=backends.bootstrap).to_dict()
@@ -595,6 +598,7 @@ def _preserved_result(
             desired_state=desired_state,
             ownership_ledger=ownership_ledger,
             backend=backends.networking,
+            state_dir=state_dir,
         ).result.to_dict()
         if result["outcome"] != "skipped":
             result["outcome"] = "already_present"
