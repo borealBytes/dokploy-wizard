@@ -1620,9 +1620,10 @@ def _mint_coder_wizard_token(
 def _coder_password_auth_enabled(*, hostname: str) -> bool:
     """True unless the server itself reports password login switched off.
 
-    `GET /api/v2/users/auth` is Coder's UNAUTHENTICATED capability door
-    (userauth.go at v2.39.4:814 answers password.enabled = !DisablePasswordAuth
-    — the /users/{user}/login-type route nearby is per-user and needs a
+    `GET /api/v2/users/authmethods` is Coder's UNAUTHENTICATED capability
+    door (userauth.go at v2.39.4:814 answers password.enabled =
+    !DisablePasswordAuth; router line: r.Get("/authmethods") — one word, no
+    hyphen, and the per-user /users/{user}/login-type route nearby needs a
     session, so it cannot serve a lane that may have lost the password door).
     Anything other than a clean `password.enabled: false` — including a
     request miss — keeps the historical behavior: skipping the align lane on
@@ -1630,7 +1631,7 @@ def _coder_password_auth_enabled(*, hostname: str) -> bool:
     """
     try:
         response = _coder_request(
-            hostname=hostname, method="GET", path="/api/v2/users/auth"
+            hostname=hostname, method="GET", path="/api/v2/users/authmethods"
         )
     except Exception:  # noqa: BLE001 - capability probes default to old behavior
         return True
