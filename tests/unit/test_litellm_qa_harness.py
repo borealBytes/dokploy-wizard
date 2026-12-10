@@ -51,7 +51,7 @@ def test_build_litellm_admin_qa_harness_requires_access_challenge_and_internal_p
         "shared-network-chat-completion",
     ]
     assert "302/401/403" in harness.checks[0].success_criteria
-    assert "must never return unauthenticated 200" in harness.checks[0].failure_criteria
+    assert "must never expose data unauthenticated" in harness.checks[0].failure_criteria
     assert "https://litellm.example.com" in harness.checks[0].shell_command
     # Readiness can pass while the UI bundle 404s, so the UI gets its own probe.
     assert "http://wizard-stack-shared-litellm:4000/ui" in harness.checks[1].shell_command

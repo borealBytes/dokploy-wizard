@@ -666,3 +666,134 @@ def test_networking_warns_when_traefik_not_installed(tmp_path: Path) -> None:
     assert len(warning) == 1
     assert "no Traefik install" in warning[0]
     assert not (tmp_path / "not-installed").exists()
+
+
+def _door_document(state_dir: Path, *, shipped: bool) -> None:
+    from dokploy_wizard.state import write_casdoor_clients
+    from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
+
+    write_casdoor_clients(
+        state_dir,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="litellm",
+                    app_name="app-litellm",
+                    client_id="lcid",
+                    client_secret="lcsec",
+                    redirect_uris=("https://litellm.example.com/sso/callback",),
+                ),
+            ),
+            litellm_sso_shipped=shipped,
+        ),
+    )
+
+
+def _door_desired_state() -> DesiredState:
+    return DesiredState(
+        format_version=1,
+        stack_name="wizard-stack",
+        root_domain="example.com",
+        dokploy_url="https://dokploy.example.com",
+        dokploy_api_url=None,
+        enable_tailscale=False,
+        tailscale_hostname=None,
+        tailscale_enable_ssh=False,
+        tailscale_tags=(),
+        tailscale_subnet_routes=(),
+        cloudflare_access_otp_emails=("owner@example.com",),
+        casdoor_front_door=True,
+        enabled_features=(),
+        selected_packs=(),
+        enabled_packs=(),
+        hostnames={"dokploy": "dokploy.example.com"},
+        seaweedfs_access_key=None,
+        seaweedfs_secret_key=None,
+        shared_core=build_shared_core_plan(
+            "wizard-stack", (), {"ROOT_DOMAIN": "example.com"}
+        ),
+    )
+
+
+def _owned_litellm_access_ledger() -> OwnershipLedger:
+    from dokploy_wizard.networking.planner import (
+        ACCESS_APPLICATION_RESOURCE_TYPE,
+        ACCESS_POLICY_RESOURCE_TYPE,
+    )
+
+    return OwnershipLedger(
+        format_version=1,
+        resources=(
+            OwnedResource(
+                resource_type=ACCESS_APPLICATION_RESOURCE_TYPE,
+                resource_id="app-litellm-id",
+                scope="account:account-123:access-app:litellm.example.com",
+            ),
+            OwnedResource(
+                resource_type=ACCESS_POLICY_RESOURCE_TYPE,
+                resource_id="policy-litellm-id",
+                scope="account:account-123:access-policy:litellm.example.com",
+            ),
+        ),
+    )
+
+
+def test_front_door_takes_the_litellm_access_gate_out(tmp_path: Path) -> None:
+    _door_document(tmp_path, shipped=True)
+    backend = FakeCloudflareBackend(
+        access_apps={
+            "litellm.example.com": CloudflareAccessApplication(
+                app_id="app-litellm-id",
+                name="LiteLLM Admin protected",
+                domain="litellm.example.com",
+                app_type="self_hosted",
+                allowed_identity_provider_ids=(),
+            )
+        },
+        access_policies={
+            "app-litellm-id": CloudflareAccessPolicy(
+                policy_id="policy-litellm-id",
+                app_id="app-litellm-id",
+                name="Allow LiteLLM Admin",
+                decision="allow",
+                emails=("owner@example.com",),
+            )
+        },
+    )
+
+    phase = reconcile_cloudflare_access(
+        dry_run=False,
+        raw_env=_raw_env(),
+        desired_state=_door_desired_state(),
+        ownership_ledger=_owned_litellm_access_ledger(),
+        backend=backend,
+        state_dir=tmp_path,
+    )
+
+    assert [item.hostname for item in phase.result.applications] == ["auth.example.com"]
+    assert "litellm.example.com" not in backend.access_apps  # the owned app came out
+    assert "app-litellm-id" not in backend.access_policies  # and its policy with it
+    assert any("Casdoor door owns the LiteLLM login" in note for note in phase.result.notes)
+
+
+def test_unshipped_sso_keeps_the_access_gate(tmp_path: Path) -> None:
+    _door_document(tmp_path, shipped=False)
+    backend = FakeCloudflareBackend()
+
+    phase = reconcile_cloudflare_access(
+        dry_run=True,
+        raw_env=_raw_env(),
+        desired_state=_door_desired_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+        state_dir=tmp_path,
+    )
+
+    # The gate only comes down AFTER the replacement login ships: seeding the
+    # row is not enough (a dead SSO exchange with the OTP down is a lockout).
+    assert [item.hostname for item in phase.result.applications] == [
+        "litellm.example.com",
+        "auth.example.com",
+    ]

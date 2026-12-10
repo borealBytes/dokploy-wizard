@@ -460,7 +460,12 @@ def test_modify_same_target_noops_with_pack_phases_preserved() -> None:
 
 
 def _front_door_fold_case(
-    tmp_path: Path, *, document: Any
+    tmp_path: Path,
+    *,
+    document: Any,
+    sso_shipped: bool | None = None,
+    ledger: OwnershipLedger | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> LifecyclePlan:
     from dokploy_wizard.cli import _fold_deferred_front_door_pass
     from dokploy_wizard.state import write_casdoor_clients
@@ -471,23 +476,40 @@ def _front_door_fold_case(
         CASDOOR_FRONT_DOOR="true",
         AI_DEFAULT_PROVIDER="openrouter",
         AI_DEFAULT_MODEL="anthropic/claude-sonnet-4",
+        CLOUDFLARE_ACCOUNT_ID="account-123",
+        CLOUDFLARE_API_TOKEN="token-123",
+        CLOUDFLARE_ZONE_ID="zone-123",
+        CLOUDFLARE_ACCESS_OTP_EMAILS="owner@example.com",
+        **(extra_env or {}),
     )
     raw = _raw_input(values)
     desired = resolve_desired_state(raw)
+    clients = [
+        CasdoorClientRecord(
+            surface="coder",
+            app_name="app-coder",
+            client_id="cid",
+            client_secret="csecret",
+            redirect_uris=("https://coder.example.com/api/v2/users/oidc/callback",),
+        )
+    ]
+    if sso_shipped is not None:
+        clients.append(
+            CasdoorClientRecord(
+                surface="litellm",
+                app_name="app-litellm",
+                client_id="lcid",
+                client_secret="lcsec",
+                redirect_uris=("https://litellm.example.com/sso/callback",),
+            )
+        )
     write_casdoor_clients(
         tmp_path,
         CasdoorClientsDocument(
             format_version=1,
             updated_at="2026-12-10T00:00:00+00:00",
-            clients=(
-                CasdoorClientRecord(
-                    surface="coder",
-                    app_name="app-coder",
-                    client_id="cid",
-                    client_secret="csecret",
-                    redirect_uris=("https://coder.example.com/api/v2/users/oidc/callback",),
-                ),
-            ),
+            clients=tuple(clients),
+            litellm_sso_shipped=bool(sso_shipped),
         ),
     )
     if document is not None:
@@ -495,7 +517,13 @@ def _front_door_fold_case(
 
         write_coder_wizard_token(tmp_path, document)
     plan = _classify_modify_plan(existing_values=values, requested_values=values)
-    return _fold_deferred_front_door_pass(plan, desired_state=desired, state_dir=tmp_path)
+    return _fold_deferred_front_door_pass(
+        plan,
+        desired_state=desired,
+        state_dir=tmp_path,
+        raw_env=raw,
+        ownership_ledger=ledger or OwnershipLedger(format_version=1, resources=()),
+    )
 
 
 def test_front_door_fold_ships_coder_after_the_conversion(tmp_path: Path) -> None:
@@ -6010,3 +6038,72 @@ def test_dokploy_mutation_auth_qualification_tears_compose_before_project() -> N
         "delete_compose:cmp-1",
         "delete_project:proj-1",
     ]
+
+
+def _oidc_doc(tmp_path: Path) -> Any:
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    doc = CoderWizardTokenDocument(
+        format_version=1,
+        updated_at="2026-12-10T00:00:00+00:00",
+        login="me",
+        token="pat-abcdef",
+        owner_login_type="oidc",
+    )
+    write_coder_wizard_token(tmp_path, doc)
+    return doc
+
+
+def test_front_door_fold_ships_shared_core_for_the_sso_block(tmp_path: Path) -> None:
+    # The app-litellm row exists but the GENERIC_* block never reached the
+    # compose: the synthesized lines are not env-ledger keys, so the fold must
+    # schedule one shared_core pass (the phase marks the doc on apply).
+    _oidc_doc(tmp_path)
+    plan = _front_door_fold_case(tmp_path, document=None, sso_shipped=False)
+    assert "shared_core" in plan.phases_to_run
+    assert "cloudflare_access" not in plan.phases_to_run
+    assert any("GENERIC_*" in reason for reason in plan.reasons)
+
+
+def test_front_door_fold_takes_the_access_gate_out_after_the_weld(tmp_path: Path) -> None:
+    from dokploy_wizard.networking.planner import ACCESS_APPLICATION_RESOURCE_TYPE
+
+    _oidc_doc(tmp_path)
+    ledger = OwnershipLedger(
+        format_version=1,
+        resources=(
+            OwnedResource(
+                resource_type=ACCESS_APPLICATION_RESOURCE_TYPE,
+                resource_id="app-litellm-id",
+                scope="account:account-123:access-app:litellm.example.com",
+            ),
+        ),
+    )
+    plan = _front_door_fold_case(
+        tmp_path, document=None, sso_shipped=True, ledger=ledger
+    )
+    assert "cloudflare_access" in plan.phases_to_run
+    assert any("Access gate" in reason for reason in plan.reasons)
+
+    # No owned Access app in the ledger: nothing to tear down, no fold.
+    plan = _front_door_fold_case(tmp_path, document=None, sso_shipped=True)
+    assert "cloudflare_access" not in plan.phases_to_run
+
+
+def test_litellm_sso_enabled_flip_reruns_shared_core_and_access() -> None:
+    # The door-off selective opt-in is a seed-lane input with an Access
+    # consequence: the flip re-seeds the row, re-renders the compose, and
+    # moves the gate over the admin hostname.
+    plan = _classify_modify_plan(
+        existing_values=_modify_base_values(LITELLM_SSO_ENABLED="true"),
+        requested_values=_modify_base_values(
+            LITELLM_SSO_ENABLED="false",
+            CLOUDFLARE_ACCOUNT_ID="account-123",
+            CLOUDFLARE_API_TOKEN="token-123",
+            CLOUDFLARE_ZONE_ID="zone-123",
+            CLOUDFLARE_ACCESS_OTP_EMAILS="owner@example.com",
+        ),
+    )
+    assert "shared_core" in plan.phases_to_run
+    assert "cloudflare_access" in plan.phases_to_run

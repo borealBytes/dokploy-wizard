@@ -1401,6 +1401,8 @@ def _run_lifecycle_flow(
             lifecycle_plan,
             desired_state=desired_state,
             state_dir=state_dir,
+            raw_env=raw_env,
+            ownership_ledger=loaded_state.ownership_ledger,
         )
         if force_phase is not None:
             lifecycle_plan = force_phase_into_plan(
@@ -2485,48 +2487,118 @@ def _federated_pack_env_values(
 
 
 def _fold_deferred_front_door_pass(
-    plan: LifecyclePlan, *, desired_state: DesiredState, state_dir: Path
+    plan: LifecyclePlan,
+    *,
+    desired_state: DesiredState,
+    state_dir: Path,
+    raw_env: RawEnvInput,
+    ownership_ledger: OwnershipLedger,
 ) -> LifecyclePlan:
-    """Fold the coder phase into plans that miss the lifted front-door deferral.
+    """Fold phases into plans that miss a lifted front-door deferral.
 
-    CODER_DISABLE_PASSWORD_AUTH renders from the token document, not from any
-    env-ledger key, so the plan never sees the drift (box-measured on the
-    conversion pass, 2026-12-10: the first modify after the identity timer's
-    watchdog flipped ``owner_login_type`` to ``oidc`` answered
-    ``phases_to_run: []``, leaving the password form welded-eligible but
-    unshipped until ``--force-phase coder``). ADR 0020's deferral promises the
-    pass after the human's one-time browser conversion ships the flag; this
-    hook is what makes that promise true for a plain ``modify``. The coder
-    phase marks the document once the flag actually reaches Dokploy, so the
+    CODER_DISABLE_PASSWORD_AUTH and the LiteLLM GENERIC_* SSO block render
+    from state documents, not from env-ledger keys, so the plan never sees
+    the drift (box-measured on the conversion pass, 2026-12-10: the first
+    modify after the identity timer's watchdog flipped ``owner_login_type``
+    to ``oidc`` answered ``phases_to_run: []``, leaving the password form
+    welded-eligible but unshipped until ``--force-phase coder``). ADR 0020's
+    deferrals promise the pass after each human/seed event ships; this hook
+    is what makes those promises true for a plain ``modify``. Each phase
+    marks its document once the block actually reaches Dokploy, so every
     fold costs exactly one pass.
     """
 
     from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
-    from dokploy_wizard.state.store import load_coder_wizard_token
-
-    if "coder" in plan.phases_to_run or "coder" not in plan.applicable_phases:
-        return plan
-    values = _federated_pack_env_values(desired_state=desired_state, state_dir=state_dir)
-    if CODER_DISABLE_PASSWORD_AUTH_KEY not in values:
-        # No door on this box (flag off) or the seed lane has not produced the
-        # client rows yet — the deferral is still doing its job.
-        return plan
-    document = load_coder_wizard_token(state_dir)
-    if (
-        document is None
-        or document.owner_login_type != "oidc"
-        or document.password_door_shipped
-    ):
-        return plan
-    return force_phase_into_plan(
-        plan,
-        phase="coder",
-        reason=(
-            "The Coder owner account converted to OIDC and the wizard token "
-            "exists, so the front-door deferral lifted; running one coder pass "
-            "to render CODER_DISABLE_PASSWORD_AUTH into the compose."
-        ),
+    from dokploy_wizard.networking.planner import (
+        ACCESS_APPLICATION_RESOURCE_TYPE,
+        _access_application_scope,
+        resolve_litellm_admin_hostname,
     )
+    from dokploy_wizard.state.store import (
+        load_casdoor_clients,
+        load_coder_wizard_token,
+    )
+
+    if "coder" not in plan.phases_to_run and "coder" in plan.applicable_phases:
+        values = _federated_pack_env_values(
+            desired_state=desired_state, state_dir=state_dir
+        )
+        if CODER_DISABLE_PASSWORD_AUTH_KEY in values:
+            document = load_coder_wizard_token(state_dir)
+            if (
+                document is not None
+                and document.owner_login_type == "oidc"
+                and not document.password_door_shipped
+            ):
+                plan = force_phase_into_plan(
+                    plan,
+                    phase="coder",
+                    reason=(
+                        "The Coder owner account converted to OIDC and the wizard token "
+                        "exists, so the front-door deferral lifted; running one coder pass "
+                        "to render CODER_DISABLE_PASSWORD_AUTH into the compose."
+                    ),
+                )
+
+    if (
+        desired_state.casdoor_front_door
+        and desired_state.shared_core.litellm is not None
+        and desired_state.shared_core.casdoor is not None
+    ):
+        clients = load_casdoor_clients(state_dir)
+        sso_row = (
+            clients
+            if clients is not None
+            and any(record.surface == "litellm" for record in clients.clients)
+            else None
+        )
+        if sso_row is not None and not sso_row.litellm_sso_shipped:
+            if (
+                "shared_core" not in plan.phases_to_run
+                and "shared_core" in plan.applicable_phases
+            ):
+                plan = force_phase_into_plan(
+                    plan,
+                    phase="shared_core",
+                    reason=(
+                        "The Casdoor seed issued the LiteLLM client row; running one "
+                        "shared-core pass to render the GENERIC_* SSO block into the compose."
+                    ),
+                )
+        elif sso_row is not None and sso_row.litellm_sso_shipped:
+            # The OTP gate comes out only AFTER the SSO block shipped — the
+            # same ordering the Access lane enforces; fold so a plain modify
+            # reaches the teardown phase too.
+            admin_hostname = resolve_litellm_admin_hostname(
+                raw_env=raw_env, desired_state=desired_state
+            )
+            owned = admin_hostname is not None and any(
+                resource.resource_type == ACCESS_APPLICATION_RESOURCE_TYPE
+                and resource.scope
+                == _access_application_scope(
+                    _account_id_for_fold(raw_env, desired_state), admin_hostname
+                )
+                for resource in ownership_ledger.resources
+            )
+            if (
+                owned
+                and "cloudflare_access" not in plan.phases_to_run
+                and "cloudflare_access" in plan.applicable_phases
+            ):
+                plan = force_phase_into_plan(
+                    plan,
+                    phase="cloudflare_access",
+                    reason=(
+                        "The LiteLLM SSO block shipped into the compose; running one "
+                        "cloudflare_access pass to take the wizard-owned Access gate "
+                        "over the admin hostname out (ADR 0020 directive)."
+                    ),
+                )
+    return plan
+
+
+def _account_id_for_fold(raw_env: RawEnvInput, desired_state: DesiredState) -> str:
+    return raw_env.values.get("CLOUDFLARE_ACCOUNT_ID", "")
 
 
 def _build_gitea_backend(

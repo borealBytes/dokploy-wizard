@@ -68,7 +68,14 @@ def build_casdoor_seed_config(
                 redirect_uris=(f"https://{hostname}{_CALLBACKS[surface]}",),
             )
         )
-    if _truthy(raw_env.values.get("LITELLM_SSO_ENABLED")) and desired_state.shared_core.litellm is not None:
+    # ADR 0020 operator directive: the front door owns EVERY public login
+    # surface except Dokploy, so under CASDOOR_FRONT_DOOR the LiteLLM client
+    # row is seeded unconditionally; LITELLM_SSO_ENABLED stays the door-off
+    # opt-in for boxes that federate selectively.
+    front_door = _truthy(raw_env.values.get("CASDOOR_FRONT_DOOR"))
+    if (front_door or _truthy(raw_env.values.get("LITELLM_SSO_ENABLED"))) and (
+        desired_state.shared_core.litellm is not None
+    ):
         admin_hostname = resolve_litellm_admin_hostname(
             raw_env=raw_env, desired_state=desired_state
         )

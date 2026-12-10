@@ -884,6 +884,10 @@ def test_casdoor_shared_config_env_key_contract() -> None:
         # ADR 0020 front-door addendum: the one-line posture flip re-runs the
         # seed (app rows carry the signin-session pair under it).
         "CASDOOR_FRONT_DOOR",
+        # ADR 0020 directive addendum: the door-off LiteLLM login opt-in is a
+        # seed-lane input (it gates the app-litellm row) with a shared-core
+        # render consumer and an Access-gate consequence.
+        "LITELLM_SSO_ENABLED",
     }
     # The human admin password rides the seed's server-wins doctrine: after the
     # first seed it lives in Casdoor, so DOKPLOY_ADMIN_PASSWORD never forces a

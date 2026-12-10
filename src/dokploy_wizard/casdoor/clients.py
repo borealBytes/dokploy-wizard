@@ -202,6 +202,45 @@ _FILEX_AUTH_DRIVERS = "local,oidc"
 _FILEX_OIDC_CALLBACK_PATH = "/api/auth/oidc/callback"
 _FILEX_OIDC_LOGOUT = "local"
 
+# ADR 0020 operator directive (2026-12-10): LiteLLM's login goes through the
+# door too. The spellings are measured in-container at v1.83.14-stable: the
+# GENERIC_* set is read by /sso/key/generate and /sso/callback
+# (management_endpoints/ui_sso.py), and AUTO_REDIRECT_UI_LOGIN_TO_SSO is
+# consumed by the built login page through the discovery endpoint
+# (discovery_endpoints/ui_discovery_endpoints.py:24) — with it true the page
+# client-side redirects /ui/login to /sso/key/generate and the
+# username/password form never renders. The claim pair matches the app's own
+# tokenFields (seed.py): `name` carries the login, `email` the address the
+# align lane upserted the LiteLLM row under.
+LITELLM_GENERIC_AUTHORIZE_KEY = "GENERIC_AUTHORIZATION_ENDPOINT"
+LITELLM_GENERIC_TOKEN_KEY = "GENERIC_TOKEN_ENDPOINT"
+LITELLM_GENERIC_USERINFO_KEY = "GENERIC_USERINFO_ENDPOINT"
+LITELLM_GENERIC_CLIENT_ID_KEY = "GENERIC_CLIENT_ID"
+LITELLM_GENERIC_CLIENT_SECRET_KEY = "GENERIC_CLIENT_SECRET"
+LITELLM_GENERIC_PKCE_KEY = "GENERIC_CLIENT_USE_PKCE"
+LITELLM_GENERIC_SCOPE_KEY = "GENERIC_SCOPE"
+LITELLM_GENERIC_USER_ID_KEY = "GENERIC_USER_ID_ATTRIBUTE"
+LITELLM_GENERIC_USER_EMAIL_KEY = "GENERIC_USER_EMAIL_ATTRIBUTE"
+LITELLM_PROXY_BASE_URL_KEY = "PROXY_BASE_URL"
+LITELLM_AUTO_REDIRECT_KEY = "AUTO_REDIRECT_UI_LOGIN_TO_SSO"
+
+LITELLM_SSO_ENV_ORDER: tuple[str, ...] = (
+    LITELLM_GENERIC_AUTHORIZE_KEY,
+    LITELLM_GENERIC_TOKEN_KEY,
+    LITELLM_GENERIC_USERINFO_KEY,
+    LITELLM_GENERIC_CLIENT_ID_KEY,
+    LITELLM_GENERIC_CLIENT_SECRET_KEY,
+    LITELLM_GENERIC_PKCE_KEY,
+    LITELLM_GENERIC_SCOPE_KEY,
+    LITELLM_GENERIC_USER_ID_KEY,
+    LITELLM_GENERIC_USER_EMAIL_KEY,
+    LITELLM_PROXY_BASE_URL_KEY,
+    LITELLM_AUTO_REDIRECT_KEY,
+)
+_LITELLM_GENERIC_SCOPE = "openid profile email"
+_LITELLM_GENERIC_USER_ID_CLAIM = "name"
+_LITELLM_GENERIC_EMAIL_CLAIM = "email"
+
 # Fixed values (docs-measured, Dec 2026). Coder's scope list is
 # comma-separated (its docs' separator for this env); Gitea's is
 # space-separated. Both surface the button text so the local password form
@@ -233,6 +272,7 @@ def federated_surface_values(
     enabled_packs: tuple[str, ...],
     filex_hostname: str = "",
     front_door: bool = False,
+    litellm_hostname: str = "",
 ) -> dict[str, str]:
     """Synthesized pack env values for the surfaces this box federates (ADR 0020 rung F).
 
@@ -310,6 +350,44 @@ def federated_surface_values(
         values[FILEX_OIDC_LOGOUT_KEY] = _FILEX_OIDC_LOGOUT
         if front_door:
             values[FILEX_OIDC_AUTO_REDIRECT_KEY] = _GITEA_OIDC_TRUE
+
+    litellm = credentials.get("litellm") if litellm_hostname != "" else None
+    if litellm is not None:
+        # LiteLLM's generic-OIDC lane (ADR 0018, workspec §G.5; env spellings
+        # measured in-container at v1.83.14-stable): explicit endpoints (no
+        # discovery fetch at boot needed), PKCE on (Casdoor answers S256 —
+        # the same exchange the coder hop rides), and the claim pair our own
+        # tokenFields answer: `name` carries the login, `email` the address
+        # the align lane upserted the row under, so the SSO login ADOPTS that
+        # row instead of minting a duplicate. The row's own existence is the
+        # opt-in: seed_config emits it under LITELLM_SSO_ENABLED or — ADR
+        # 0020's directive — whenever the front door ships. The endpoint trio
+        # is the discovery document's, NOT a hand-write (box-measured
+        # 2026-12-10): the token/userinfo paths are the /api-prefixed ones —
+        # the plausible-looking /login/oauth/token and /login/oauth/userinfo
+        # answers are Casdoor's SPA shell at HTTP 200 (static_filter rewrites
+        # every unknown path), so a wrong spelling exchanges HTML, not JSON.
+        values[LITELLM_GENERIC_AUTHORIZE_KEY] = f"https://{casdoor_hostname}/login/oauth/authorize"
+        values[LITELLM_GENERIC_TOKEN_KEY] = f"https://{casdoor_hostname}/api/login/oauth/access_token"
+        values[LITELLM_GENERIC_USERINFO_KEY] = f"https://{casdoor_hostname}/api/userinfo"
+        values[LITELLM_GENERIC_CLIENT_ID_KEY] = litellm.client_id
+        values[LITELLM_GENERIC_CLIENT_SECRET_KEY] = litellm.client_secret
+        values[LITELLM_GENERIC_PKCE_KEY] = _GITEA_OIDC_TRUE
+        values[LITELLM_GENERIC_SCOPE_KEY] = _LITELLM_GENERIC_SCOPE
+        values[LITELLM_GENERIC_USER_ID_KEY] = _LITELLM_GENERIC_USER_ID_CLAIM
+        values[LITELLM_GENERIC_USER_EMAIL_KEY] = _LITELLM_GENERIC_EMAIL_CLAIM
+        # The exchange and the redirect_uri are pinned to the admin hostname;
+        # PROXY_BASE_URL is what the callback builds the redirect from
+        # (measured: /sso/get/ui_settings echoes it back to the login page).
+        values[LITELLM_PROXY_BASE_URL_KEY] = f"https://{litellm_hostname}"
+        if front_door:
+            # The SSO-only lever (box-measured at the pin): the built login
+            # page fetches the discovery endpoint and client-side redirects
+            # /ui/login straight to /sso/key/generate when this reads true —
+            # the username/password form never renders. UI_USERNAME stays in
+            # the compose as the break-glass basic-auth lane (the /v2/login
+            # endpoint lives behind the hidden form).
+            values[LITELLM_AUTO_REDIRECT_KEY] = _GITEA_OIDC_TRUE
 
     gitea = credentials.get("gitea") if "gitea" in enabled_packs else None
     if gitea is not None:

@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib import error, request
+from urllib.parse import urlsplit
 
 from dokploy_wizard.litellm.model_catalog import DEFAULT_LOCAL_CANONICAL_ALIAS
 from dokploy_wizard.networking import resolve_litellm_admin_hostname
@@ -53,7 +54,7 @@ class LiteLLMAdminQaHarness:
 
 
 def build_litellm_admin_qa_harness(
-    *, raw_env: RawEnvInput, desired_state: DesiredState
+    *, raw_env: RawEnvInput, desired_state: DesiredState, door_owned: bool = False
 ) -> LiteLLMAdminQaHarness:
     admin_hostname = resolve_litellm_admin_hostname(raw_env=raw_env, desired_state=desired_state)
     if admin_hostname is None or desired_state.shared_core.litellm is None:
@@ -75,10 +76,17 @@ def build_litellm_admin_qa_harness(
     checks = [
         LiteLLMAdminQaCheck(
             name="public-admin-access",
-            shell_command=_public_access_shell_command(admin_url),
+            shell_command=_public_access_shell_command(admin_url, door_owned=door_owned),
             command=None,
-            success_criteria="Anonymous request returns a Cloudflare Access challenge/deny status (302/401/403).",
-            failure_criteria="Public admin must never return unauthenticated 200.",
+            success_criteria=(
+                "Anonymous request answers the Casdoor login (200 on the SSO login "
+                "shell, whose keyless API stays 401) — ADR 0020 directive."
+                if door_owned
+                else "Anonymous request returns a Cloudflare Access challenge/deny status (302/401/403)."
+            ),
+            failure_criteria=(
+                "Public admin must never expose data unauthenticated."
+            ),
         ),
         LiteLLMAdminQaCheck(
             name="admin-ui-serving",
@@ -152,6 +160,7 @@ def verify_public_litellm_admin_access(
     url: str,
     *,
     request_fn: Callable[[request.Request], object] | None = None,
+    door_owned: bool = False,
 ) -> None:
     req = request.Request(url=url, method="GET", headers={"Accept": "text/html"})
     sender = request_fn or _default_public_request
@@ -159,6 +168,9 @@ def verify_public_litellm_admin_access(
         response = sender(req)
     except error.HTTPError as exc:
         if exc.code in _ACCESS_ALLOWED_STATUSES:
+            return
+        if exc.code == 200 and door_owned:
+            _verify_keyless_api_stays_shut(url, sender=sender)
             return
         raise LiteLLMAdminAccessCheckError(
             f"LiteLLM public admin access returned unexpected status {exc.code}; expected one of {_ACCESS_ALLOWED_STATUSES} and never 200."
@@ -174,12 +186,48 @@ def verify_public_litellm_admin_access(
         close()
     if status in _ACCESS_ALLOWED_STATUSES:
         return
+    if status == 200 and door_owned:
+        # ADR 0020 directive: under the Casdoor door the login shell is public
+        # by design (AUTO_REDIRECT_UI_LOGIN_TO_SSO bounces it to the IdP in
+        # the browser); the no-leak proof is the keyless API on the same
+        # origin staying 401/403.
+        _verify_keyless_api_stays_shut(url, sender=sender)
+        return
     if status == 200:
         raise LiteLLMAdminAccessCheckError(
             "LiteLLM public admin access returned 200 without Cloudflare Access protection."
         )
     raise LiteLLMAdminAccessCheckError(
         f"LiteLLM public admin access returned unexpected status {status}; expected one of {_ACCESS_ALLOWED_STATUSES}."
+    )
+
+
+def _verify_keyless_api_stays_shut(
+    url: str, *, sender: Callable[[request.Request], object]
+) -> None:
+    parts = urlsplit(url)
+    api_url = f"{parts.scheme}://{parts.netloc}/user/list"
+    try:
+        response = sender(request.Request(url=api_url, method="GET"))
+    except error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return
+        raise LiteLLMAdminAccessCheckError(
+            f"LiteLLM keyless API probe returned unexpected status {exc.code}; expected 401."
+        ) from exc
+    except error.URLError as exc:
+        raise LiteLLMAdminAccessCheckError(
+            f"LiteLLM keyless API probe failed: {exc.reason}."
+        ) from exc
+    status = getattr(response, "status", None)
+    close = getattr(response, "close", None)
+    if callable(close):
+        close()
+    if status in (401, 403):
+        return
+    raise LiteLLMAdminAccessCheckError(
+        f"LiteLLM API answered {status} without a key while the door owns the "
+        "login; the public page must be a shell, not data."
     )
 
 
@@ -217,12 +265,30 @@ def verify_internal_litellm_admin_ui(
     )
 
 
+def _door_owns_login(*, desired_state: DesiredState, state_dir: Path) -> bool:
+    """Same oracle the Access teardown uses: the SSO block SHIPPED, not merely seeded."""
+
+    if not desired_state.casdoor_front_door or desired_state.shared_core.litellm is None:
+        return False
+    from dokploy_wizard.state.store import load_casdoor_clients
+
+    document = load_casdoor_clients(state_dir)
+    if document is None or not document.litellm_sso_shipped:
+        return False
+    return any(record.surface == "litellm" for record in document.clients)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m src.dokploy_wizard.litellm.qa_harness",
         description="Run the LiteLLM admin ingress and internal readiness QA harness.",
     )
     parser.add_argument("--env-file", required=True, help="path to the install env file")
+    parser.add_argument(
+        "--state-dir",
+        default=".dokploy-wizard-state",
+        help="wizard state directory (for the Casdoor SSO shipped-oracle)",
+    )
     parser.add_argument(
         "--print-commands",
         action="store_true",
@@ -232,7 +298,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     raw_env = parse_env_file(Path(args.env_file))
     desired_state = resolve_desired_state(raw_env)
-    harness = build_litellm_admin_qa_harness(raw_env=raw_env, desired_state=desired_state)
+    door_owned = _door_owns_login(desired_state=desired_state, state_dir=Path(args.state_dir))
+    harness = build_litellm_admin_qa_harness(
+        raw_env=raw_env, desired_state=desired_state, door_owned=door_owned
+    )
 
     if args.print_commands:
         for check in harness.checks:
@@ -240,7 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     print(f"[public-admin-access] {harness.admin_url}")
-    verify_public_litellm_admin_access(harness.admin_url)
+    verify_public_litellm_admin_access(harness.admin_url, door_owned=door_owned)
     print("[pass] public-admin-access")
 
     for check in harness.checks:
@@ -312,7 +381,19 @@ def _tailnet_readiness_command(
     )
 
 
-def _public_access_shell_command(url: str) -> str:
+def _public_access_shell_command(url: str, *, door_owned: bool = False) -> str:
+    if door_owned:
+        # ADR 0020 directive: the login shell is public BY DESIGN (it only
+        # bounces to Casdoor); the proof that nothing leaks is the keyless
+        # API on the same origin — it must stay 401/403.
+        return (
+            f"status=$(curl -ksS -o /tmp/litellm-access-body.$$ -w '%{{http_code}}' {shlex.quote(url)}) && "
+            'case "$status" in 200|302|401|403) : ;; *) '
+            'echo "unexpected LiteLLM admin status $status" >&2; exit 1 ;; esac && '
+            f"apistatus=$(curl -ksS -o /dev/null -w '%{{http_code}}' {shlex.quote(url.rstrip('/') + '/user/list')}) && "
+            'case "$apistatus" in 401|403) : ;; *) '
+            'echo "LiteLLM API answered $apistatus without a key; expected 401" >&2; exit 1 ;; esac'
+        )
     return (
         f"status=$(curl -ksS -o /tmp/litellm-access-body.$$ -w '%{{http_code}}' {shlex.quote(url)}) && "
         'case "$status" in 302|401|403) exit 0 ;; 200) '

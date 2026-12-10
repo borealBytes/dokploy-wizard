@@ -509,3 +509,59 @@ onto the align-lane user rows, and remove the `litellm` Access application +
 policy when the door owns the hostname — with the measured >5-DB-user license
 cliff counted BEFORE the flip ships, and `/fallback/login` staying as the
 break-glass ADR 0021 promised.
+
+## Addendum (2026-12-10, latest): the LiteLLM door ships — rendered SSO block, ordered teardown, one hook
+
+Implemented at `v1.83.14-stable` / Casdoor `v4.35.0`, box-measured on the
+reference box the same day:
+
+- **The GENERIC_* render (workspec §G.5).** `federated_surface_values` emits
+  the SSO block for the `litellm` surface whenever the clients document
+  carries its row, and the row exists whenever `LITELLM_SSO_ENABLED=1` **or**
+  the front door ships (the directive). The endpoint trio is the discovery
+  document's — the naive `/login/oauth/token` and `/login/oauth/userinfo`
+  spellings answer **HTTP 200 with Casdoor's SPA shell** (`static_filter`
+  rewrites every unknown path to the frontend), so a hand-write exchanges
+  HTML for JSON and only fails at first login, not at boot:
+  `/api/login/oauth/access_token` and `/api/userinfo` are the real routes
+  (measured: `401 invalid_client` / `401 login-required` JSON on those, HTML
+  200 on the twins). PKCE on, scope `"openid profile email"`, and the claim
+  pair answers our own tokenFields: `GENERIC_USER_ID_ATTRIBUTE="name"`,
+  `GENERIC_USER_EMAIL_ATTRIBUTE="email"` — the workspec's `"sub"` guess is
+  moot since `sub` is not issued.
+- **SSO-only is the door; the flag alone stays additive.**
+  `AUTO_REDIRECT_UI_LOGIN_TO_SSO=true` ships ONLY under
+  `CASDOOR_FRONT_DOOR`: the built login page reads it through the discovery
+  endpoint and client-side-redirects `/ui/login` before the username/password
+  form ever renders (measured at
+  `discovery_endpoints/ui_discovery_endpoints.py:24` at the pin).
+  `LITELLM_SSO_ENABLED` alone keeps the form beside the SSO button — the
+  door-off boxes stay selective opt-ins. `UI_USERNAME`/`UI_PASSWORD` stay in
+  the compose regardless: the `/v2/login` endpoint lives behind the hidden
+  form, so the basic-auth lane is the documented break-glass (its
+  `/fallback/login` twin is ADR 0021's).
+- **The Access teardown is shipped-ordered, ledger-scoped.** The gate over
+  the admin hostname comes down only when the clients document reports
+  `litellm_sso_shipped` — True once a shared-core pass rendered the block
+  into a Dokploy-accepted compose. A seeded-but-unrendered row must NOT drop
+  the OTP: a dead exchange with the gate down is a lockout, not a login
+  change. Teardown deletes exactly the ledger-owned policy then application
+  (an app the wizard did not create is never touched) and the Access ledger
+  rebuild drops the entries.
+- **Correction 9's blindness repeats one service over — the fold chain.**
+  The GENERIC_* lines are synthesized from state, not env-ledger keys, so the
+  planner cannot see either delivery; the modify hook now walks the whole
+  chain in one place: row-issued-unshipped → fold `shared_core` (the render
+  marks the doc); shipped-and-Access-app-owned → fold `cloudflare_access`
+  (the teardown rebuilds the ledger). The seed pass that issues a fresh row
+  re-applies its own compose in-phase (post-seed `refresh_compose`), so
+  existing boxes deliver in one modify; fresh installs keep the two-pass
+  converge (the in-process compose early-returns before the seed exists) —
+  the doctrine workspec §G.5 sold.
+- **License cliff counted BEFORE the flip (the directive's gate):** four DB
+  rows at the count — three align-lane people plus the master user — under
+  the ≤5 free-tier wall, and the three people ADOPT by email instead of
+  JIT-adding (verified email parity on every row). Also measured at the pin:
+  `/user/list` answers a PAGINATED ENVELOPE (`{users,total,page,…}`), not a
+  bare list — a row-count probe that reads `len(response)` silently counts 5
+  forever. First-measure note for future lanes.

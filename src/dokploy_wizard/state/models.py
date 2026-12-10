@@ -817,6 +817,13 @@ class CasdoorClientsDocument:
     updated_at: str
     clients: tuple[CasdoorClientRecord, ...]
     cert_fingerprint: str | None = None
+    # ADR 0020 directive addendum: True once a shared-core pass rendered the
+    # GENERIC_* SSO block into the accepted compose. The lines are synthesized
+    # from this document, not from the env ledger, so the modify planner needs
+    # this applied-state oracle to know the delivery already happened (the
+    # exact correction-9 blindness, one service over). Survives reseeds; the
+    # shared-core pass that ships the block sets it.
+    litellm_sso_shipped: bool = False
 
     def __post_init__(self) -> None:
         if self.format_version != STATE_FORMAT_VERSION:
@@ -834,6 +841,7 @@ class CasdoorClientsDocument:
             "format_version": self.format_version,
             "updated_at": self.updated_at,
             "cert_fingerprint": self.cert_fingerprint,
+            "litellm_sso_shipped": self.litellm_sso_shipped,
             "clients": [client.to_dict() for client in self.clients],
         }
 
@@ -857,6 +865,7 @@ class CasdoorClientsDocument:
                 for row in raw_clients
             ),
             cert_fingerprint=fingerprint,
+            litellm_sso_shipped=bool(payload.get("litellm_sso_shipped")),
         )
 
 

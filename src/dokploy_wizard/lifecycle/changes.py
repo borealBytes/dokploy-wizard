@@ -301,6 +301,11 @@ _CASDOOR_SHARED_CONFIG_ENV_KEYS = {
     # existing fold of _federated_pack_phases into the same plan — every
     # surface compose whose renderer consumes the flag.
     "CASDOOR_FRONT_DOOR",
+    # ADR 0020 directive addendum: the door-off selective opt-in for the
+    # LiteLLM login. Same seed-lane input (the app-litellm row is emitted
+    # under it) and the same shared-core render consumer; on a flip the
+    # Access gate over the admin hostname also moves (branch below).
+    "LITELLM_SSO_ENABLED",
 }
 
 _SUPPORTED_MODIFY_KEYS |= (
@@ -562,6 +567,12 @@ def classify_modify_request(
             phases_to_run.add("networking")
             if _access_enabled(requested_desired):
                 phases_to_run.add("cloudflare_access")
+        if effective_changed_keys & {"LITELLM_SSO_ENABLED"} and _access_enabled(
+            requested_desired
+        ):
+            # The gate over the LiteLLM admin hostname flips with the login
+            # that replaces it (on with the door, off when the door ships).
+            phases_to_run.add("cloudflare_access")
     if set(removed_packs) & _LITELLM_CONSUMER_PHASES:
         phases_to_run.add("shared_core")
     phases_to_run.update(_hostname_change_phases(existing_desired, requested_desired))

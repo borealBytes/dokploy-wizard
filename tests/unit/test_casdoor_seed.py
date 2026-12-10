@@ -55,6 +55,8 @@ from dokploy_wizard.state.models import (
 )
 from dokploy_wizard.state.store import load_casdoor_clients, load_casdoor_provisioner
 
+from .fake_dokploy import FakeDokployApiClient
+
 CLIENT_BASE = "https://auth.example.test"
 STACK = "openmerge-me"
 CASDOOR_SERVICE = "openmerge-me-shared-casdoor"
@@ -898,6 +900,17 @@ def test_build_appends_the_litellm_client_only_with_the_sso_flag(flag: str) -> N
     assert "litellm" not in tuple(client.surface for client in off.clients)
 
 
+def test_front_door_appends_the_litellm_client_without_the_opt_in(tmp_path: Path) -> None:
+    # ADR 0020 directive: the door owns EVERY public login surface except
+    # Dokploy, so under CASDOOR_FRONT_DOOR the app-litellm row is seeded
+    # unconditionally; LITELLM_SSO_ENABLED stays the door-off selective path.
+    config = _build(_seed_env(CASDOOR_FRONT_DOOR="1"))
+    assert config is not None
+    assert config.clients[-1] == CasdoorSurfaceClient(
+        surface="litellm", redirect_uris=(LITELLM_CALLBACK,)
+    )
+
+
 def test_build_defaults_the_admin_identity_to_the_env_contract() -> None:
     config = _build(_seed_env(DOKPLOY_ADMIN_PASSWORD="s3cret"))
     assert config is not None
@@ -1441,3 +1454,111 @@ def test_front_door_row_fields_reach_a_pre_door_row_even_when_redirects_match() 
     assert body["disableSelfSignup"] is True
     assert body["enableSignUp"] is False
     assert updates[0]["body"]["clientId"] == "server-id"  # credentials still server-wins
+
+
+# --- LiteLLM SSO delivery through the seed lane (ADR 0020 directive) -----------
+
+
+def test_seed_pass_that_issues_the_litellm_row_ships_the_sso_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The app-litellm row is issued mid-phase, after the compose already
+    # applied; without the post-seed re-apply the GENERIC_* block would wait
+    # for the next pass. The seed lane therefore re-applies its own render
+    # when it consumed a fresh row, and the accepted compose marks the
+    # clients document — the applied-state oracle the modify planner folds on.
+    from dokploy_wizard.state import write_applied_checkpoint
+    from dokploy_wizard.state.models import AppliedStateCheckpoint
+
+    write_applied_checkpoint(
+        tmp_path,
+        AppliedStateCheckpoint(
+            format_version=1,
+            desired_state_fingerprint="fingerprint",
+            completed_steps=("preflight",),
+        ),
+    )
+    _patch_docker_wait(monkeypatch)
+    api = _FakeCasdoorApi()
+    client = FakeDokployApiClient()
+    config = _seed_config(
+        clients=(
+            CasdoorSurfaceClient(surface="coder", redirect_uris=(CODER_CALLBACK,)),
+            CasdoorSurfaceClient(surface="litellm", redirect_uris=(LITELLM_CALLBACK,)),
+        ),
+        front_door=True,
+    )
+    backend = DokploySharedCoreBackend(
+        api_url="",
+        api_key="",
+        stack_name=STACK,
+        plan=_plan(),
+        client=client,
+        litellm_admin_hostname="litellm.example.com",
+        casdoor_seed=config,
+        casdoor_api=api,
+        sleep_fn=lambda _seconds: None,
+        state_dir=tmp_path,
+    )
+
+    backend.reconcile_casdoor_runtime()
+
+    compose = client.compose_files_by_name[_plan().network_name]
+    assert 'GENERIC_CLIENT_ID: "dw-' in compose  # derived-secret credentials
+    assert 'GENERIC_AUTHORIZATION_ENDPOINT: "https://auth.example.com/login/oauth/authorize"' in compose
+    assert 'AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"' in compose
+    document = load_casdoor_clients(tmp_path)
+    assert document is not None
+    assert document.litellm_sso_shipped is True
+
+    # A second pass converges: same compose, flag inherited through the
+    # document rewrite, no re-arms.
+    backend2 = DokploySharedCoreBackend(
+        api_url="",
+        api_key="",
+        stack_name=STACK,
+        plan=_plan(),
+        client=client,
+        litellm_admin_hostname="litellm.example.com",
+        casdoor_seed=config,
+        casdoor_api=api,
+        sleep_fn=lambda _seconds: None,
+        state_dir=tmp_path,
+    )
+    backend2.reconcile_casdoor_runtime()
+
+    document = load_casdoor_clients(tmp_path)
+    assert document is not None
+    assert document.litellm_sso_shipped is True
+    assert (
+        client.compose_files_by_name[_plan().network_name]
+        == compose
+    )
+
+
+def test_no_post_seed_reapply_without_a_consumed_litellm_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_docker_wait(monkeypatch)
+    api = _FakeCasdoorApi()
+    client = FakeDokployApiClient()
+    backend = DokploySharedCoreBackend(
+        api_url="",
+        api_key="",
+        stack_name=STACK,
+        plan=_plan(),
+        client=client,
+        litellm_admin_hostname="litellm.example.com",
+        casdoor_seed=_seed_config(),  # coder surface only: nothing to consume
+        casdoor_api=api,
+        sleep_fn=lambda _seconds: None,
+        state_dir=tmp_path,
+    )
+
+    backend.reconcile_casdoor_runtime()
+
+    # Nothing consumed: the seed pass never touches the compose.
+    assert client.compose_files_by_name == {}
+    document = load_casdoor_clients(tmp_path)
+    assert document is not None
+    assert document.litellm_sso_shipped is False

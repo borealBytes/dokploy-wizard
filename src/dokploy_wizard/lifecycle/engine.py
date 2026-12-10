@@ -342,6 +342,7 @@ def execute_lifecycle_plan(
                 desired_state=desired_state,
                 ownership_ledger=current_ledger,
                 backend=backends.networking,
+                state_dir=state_dir,
             )
             phase_results[phase] = access.result.to_dict()
             if not dry_run:

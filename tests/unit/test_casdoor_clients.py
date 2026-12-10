@@ -277,3 +277,57 @@ def test_classifier_folds_the_oidc_keys_to_their_pack_phases() -> None:
     assert _GITEA_FEDERATED_ENV_KEYS == set(GITEA_OIDC_ENV_ORDER)
     assert _FILEX_FEDERATED_ENV_KEYS == set(FILEX_OIDC_ENV_ORDER)
     assert _FEDERATED_PACK_PHASES == {"coder", "gitea", "filex"}
+
+
+def test_litellm_generic_oidc_block_ships_for_its_row(tmp_path: Path) -> None:
+    # ADR 0020 directive: LiteLLM's login rides the door too. The row's own
+    # existence is the opt-in (seed_config emits it under LITELLM_SSO_ENABLED
+    # or the door), the endpoints are the measured Casdoor spellings, and the
+    # claim pair answers our tokenFields (name=login, email=address).
+    from dokploy_wizard.casdoor.clients import LITELLM_SSO_ENV_ORDER
+
+    _seed(tmp_path, _record("litellm", client_id="lcid", client_secret="lcsec"))
+    values = _values(
+        tmp_path, enabled_packs=(), litellm_hostname="litellm.example.com"
+    )
+    assert values["GENERIC_AUTHORIZATION_ENDPOINT"] == (
+        "https://auth.example.com/login/oauth/authorize"
+    )
+    assert values["GENERIC_TOKEN_ENDPOINT"] == (
+        "https://auth.example.com/api/login/oauth/access_token"
+    )
+    assert values["GENERIC_USERINFO_ENDPOINT"] == "https://auth.example.com/api/userinfo"
+    assert values["GENERIC_CLIENT_ID"] == "lcid"
+    assert values["GENERIC_CLIENT_SECRET"] == "lcsec"
+    assert values["GENERIC_CLIENT_USE_PKCE"] == "true"
+    assert values["GENERIC_SCOPE"] == "openid profile email"
+    assert values["GENERIC_USER_ID_ATTRIBUTE"] == "name"
+    assert values["GENERIC_USER_EMAIL_ATTRIBUTE"] == "email"
+    assert values["PROXY_BASE_URL"] == "https://litellm.example.com"
+    # Door-off selective opt-in keeps the username/password form alongside
+    # the SSO button; only the door hides it.
+    assert "AUTO_REDIRECT_UI_LOGIN_TO_SSO" not in values
+    assert set(values) == set(LITELLM_SSO_ENV_ORDER) - {"AUTO_REDIRECT_UI_LOGIN_TO_SSO"}
+
+    door_values = _values(
+        tmp_path,
+        enabled_packs=(),
+        litellm_hostname="litellm.example.com",
+        front_door=True,
+    )
+    assert door_values["AUTO_REDIRECT_UI_LOGIN_TO_SSO"] == "true"
+    assert set(door_values) == set(LITELLM_SSO_ENV_ORDER)
+
+
+def test_litellm_block_needs_both_the_row_and_the_admin_hostname(tmp_path: Path) -> None:
+    _seed(tmp_path, _record("litellm", client_id="lcid", client_secret="lcsec"))
+    # No admin hostname (the shared-core plan carries none): no lines.
+    assert not any(
+        key.startswith("GENERIC_") for key in _values(tmp_path, enabled_packs=())
+    )
+    # No row: the surface renders exactly as before the door existed.
+    _seed(tmp_path, _record("coder", client_id="ccid", client_secret="csecret"))
+    values = _values(
+        tmp_path, enabled_packs=("coder",), litellm_hostname="litellm.example.com"
+    )
+    assert not any(key.startswith("GENERIC_") for key in values)

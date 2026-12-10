@@ -420,6 +420,25 @@ posture is one operator env line and reversible.
   `/admin/` and `?local=1` break-glass holds); the logout-URI and
   `sso_label` probes remain owed with rung G's branding pass.
 
+### H.2 The LiteLLM door (ADR 0020 shipped addendum, same day)
+
+- §G.5's hand-write warning EARNED its keep: the guessed
+  `/login/oauth/token` + `/login/oauth/userinfo` spellings answer **HTTP 200
+  with the SPA shell** (Casdoor `static_filter` rewrites unknown paths), and
+  the discovery document's `/api/login/oauth/access_token` + `/api/userinfo`
+  are the real routes (401 JSON twins measured live). The render ships the
+  discovery values.
+- Item 6 CLOSED by the direct render instead of the `ENABLE_SSO_DEBUG`
+  round-trip: claim pair pinned to our tokenFields (`name`/`email`, `sub`
+  never issued — the §G.5 `"sub"` guess is moot), PKCE S256 (same exchange
+  the coder hop rides), fixed `/sso/callback` redirect pinned via
+  `PROXY_BASE_URL`. The browser E2E (button → Casdoor → adopted row, no form)
+  rides the next box convergence.
+- License gate MEASURED before the flip, per the directive: 4 DB rows
+  (three people + master user), all three people adopt-by-email; and
+  `/user/list` at the pin answers a paginated envelope — count probes must
+  read `total`, not `len()`.
+
 ## I. The two operational risks (unchanged doctrine, now with specifics)
 
 - **Casdoor is a single point of LOGIN failure (not of session failure).**

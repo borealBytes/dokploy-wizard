@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shlex
 import subprocess
@@ -92,6 +93,7 @@ from dokploy_wizard.state.models import (
     ComposeArtifactHashState,
     LiteLLMGeneratedKeys,
 )
+from dokploy_wizard.state.store import load_casdoor_clients
 from dokploy_wizard.verification import ServiceVerificationResult, make_verification_result
 
 _DOKPLOY_AI_PROVIDER_NAME = "Dokploy Wizard LiteLLM"
@@ -466,6 +468,53 @@ class DokploySharedCoreBackend:
         except CasdoorError as error:
             raise SharedCoreError(str(error)) from error
         self._write_casdoor_state(result, init_password=init_password)
+        if self._litellm_sso_values():
+            # The seed lane may have just issued the app-litellm row this
+            # render consumes (first federated pass): re-apply so the SSO
+            # block lands in the SAME phase on boxes whose compose predates
+            # this process (the noop guard absorbs the churn when the render
+            # is unchanged). A fresh install's in-process compose early-returns
+            # here and converges on the next pass — the two-pass doctrine of
+            # workspec §H.5.
+            self.refresh_compose()
+
+    def _litellm_sso_values(self) -> dict[str, str]:
+        """The Casdoor SSO env for the litellm service, from current state.
+
+        Re-read per call (same mid-run convergence as the coder lane): the
+        row appears mid-phase on the seeding pass, and the compose must see
+        it without waiting for a reseed.
+        """
+
+        from dokploy_wizard.casdoor.clients import (
+            LITELLM_SSO_ENV_ORDER,
+            federated_surface_values,
+        )
+
+        casdoor = self._plan.casdoor
+        if casdoor is None or self._plan.litellm is None:
+            return {}
+        if self._litellm_admin_hostname is None:
+            return {}
+        values = federated_surface_values(
+            self._state_dir,
+            casdoor_planned=True,
+            casdoor_hostname=casdoor.hostname,
+            root_domain="",
+            enabled_packs=(),
+            front_door=self._casdoor_seed.front_door if self._casdoor_seed is not None else False,
+            litellm_hostname=self._litellm_admin_hostname,
+        )
+        return {key: values[key] for key in LITELLM_SSO_ENV_ORDER if key in values}
+
+    def _mark_litellm_sso_shipped(self) -> None:
+        document = load_casdoor_clients(self._state_dir)
+        if document is None or document.litellm_sso_shipped:
+            return
+        write_casdoor_clients(
+            self._state_dir,
+            dataclasses.replace(document, litellm_sso_shipped=True),
+        )
 
     def _wait_for_casdoor_ready(self, api: CasdoorRuntimeApi) -> None:
         assert self._plan.casdoor is not None
@@ -486,12 +535,19 @@ class DokploySharedCoreBackend:
     def _write_casdoor_state(self, result: CasdoorSeedResult, *, init_password: str) -> None:
         assert self._casdoor_seed is not None
         updated_at = datetime.now(UTC).astimezone(UTC).isoformat()
+        previous = load_casdoor_clients(self._state_dir)
         write_casdoor_clients(
             self._state_dir,
             CasdoorClientsDocument(
                 format_version=STATE_FORMAT_VERSION,
                 updated_at=updated_at,
                 cert_fingerprint=result.cert_fingerprint,
+                # The SSO weld fact outlives a reseed: losing it would
+                # re-arm the plan-time fold for a block already in the
+                # compose (same inheritance doctrine as the coder weld).
+                litellm_sso_shipped=(
+                    previous.litellm_sso_shipped if previous is not None else False
+                ),
                 clients=tuple(
                     CasdoorClientRecord(
                         surface=client.surface,
@@ -569,6 +625,7 @@ class DokploySharedCoreBackend:
     def _ensure_compose_applied(self) -> _ComposeLocator:
         if self._applied_locator is not None and self._created_in_process:
             return self._applied_locator
+        sso_values = self._litellm_sso_values()
         rendered_compose = _render_compose_file(
             self._plan,
             self._mail_relay_config,
@@ -576,7 +633,15 @@ class DokploySharedCoreBackend:
             self._litellm_generated_keys,
             litellm_admin_hostname=self._litellm_admin_hostname,
             casdoor_env=self._casdoor_env,
+            litellm_sso_values=sso_values,
         )
+        if sso_values:
+            # ADR 0020 directive: this pass rendered the Casdoor SSO block
+            # into the shared-core compose Dokploy accepted — record it on the
+            # clients document so the modify planner stops folding shared_core
+            # (the synthesized lines are not env-ledger keys; the same
+            # blindness correction 9 documents for the coder weld).
+            self._mark_litellm_sso_shipped()
         reconcile_title = "dokploy-wizard shared core reconcile"
         try:
             projects = self._client.list_projects()
@@ -1394,9 +1459,11 @@ def _render_compose_file(
     *,
     litellm_admin_hostname: str | None = None,
     casdoor_env: dict[str, str] | None = None,
+    litellm_sso_values: dict[str, str] | None = None,
 ) -> RenderedCompose:
     litellm_env = litellm_env or {}
     casdoor_env = casdoor_env or {}
+    litellm_sso_values = litellm_sso_values or {}
     env_specs: list[DokployEnvSpec] = []
     postgres_block = ""
     volume_block = ""
@@ -1592,6 +1659,20 @@ def _render_compose_file(
                 f'      UI_PASSWORD: "{_required_placeholder("LITELLM_UI_PASSWORD")}"\n'
             )
         )
+        from dokploy_wizard.casdoor.clients import LITELLM_SSO_ENV_ORDER
+
+        # ADR 0020 directive: the Casdoor SSO block for the admin UI, fixed
+        # order so a re-render is byte-stable for the noop guard. The secret
+        # rides inline exactly like the coder compose's CODER_OIDC_CLIENT_-
+        # SECRET (same Dokploy-UI trust class). UI_USERNAME lines above stay
+        # regardless: break-glass basic auth behind the hidden form (the
+        # /v2/login endpoint lives on — ADR 0021's caveat, re-measured true
+        # at v1.83.14-stable).
+        sso_lines = "".join(
+            f'      {key}: "{litellm_sso_values[key]}"\n'
+            for key in LITELLM_SSO_ENV_ORDER
+            if key in litellm_sso_values
+        )
         service_name = plan.litellm.service_name
         # Dokploy's Traefik serves 404 for any hostname it has no rule for, and a 404 at
         # the proxy is indistinguishable from a dead service to anyone outside the box.
@@ -1626,6 +1707,7 @@ def _render_compose_file(
             f"{salt_key_lines}"
             f"{ui_redirect_lines}"
             f"{ui_credential_lines}"
+            f"{sso_lines}"
             f"{admin_route_lines}"
             "    configs:\n"
             f"      - source: {config_name}\n"

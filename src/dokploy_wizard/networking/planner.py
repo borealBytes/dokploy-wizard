@@ -269,11 +269,44 @@ def reconcile_cloudflare_access(
     desired_state: DesiredState,
     ownership_ledger: OwnershipLedger,
     backend: CloudflareBackend,
+    state_dir: Path | None = None,
 ) -> AccessPhase:
     credentials = _resolve_credentials(raw_env, desired_state, backend)
     emails = _access_target_emails(raw_env=raw_env, desired_state=desired_state)
     target_hostnames = _access_target_hostnames(raw_env=raw_env, desired_state=desired_state)
+    # ADR 0020 operator directive: once the Casdoor door actually owns the
+    # LiteLLM login (SSO block shipped into the compose — not merely seeded,
+    # or a dead exchange would meet a downed OTP), the Access gate over
+    # litellm-admin comes OUT. The teardown rides the ledger, so an app the
+    # wizard did not create is never touched.
+    teardown_notes: tuple[str, ...] = ()
+    if _litellm_door_owns_login(desired_state=desired_state, state_dir=state_dir):
+        target_hostnames = tuple(
+            item for item in target_hostnames if item[0] != _LITELLM_ADMIN_ACCESS_KEY
+        )
+        teardown_notes = _teardown_owned_litellm_access(
+            dry_run=dry_run,
+            account_id=credentials.account_id,
+            raw_env=raw_env,
+            desired_state=desired_state,
+            ownership_ledger=ownership_ledger,
+            backend=backend,
+        )
     if not emails or not target_hostnames:
+        if teardown_notes:
+            return AccessPhase(
+                result=AccessResult(
+                    outcome="applied",
+                    account_id=credentials.account_id,
+                    otp_provider=None,
+                    applications=(),
+                    policies=(),
+                    notes=teardown_notes,
+                ),
+                provider_resource_id=None,
+                application_resource_ids={},
+                policy_resource_ids={},
+            )
         return AccessPhase(
             result=AccessResult(
                 outcome="skipped",
@@ -346,6 +379,12 @@ def reconcile_cloudflare_access(
     notes = [
         "Cloudflare Access self-hosted applications are applied to the LiteLLM admin hostname."
     ]
+    if _LITELLM_ADMIN_ACCESS_KEY not in dict(target_hostnames):
+        notes[0] = (
+            "The Casdoor door owns the LiteLLM login; Cloudflare Access gates "
+            "only the remaining hostnames."
+        )
+    notes.extend(teardown_notes)
     litellm_hostname = dict(target_hostnames).get(_LITELLM_ADMIN_ACCESS_KEY)
     if litellm_hostname is not None:
         notes.extend(_litellm_access_notes(desired_state=desired_state, hostname=litellm_hostname))
@@ -375,6 +414,82 @@ def reconcile_cloudflare_access(
         provider_resource_id=None if dry_run else provider.provider_id,
         application_resource_ids=app_ids,
         policy_resource_ids=policy_ids,
+    )
+
+
+def _litellm_door_owns_login(
+    *, desired_state: DesiredState, state_dir: Path | None
+) -> bool:
+    """True when the Casdoor SSO block has actually shipped into the LiteLLM compose.
+
+    Deliberately stricter than "the door flag is on": the OTP gate must not
+    come down before the replacement login is live on the service (shipped,
+    per the applied-state oracle on the clients document, not merely seeded).
+    """
+
+    if not desired_state.casdoor_front_door or state_dir is None:
+        return False
+    if desired_state.shared_core.litellm is None:
+        return False
+    from dokploy_wizard.state.store import load_casdoor_clients
+
+    document = load_casdoor_clients(state_dir)
+    if document is None or not document.litellm_sso_shipped:
+        return False
+    return any(record.surface == "litellm" for record in document.clients)
+
+
+def _teardown_owned_litellm_access(
+    *,
+    dry_run: bool,
+    account_id: str,
+    raw_env: RawEnvInput,
+    desired_state: DesiredState,
+    ownership_ledger: OwnershipLedger,
+    backend: CloudflareBackend,
+) -> tuple[str, ...]:
+    """Delete the wizard-owned Access app/policy over the LiteLLM admin host."""
+
+    hostname = resolve_litellm_admin_hostname(
+        raw_env=raw_env, desired_state=desired_state
+    )
+    if hostname is None:
+        return ()
+    app_entry = next(
+        (
+            resource
+            for resource in ownership_ledger.resources
+            if resource.resource_type == ACCESS_APPLICATION_RESOURCE_TYPE
+            and resource.scope == _access_application_scope(account_id, hostname)
+        ),
+        None,
+    )
+    policy_entry = next(
+        (
+            resource
+            for resource in ownership_ledger.resources
+            if resource.resource_type == ACCESS_POLICY_RESOURCE_TYPE
+            and resource.scope == _access_policy_scope(account_id, hostname)
+        ),
+        None,
+    )
+    if app_entry is None and policy_entry is None:
+        return ()
+    if dry_run:
+        return (
+            f"Cloudflare Access over '{hostname}' would come out: the Casdoor "
+            "door owns the LiteLLM login.",
+        )
+    if policy_entry is not None and app_entry is not None:
+        backend.delete_access_policy(
+            account_id, app_entry.resource_id, policy_entry.resource_id
+        )
+    if app_entry is not None:
+        backend.delete_access_application(account_id, app_entry.resource_id)
+    return (
+        f"Removed the wizard-owned Cloudflare Access policy over '{hostname}'.",
+        f"Removed the wizard-owned Cloudflare Access application over '{hostname}': "
+        "the LiteLLM login now rides the Casdoor door (ADR 0020 directive).",
     )
 
 
