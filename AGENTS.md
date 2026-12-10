@@ -192,6 +192,11 @@ services. Availability and shapes below were measured on the reference box
   A host-side `coder` CLI exists (`/usr/local/bin`, v2.38.5) but the box pins
   v2.39.4 — use the in-container copy for anything parse-sensitive. Get the
   token from the login recipe below; the wizard's own state dir does not store it.
+  Workspace boot completion must be probed by env-file **mtime** (the
+  `/home/coder` volume persists across rebuilds — existence of a 06:34 file
+  proves nothing at 07:47); first boot runs a real apt/toolchain stage for
+  several minutes, and restarting or `docker rm -f`-ing mid-boot strands the
+  stop handshake (see ADR 0019's stop-wedge ladder).
   For interactive troubleshooting inside a workspace, the same invocation
   gives a real PTY — `/opt/coder ssh <workspace>` (and `code-server`'s
   terminal for the human path) — instead of nested `docker exec` quoting.

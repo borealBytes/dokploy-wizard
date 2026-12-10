@@ -85,6 +85,24 @@ build stuck starting and zero script output. The whole startup script now
 rides `base64gzip`-compressed through stdin (`echo <b64> | base64 -d | gzip
 -d | bash`), which restores growth headroom; the coder-pack test pins the
 wrapper.
+### Box proof (2026-12-10, night): workspace UX line verified end to end
+
+Template version `dokploy-wizard-a683e47fce39b01a` active; fresh boot
+measured from inside the workspace: 4096 (shim) and 4097 (serve, loopback)
+both LISTEN, uncredentialed tile GET = **200**, direct serve GET =
+**401**, SSE stream through the shim = 143 bytes in the probe window,
+browser-Origin POST `/api/session` through the shim = **200**, and
+`opencode serve` logged `server listening on http://127.0.0.1:4097` with
+no random-password mint (the env-file password suppressed it, as designed).
+Startup script ran fully for the first time (the argv-cap fix): visible
+apt/toolchain stages then the identity/serve block. Two operational
+lessons from the same night, both box-measured: the workspace `/home/coder`
+volume PERSISTS across rebuilds, so boot-completion must be probed by env
+file **mtime newer than the restart timestamp**, not by file existence (the
+stale file faked a pass once); and restarting or `docker rm -f`-ing a
+workspace mid-boot strands the graceful-stop handshake — wait for
+`latest_build.status` to leave `starting`/`stopping` before mutating.
+
 ### Addendum (2026-12-10, evening): stuck template-version tombstones
 
 The registry flake has a second failure mode beyond the fast
