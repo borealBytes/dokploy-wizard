@@ -443,15 +443,22 @@ def test_every_template_installs_pi_and_opencode_and_preseeds_litellm(template_d
     template = Path(f"templates/coder/{template_dir}/main.tf").read_text(encoding="utf-8")
 
     assert "curl -fsSL https://opencode.ai/v2/install" in template
-    # 2026-12-10 (f16): the installer must be VERSION-pinned and the default
+    # 2026-12-10 (f16/f17): the installer must be VERSION-pinned and the default
     # model must carry the provider prefix, or fresh boots drift the UI and
-    # the composer renders with no model pill (see ADR 0019 addendum).
-    assert 'opencode_version = "2.5.1"' in template
+    # the composer renders with no model pill (see ADR 0019 addendum). The pin
+    # tracks the operator-laptop release whose landing composer shows the
+    # model/agent pills; the auth shim must OVERRIDE client Authorization,
+    # never pass it through, or a stale browser password wedges the app on 401s.
+    assert 'opencode_version = "2.2.5"' in template
     assert "VERSION=${local.opencode_version}" in template
     assert '"model": f"litellm/{default_model}"' in template
+    assert 'if name.lower() == "authorization":\n                    continue' in template
+    assert 'seen_auth' not in template
     # The Basic password must be reused across boots once persisted.
     assert 'OPENCODE_WEB_PASSWORD="$(sed -n' in template
     assert 'if [ -z "$OPENCODE_WEB_PASSWORD" ]' in template
+    # f17: the home-volume fallback may not clobber the pinned install.
+    assert 'if ! command -v opencode >/dev/null 2>&1 && [ -x /home/coder/.opencode/bin/opencode ]; then' in template
     assert "pnpm add -g @earendil-works/pi-coding-agent" in template
     assert "command -v pi" in template
     assert "pi --version" in template

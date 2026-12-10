@@ -189,12 +189,13 @@ resource "docker_container" "workspace" {
 
 
 locals {
-  # Pinned OpenCode release (f16, ADR 0019 addendum). The v2 installer without
+  # Pinned OpenCode release (f16/f17, ADR 0019 addendum). The v2 installer without
   # VERSION fetches whatever is latest at first boot, and an unpinned fresh
   # workspace moved the UI under us (measured 2026-12-10: v1.17.8 -> v2.5.1;
-  # the redesign hides composer pills and re-brokade the model/mode selector,
-  # which then surfaced as "no models / no plan-build"). Bump deliberately.
-  opencode_version = "2.5.1"
+  # that build hides the landing-composer model/agent pills that v2.2.5 — the
+  # release on the operator's own laptop, the UX being matched — shows). Bump
+  # deliberately.
+  opencode_version = "2.2.5"
 
   # The workspace boot script body (moved here from the agent resource, ADR 0019).
   startup_body = <<-STARTUP
@@ -247,7 +248,13 @@ locals {
       fi
     fi
 
-    if [ -x /home/coder/.opencode/bin/opencode ]; then
+    # f17: the home-volume fallback must NOT clobber a pinned install. The
+    # home volume persists across rebuilds; once the (pre-pin, unpinned)
+    # installer left a copy there, this unconditional symlink dragged every
+    # later boot back onto that stale binary (measured: a 2.2.5/2.5.1-pinned
+    # boot would still present the leftover home copy — both paths reported
+    # v2.5.1 on the reference box).
+    if ! command -v opencode >/dev/null 2>&1 && [ -x /home/coder/.opencode/bin/opencode ]; then
       $_SUDO ln -sf /home/coder/.opencode/bin/opencode /usr/local/bin/opencode
     fi
 
@@ -2177,13 +2184,20 @@ class Shim(http.server.BaseHTTPRequestHandler):
             return
         try:
             head = ("%s %s HTTP/1.1\r\n" % (self.command, self.path)).encode()
-            seen_auth = False
+            # f17: the client's Authorization is ALWAYS dropped and replaced by
+            # the stored credential. Pass-through (the old behaviour: inject only
+            # when absent) let a browser carrying a stale password — left behind
+            # by the pre-f16 per-boot rotation — 401 forever: fetch() never
+            # re-prompts, so the app rendered an empty picker and sends hung on
+            # a spinner while curl stayed green (measured 2026-12-10 serve log:
+            # 401s on /api/event /api/project /api/config /api/vcs from the
+            # operator's tab, 200s from credential-less probes). Coder's session
+            # is the identity boundary; the browser gets to have no opinion.
             for name, value in self.headers.items():
                 if name.lower() == "authorization":
-                    seen_auth = True
+                    continue
                 head += ("%s: %s\r\n" % (name, value)).encode("utf-8", "surrogateescape")
-            if not seen_auth:
-                head += ("Authorization: %s\r\n" % AUTH).encode()
+            head += ("Authorization: %s\r\n" % AUTH).encode()
             head += b"\r\n"
             length = int(self.headers.get("Content-Length") or 0)
             if length:

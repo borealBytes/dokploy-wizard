@@ -233,3 +233,41 @@ the boot script fetches pins its version in the template, and a pin bump is a
 deliberate, ADR-noticed change. The picker must be verified through a REAL
 browser after any serve-side change; API-level green does not mean the
 composer renders.
+
+### Stale-credential pass-through and the pin that matches the laptop (2026-12-10, f17)
+
+The f16 set fixed the box but the operator's own browser still showed an
+empty landing composer, and sending a message hung on the spinner. The serve
+log names the mechanism directly: the operator's tab took 401s on
+`/api/event`, `/api/project`, `/api/config`, `/api/vcs` while credential-less
+probes from the same minute took 200s. The browser was replaying a stale
+Basic password — minted during the pre-f16 per-boot-rotation era — and the
+auth shim's rule ("inject the stored credential only when the client sent
+none") forwarded that stale value straight to serve. A `fetch()` 401 never
+re-prompts, so the app booted, got nothing but 401s from its API lane,
+rendered a pill-less composer, and queued sends into a spinner. curl — which
+either sent no Authorization or the right one — stayed green throughout,
+which is why the API-level verification kept passing.
+
+Fix (f17): the shim now ALWAYS drops the client Authorization and injects
+the stored credential. The browser gets no opinion at all; identity is the
+Coder session (owner-shared apps), exactly the doctrine at the head of this
+ADR. Measured after the hot-patch: public lane without Basic and with a
+deliberately wrong Basic both serve `/api/model/default` 200.
+
+Second correction in the same pass: the f16 pin (2.5.1) was picked as
+"latest", but the landing composer there hides the model/agent pills that
+v2.2.5 — the release running on the operator's own laptop — renders inline
+(`Build ⌄`, `<provider> / <model> ⌄`, effort pill). The product bar is
+"select model and agent right away", so the pin moves to **2.2.5** (registry
+checked: `@opencode/cli-linux-x64/2.2.5` → 200). Pin philosophy sharpens:
+a workspace pin matches the release the operator actually uses, not merely
+"the current latest"; bumps are migrations with a screenshot attached.
+
+Third, found while staging the 2.2.5 pin: the boot script's home-volume
+fallback symlink was unconditional (`if [ -x ~/.opencode/bin/opencode ]`),
+and that path exists on the persisted volume holding the drifted 2.5.1 —
+every pinned boot after f16 would have been silently re-pointed at the
+stale copy (measured: both PATH and the home path answering v2.5.1 on the
+reference box). The guard now only links the fallback when no opencode was
+installed that boot.
