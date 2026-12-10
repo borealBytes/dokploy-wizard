@@ -60,7 +60,7 @@ CASDOOR_SERVICE = "openmerge-me-shared-casdoor"
 CODER_CALLBACK = "https://coder.example.com/api/v1/users/oidc/callback"
 GITEA_CALLBACK = "https://gitea.example.com/user/oauth2/casdoor/callback"
 FILEX_CALLBACK = "https://filex.example.com/api/auth/oidc/callback"
-LITELLM_CALLBACK = "https://litellm.example.com/oidc/callback"
+LITELLM_CALLBACK = "https://litellm.example.com/sso/callback"
 
 
 def _ok_body(data: Any = None, *, msg: str = "") -> bytes:

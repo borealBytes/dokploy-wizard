@@ -34,7 +34,10 @@ _CALLBACKS: dict[str, str] = {
     "coder": "/api/v1/users/oidc/callback",
     "gitea": "/user/oauth2/casdoor/callback",
     "filex": "/api/auth/oidc/callback",
-    "litellm": "/oidc/callback",
+    # LiteLLM's generic-OIDC callback is the fixed path /sso/callback
+    # (docs-verified 2026-12-08, ADR 0018; PROXY_BASE_URL must match the
+    # admin hostname for the exchange to complete).
+    "litellm": "/sso/callback",
 }
 
 
