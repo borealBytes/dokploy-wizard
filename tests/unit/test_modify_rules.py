@@ -1741,7 +1741,17 @@ def test_modify_front_door_flip_reruns_seed_and_all_surfaces() -> None:
     )
 
     assert plan.mode == "modify"
-    assert plan.phases_to_run == ("shared_core", "filex", "gitea", "coder")
+    # cloudflare_access rides along under ADR 0020 correction 10: the flip
+    # widens the applicable set (door + planned LiteLLM make the teardown
+    # lane reachable even with no OTP emails) and the never-run phase is
+    # scheduled in the same plan.
+    assert plan.phases_to_run == (
+        "shared_core",
+        "filex",
+        "gitea",
+        "coder",
+        "cloudflare_access",
+    )
 
 
 def test_modify_casdoor_optin_reruns_federated_packs_and_networking() -> None:

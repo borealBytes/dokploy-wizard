@@ -691,7 +691,7 @@ def _door_document(state_dir: Path, *, shipped: bool) -> None:
     )
 
 
-def _door_desired_state() -> DesiredState:
+def _door_desired_state(*, otp_emails: tuple[str, ...] = ("owner@example.com",)) -> DesiredState:
     return DesiredState(
         format_version=1,
         stack_name="wizard-stack",
@@ -703,7 +703,7 @@ def _door_desired_state() -> DesiredState:
         tailscale_enable_ssh=False,
         tailscale_tags=(),
         tailscale_subnet_routes=(),
-        cloudflare_access_otp_emails=("owner@example.com",),
+        cloudflare_access_otp_emails=otp_emails,
         casdoor_front_door=True,
         enabled_features=(),
         selected_packs=(),
@@ -797,3 +797,53 @@ def test_unshipped_sso_keeps_the_access_gate(tmp_path: Path) -> None:
         "litellm.example.com",
         "auth.example.com",
     ]
+
+
+def test_front_door_removes_a_stale_unowned_gate(tmp_path: Path) -> None:
+    # Box-measured shape: a real Access app over the admin hostname with ZERO
+    # ledger entries (operator-made or predecessor) and no OTP emails in the
+    # env. The door directive still reaches it: the hostname is wizard-
+    # published, and a stale gate only hides the door.
+    _door_document(tmp_path, shipped=True)
+    backend = FakeCloudflareBackend(
+        access_apps={
+            "litellm.example.com": CloudflareAccessApplication(
+                app_id="app-manual-id",
+                name="hand-made gate",
+                domain="litellm.example.com",
+                app_type="self_hosted",
+                allowed_identity_provider_ids=(),
+            )
+        },
+    )
+
+    phase = reconcile_cloudflare_access(
+        dry_run=False,
+        raw_env=_raw_env(),
+        desired_state=_door_desired_state(otp_emails=()),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+        state_dir=tmp_path,
+    )
+
+    assert "litellm.example.com" not in backend.access_apps
+    assert phase.result.outcome == "applied"
+    assert any("not wizard-owned" in note for note in phase.result.notes)
+
+
+def test_no_emails_and_no_gate_stays_skipped(tmp_path: Path) -> None:
+    # The widened applicability must not turn a clean box into a mutation:
+    # no emails, no app anywhere on the hostname -> plain skipped.
+    _door_document(tmp_path, shipped=True)
+    backend = FakeCloudflareBackend()
+
+    phase = reconcile_cloudflare_access(
+        dry_run=False,
+        raw_env=_raw_env(),
+        desired_state=_door_desired_state(otp_emails=()),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+        state_dir=tmp_path,
+    )
+
+    assert phase.result.outcome == "skipped"

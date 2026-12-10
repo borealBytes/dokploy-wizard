@@ -567,3 +567,40 @@ reference box the same day:
   `/user/list` answers a PAGINATED ENVELOPE (`{users,total,page,…}`), not a
   bare list — a row-count probe that reads `len(response)` silently counts 5
   forever. First-measure note for future lanes.
+
+### Box-measured correction 10 (pass 2, before it ran): the gate was real and the ledger was empty
+
+The shipped doctrine above said the Access teardown "rides the ledger, so an
+app the wizard did not create is never touched." The reference box then
+proved the harder case: `litellm.openmerge.me` wore a real Access gate
+(302 to the OTP challenge, kid live), the ownership ledger held **zero**
+`access-*` entries (the env never carried `CLOUDFLARE_ACCESS_OTP_EMAILS` —
+the app is operator-era), and no OTP emails means `cloudflare_access` was
+not even an APPLICABLE phase — the fold could never schedule its own
+teardown. A stale wall in front of the door that nobody owns would outlive
+every modify forever.
+
+Two changes land with this correction:
+
+1. **Applicability widened:** a door box with a planned LiteLLM adds
+   `cloudflare_access` to the applicable set even with no OTP emails. The
+   phase stays cheap (skips with zero side effects on a clean box), and
+   because it sits LAST in `PHASE_ORDER`, a same-target modify resumes
+   exactly that one phase from the existing checkpoint — the convergence
+   needs no fold at all on this shape, and lands on pure noop after.
+2. **Stale-app teardown:** when the door-owns-login oracle fires and the
+   ledger names nothing, the teardown probes the domain; an app merely
+   PRESENT there is deleted (Cloudflare cascades its policies) with a note
+   saying it was not wizard-owned. The license to touch it is the hostname
+   itself: DNS and tunnel ingress for the admin host are wizard-owned, and
+   the directive's subject is that hostname's login. Owned teardown keeps
+   its policy-then-app order; the unowned path deletes only what it finds
+   on exactly that domain.
+
+Pass ladder on the reference box after the correction: pass 1 (fold
+shared_core) issued the row, rendered the GENERIC_* block (9 vars +
+`AUTO_REDIRECT_UI_LOGIN_TO_SSO` inline, discovery-pinned endpoints), the
+rolling task picked it up (first env probe raced the roll — inspect the
+task, not just `docker exec` timing), and the clients document marked
+`litellm_sso_shipped: true`. Pass 2 (resume, one phase) takes the stale
+gate out. Pass 3 must answer pure noop.

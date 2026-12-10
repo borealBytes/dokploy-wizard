@@ -474,7 +474,26 @@ def _teardown_owned_litellm_access(
         None,
     )
     if app_entry is None and policy_entry is None:
-        return ()
+        # Nothing the wizard owns. But when the door owns this hostname's
+        # login, an Access app merely PRESENT on the domain (operator-made or
+        # predecessor — box-measured: a real gate with zero ledger entries)
+        # is a stale wall in front of the door. The hostname is wizard-
+        # published (DNS + tunnel ingress are ours), so the directive reaches
+        # it: delete the app; Cloudflare cascades its policies.
+        app = backend.find_access_application_by_domain(account_id, hostname)
+        if app is None:
+            return ()
+        if dry_run:
+            return (
+                f"Cloudflare Access over '{hostname}' would come out: the app is not "
+                "wizard-owned but the Casdoor door owns the login (ADR 0020 directive).",
+            )
+        backend.delete_access_application(account_id, app.app_id)
+        return (
+            f"Removed the Cloudflare Access application over '{hostname}': not wizard-"
+            "owned, but the LiteLLM login now rides the Casdoor door and the gate only "
+            "hid the door (ADR 0020 directive).",
+        )
     if dry_run:
         return (
             f"Cloudflare Access over '{hostname}' would come out: the Casdoor "

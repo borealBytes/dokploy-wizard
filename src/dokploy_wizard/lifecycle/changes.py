@@ -355,6 +355,15 @@ def applicable_phases_for(desired_state: DesiredState) -> tuple[str, ...]:
         phases.add("coder")
     if _access_enabled(desired_state):
         phases.add("cloudflare_access")
+    elif desired_state.casdoor_front_door and desired_state.shared_core.litellm is not None:
+        # ADR 0020 directive: the teardown lane must be REACHABLE on a door box
+        # that never configured OTP emails — a stale Access app (operator-made
+        # or predecessor-owned, box-measured) sits before the door's hostname,
+        # and the phase only runs when applicable. The phase itself stays
+        # cheap: no oracle, no owned/stale app, no side effect. Appended LAST
+        # in PHASE_ORDER, so the widened set resumes exactly one phase from an
+        # existing checkpoint and lands on noop after.
+        phases.add("cloudflare_access")
     return tuple(phase for phase in PHASE_ORDER if phase in phases)
 
 

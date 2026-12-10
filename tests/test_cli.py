@@ -6119,3 +6119,25 @@ def test_litellm_sso_enabled_flip_reruns_shared_core_and_access() -> None:
     )
     assert "shared_core" in plan.phases_to_run
     assert "cloudflare_access" in plan.phases_to_run
+
+
+def test_door_widens_access_applicability_without_otp_emails() -> None:
+    # A door box that never configured OTP emails must still be able to run
+    # the teardown lane; and because cloudflare_access is LAST in the order,
+    # a same-target modify resumes exactly that one phase from the existing
+    # checkpoint — no fold needed, noop after.
+    from dokploy_wizard.lifecycle import applicable_phases_for
+
+    values = _modify_base_values(
+        CASDOOR_FRONT_DOOR="true",
+        AI_DEFAULT_PROVIDER="openrouter",
+        AI_DEFAULT_MODEL="anthropic/claude-sonnet-4",
+    )
+    desired = resolve_desired_state(_raw_input(values))
+    phases = applicable_phases_for(desired)
+    assert "cloudflare_access" in phases
+    assert phases[-1] == "cloudflare_access"
+
+    # Door off, no emails: the phase stays inapplicable (historical shape).
+    plain = resolve_desired_state(_raw_input(_modify_base_values()))
+    assert "cloudflare_access" not in applicable_phases_for(plain)
