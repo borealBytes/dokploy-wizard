@@ -3163,6 +3163,7 @@ def test_sync_filex_identities_provisions_private_storage_per_person(
     assert create[2] == {
         "name": "Private-carol",
         "driver": "s3",
+        "mount_path": "/",
         "config": {
             "bucket": "filex",
             "prefix": "private/carol",
@@ -3179,6 +3180,111 @@ def test_sync_filex_identities_provisions_private_storage_per_person(
         "/api/files/permissions",
         {"path": "Private-carol://", "user_id": 3, "level": "owner"},
     ) in calls
+
+
+def test_sync_filex_identities_private_lane_repairs_sync_and_prunes_to_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR 0018 addendum: a sync=failed row gets the full config back and an
+    armed re-sync; group grants and self-owner grants on an ADMIN person's
+    private row are revoked (the role reaches the storage, and any grant row
+    would pin the sidebar "Shared" chip on it)."""
+    calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+    def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
+        calls.append((method, path, body))
+        if path == "/api/admin/users":
+            return (
+                200,
+                {"users": [{"id": 1, "username": "admin", "email": "admin@example.com", "role": "admin"}]},
+            )
+        if path == "/api/admin/storages" and method == "GET":
+            return (
+                200,
+                [
+                    {
+                        "id": 2,
+                        "name": "Private-admin",
+                        "rbac_enabled": True,
+                        "last_sync_state": "failed",
+                    }
+                ],
+            )
+        if path == "/api/admin/grants":
+            return (
+                200,
+                {
+                    "grants": [
+                        {"id": 5, "kind": "user", "storage_id": 2, "user_id": 1, "level": "owner"},
+                        {"id": 7, "kind": "group", "storage_id": 2, "group_id": 1, "level": "editor"},
+                    ]
+                },
+            )
+        return (200, None)
+
+    monkeypatch.setattr(coder_module, "_filex_api_request", fake_request)
+
+    notes = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={"admin": "admin@example.com"},
+        password="StackPw123",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+    )
+
+    assert any(note.startswith("Re-armed FileX private storage 'Private-admin'") for note in notes)
+    assert sum("stray" in note for note in notes) == 2
+    assert not any(
+        method == "POST" and path == "/api/files/permissions" for method, path, _ in calls
+    )
+    repair = next(
+        (body for method, path, body in calls if method == "PATCH" and path == "/api/admin/storages/2")
+    )
+    assert repair is not None
+    assert repair["mount_path"] == "/"
+    config = cast(dict[str, object], repair["config"])
+    assert config["access_key"] == "ak"
+    assert config["prefix"] == "private/admin"
+    assert ("POST", "/api/admin/storages/2/sync", None) in calls
+    assert ("DELETE", "/api/files/permissions/5", None) in calls
+    assert ("DELETE", "/api/files/permissions/groups/7", None) in calls
+
+
+def test_sync_filex_identities_admin_private_lane_is_quiet_when_converged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An admin person's converged private row carries zero grants — the
+    chip-free posture the lane drives every pass toward."""
+    calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+    def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
+        calls.append((method, path, body))
+        if path == "/api/admin/users":
+            return (
+                200,
+                {"users": [{"id": 1, "username": "admin", "email": "admin@example.com", "role": "admin"}]},
+            )
+        if path == "/api/admin/storages" and method == "GET":
+            return (200, [{"id": 2, "name": "Private-admin", "rbac_enabled": True, "last_sync_state": "ok"}])
+        if path == "/api/admin/grants":
+            return (200, {"grants": []})
+        return (200, None)
+
+    monkeypatch.setattr(coder_module, "_filex_api_request", fake_request)
+
+    notes = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={"admin": "admin@example.com"},
+        password="StackPw123",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+    )
+    assert notes == []
+    assert [method for method, _, _ in calls] == ["GET", "GET", "GET"]
 
 
 def test_sync_filex_identities_private_lane_is_idempotent_and_inert_without_keys(

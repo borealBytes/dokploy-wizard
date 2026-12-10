@@ -2073,15 +2073,27 @@ def _ensure_filex_private_storages(
     FileX's write-once-never-truly-overwrite semantics therefore apply to
     private exactly as they do to shared (the parity the operator asked
     for). RBAC is enabled and the person is granted `owner` at the storage
-    root, so the folder is theirs alone; admins reach every storage through
-    their role. Routes and bodies measured on the reference box 2026-12-10
-    against the pinned build (POST /api/admin/storages with the full s3
-    config; PATCH {rbac_enabled}; POST /api/files/permissions with
-    {"path":"Private-<login>://","user_id":…,"level":"owner"}; the grant
-    endpoint 409s while RBAC is off). The workspace boot lane mounts the
-    folder as ~/private the moment it appears in the S3 listing — no other
-    wiring. Inert (returns no notes) without the S3 backend triple, which
-    keeps legacy callers and packs-off renders exactly as before.
+    root, so the folder is theirs alone. Measured exceptions and shapes
+    (reference box, 2026-12-10, error-driven probes): the create body wants
+    `mount_path:"/"` (omitting it leaves the row mounted at `""`); a row
+    whose `last_sync_state` reads `failed` is almost always a wrong-backend-
+    creds row — feeding the FileX-minted door key (`FLXM…`) where SeaweedFS
+    expects its own generated pair yields `sync=failed` and a misleading
+    `InvalidAccessKeyId` from the door, and the cure is PATCH with the FULL
+    config object plus POST /api/admin/storages/{id}/sync (measured: flips
+    the row back to ok); user grants revoke at DELETE /api/files/permissions/
+    {id} and group grants at DELETE /api/files/permissions/groups/{id} —
+    grant ids are kind-scoped. A FileX **admin** needs no grant row at all:
+    with zero grants the admin listed, door-wrote, and FUSE-wrote the
+    private prefix (role bypasses the grant table), and any grant row —
+    even a self-owner grant — makes FileX badge the storage with its
+    sidebar "Shared" chip. So the lane prunes the chip away for admin
+    people (no grant, stale rows revoked) and seeds owner grants for
+    everyone else, pruning any foreign grant off the private row. The
+    workspace boot lane mounts the folder as ~/private the moment it
+    appears in the S3 listing — no other wiring. Inert (returns no notes)
+    without the S3 backend triple, which keeps legacy callers and
+    packs-off renders exactly as before.
     """
     from dokploy_wizard.packs.filex.reconciler import FILEX_BUCKET, FILEX_S3_REGION
 
@@ -2110,6 +2122,23 @@ def _ensure_filex_private_storages(
         for row in rows
         if isinstance(row, dict)
     }
+    admin_ids = {
+        str(row.get("id") or "")
+        for row in rows
+        if isinstance(row, dict) and str(row.get("role") or "").lower() == "admin"
+    }
+
+    def storage_config(login: str) -> dict[str, object]:
+        return {
+            "bucket": FILEX_BUCKET,
+            "prefix": f"private/{login}",
+            "endpoint": s3_endpoint_url,
+            "region": FILEX_S3_REGION,
+            "path_style": True,
+            "access_key": s3_access_key,
+            "secret_key": s3_secret_key,
+        }
+
     for login in sorted(coder_users):
         email = coder_users[login]
         storage_name = f"Private-{login}"
@@ -2123,15 +2152,8 @@ def _ensure_filex_private_storages(
                 body={
                     "name": storage_name,
                     "driver": "s3",
-                    "config": {
-                        "bucket": FILEX_BUCKET,
-                        "prefix": f"private/{login}",
-                        "endpoint": s3_endpoint_url,
-                        "region": FILEX_S3_REGION,
-                        "path_style": True,
-                        "access_key": s3_access_key,
-                        "secret_key": s3_secret_key,
-                    },
+                    "mount_path": "/",
+                    "config": storage_config(login),
                 },
             )
             if created_status not in (200, 201, 409):
@@ -2156,17 +2178,81 @@ def _ensure_filex_private_storages(
                     f"FileX private storage '{storage_name}' exists but RBAC stayed off "
                     f"(HTTP {toggled[0]})."
                 )
+        if str(row.get("last_sync_state") or "") == "failed":
+            repaired = _filex_api_request(
+                hostname=hostname,
+                method="PATCH",
+                path=f"/api/admin/storages/{storage_id}",
+                token=provisioner_token,
+                body={"config": storage_config(login), "mount_path": "/"},
+            )
+            armed = _filex_api_request(
+                hostname=hostname,
+                method="POST",
+                path=f"/api/admin/storages/{storage_id}/sync",
+                token=provisioner_token,
+            )
+            if repaired[0] in (200, 204) and armed[0] in (200, 202):
+                notes.append(
+                    f"Re-armed FileX private storage '{storage_name}' "
+                    "(backend config repair)."
+                )
+            else:
+                notes.append(
+                    f"FileX private storage '{storage_name}' failed its last sync and "
+                    f"the repair returned HTTP {repaired[0]}/{armed[0]}."
+                )
         user_id = user_ids.get(email.lower(), "")
         if not user_id:
             continue
-        has_grant = any(
-            isinstance(g, dict)
-            and str(g.get("storage_id") or "") == storage_id
-            and str(g.get("user_id") or "") == user_id
+        # One-person rule: a Private-<login> row carries at most that person's
+        # owner grant. Anything else (diagnostic group grants, foreign user
+        # grants) is revoked, so the row's grant table is the whole privacy
+        # story. A FileX admin needs no grant row at all — the role reaches
+        # the storage measured with zero grants (list, door write, and FUSE
+        # write), and any grant row would make FileX badge the storage with
+        # the sidebar "Shared" chip (the shared-with-me index lists storages
+        # that carry grants, self-grants included).
+        own_grants = [
+            g
             for g in grant_rows
-            if isinstance(g, dict)
-        )
-        if has_grant:
+            if isinstance(g, dict) and str(g.get("storage_id") or "") == storage_id
+        ]
+        person_is_admin = user_id in admin_ids
+        has_person_owner = False
+        for grant in own_grants:
+            kind = str(grant.get("kind") or ("group" if grant.get("group_id") else "user"))
+            grantee = str(
+                grant.get("user_id") if kind == "user" else grant.get("group_id") or ""
+            )
+            if kind == "user" and grantee == user_id and not person_is_admin:
+                has_person_owner = True
+                continue
+            grant_id = str(grant.get("id") or "")
+            if not grant_id:
+                continue
+            revoke_path = (
+                f"/api/files/permissions/groups/{parse.quote(grant_id, safe='')}"
+                if kind == "group"
+                else f"/api/files/permissions/{parse.quote(grant_id, safe='')}"
+            )
+            revoked = _filex_api_request(
+                hostname=hostname,
+                method="DELETE",
+                path=revoke_path,
+                token=provisioner_token,
+            )
+            if revoked[0] in (200, 204, 404):
+                notes.append(
+                    f"Revoked a stray {kind} grant on '{storage_name}' "
+                    "(private rows carry only the owner's grant)."
+                )
+            else:
+                notes.append(
+                    f"FileX refused to revoke a {kind} grant on '{storage_name}' "
+                    f"(HTTP {revoked[0]})."
+                )
+        if person_is_admin or has_person_owner:
             continue
         grantee: object = int(user_id) if user_id.isdigit() else user_id
         granted = _filex_api_request(

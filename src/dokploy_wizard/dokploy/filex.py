@@ -704,7 +704,11 @@ class DokployFilexBackend:
         this pin); access is granted through POST /api/files/permissions with
         a storage-URI path (`Shared://`) and a level in
         viewer|editor|owner — the endpoint answers 409 until the storage has
-        RBAC enabled, so this lane toggles rbac_enabled first. A FileX build
+        RBAC enabled, so this lane toggles rbac_enabled first; creates carry
+        `mount_path:"/"` (omitting it leaves the row mounted at the empty
+        path) and a row whose `last_sync_state` reads `failed` gets the full
+        config re-PATCHed plus an armed POST .../sync (measured cure for the
+        wrong-backend-creds wedge). A FileX build
         that refuses a write still leaves the pack healthy with one honest
         note; the S3 door itself needs none of this — it exposes every folder
         the account may open as a plain bucket (measured), which is what the
@@ -745,6 +749,11 @@ class DokployFilexBackend:
         first_folder = folders[0][0]
         granted_groups: dict[str, object] = {}
         for folder, group in folders:
+            prefix = (
+                FILEX_STORAGE_PREFIX
+                if folder == first_folder
+                else "shared/" + re.sub(r"[^a-z0-9]+", "-", folder.lower()).strip("-")
+            )
             row = storages.get(folder.lower())
             if row is None and folder == first_folder and "files" in storages:
                 legacy = storages["files"]
@@ -760,23 +769,27 @@ class DokployFilexBackend:
                         f"Renamed the legacy FileX folder 'Files' to '{folder}' "
                         "(data and version history untouched)."
                     )
-                    row = {"id": legacy_id, "rbac_enabled": legacy.get("rbac_enabled")}
+                    row = {
+                        "id": legacy_id,
+                        "rbac_enabled": legacy.get("rbac_enabled"),
+                        "last_sync_state": legacy.get("last_sync_state"),
+                    }
                 else:
                     notes.append(
                         f"FileX refused to rename the legacy 'Files' folder to "
                         f"'{folder}' (HTTP {renamed[0]}); rename it in the FileX UI."
                     )
             if row is None:
-                prefix = (
-                    FILEX_STORAGE_PREFIX
-                    if folder == first_folder
-                    else "shared/" + re.sub(r"[^a-z0-9]+", "-", folder.lower()).strip("-")
-                )
                 created_status, created = self._fx_api(
                     "POST",
                     "/api/admin/storages",
                     token=admin_session,
-                    body={"name": folder, "driver": "s3", "config": storage_config(prefix)},
+                    body={
+                        "name": folder,
+                        "driver": "s3",
+                        "mount_path": "/",
+                        "config": storage_config(prefix),
+                    },
                 )
                 if created_status in (200, 201, 409):
                     notes.append(f"Created FileX shared folder '{folder}'.")
@@ -801,6 +814,32 @@ class DokployFilexBackend:
                     notes.append(
                         f"FileX folder '{folder}' exists but RBAC stayed off (HTTP {toggled[0]}); "
                         "the gate group has no effect until it is enabled."
+                    )
+            if str(row.get("last_sync_state") or "") == "failed":
+                # A failed sync almost always means the row carries wrong
+                # backend credentials (measured: a door-minted key where
+                # SeaweedFS expects its generated pair reads sync=failed and
+                # the door answers with a misleading InvalidAccessKeyId). The
+                # cure is a full-config PATCH plus an armed re-sync.
+                repaired = self._fx_api(
+                    "PATCH",
+                    f"/api/admin/storages/{storage_id}",
+                    token=admin_session,
+                    body={"config": storage_config(prefix), "mount_path": "/"},
+                )
+                armed = self._fx_api(
+                    "POST",
+                    f"/api/admin/storages/{storage_id}/sync",
+                    token=admin_session,
+                )
+                if repaired[0] in (200, 204) and armed[0] in (200, 202):
+                    notes.append(
+                        f"Re-armed FileX folder '{folder}' (backend config repair)."
+                    )
+                else:
+                    notes.append(
+                        f"FileX folder '{folder}' failed its last sync and the repair "
+                        f"returned HTTP {repaired[0]}/{armed[0]}."
                     )
             granted_groups[folder] = (storage_id, group)
 

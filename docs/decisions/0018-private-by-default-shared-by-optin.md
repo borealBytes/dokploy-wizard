@@ -89,3 +89,40 @@ is populated by FileX's own upload path (`FILEX_VERSIONS_ON_OVERWRITE=1`,
 where `=0` is documented in the binary as "an overwrite destroys the prior
 bytes with no snapshot"). Both `Shared` and `Private-<login>` sit on the
 same versioned bucket, so both postures are identical by construction.
+
+## Addendum (2026-12-10, second box pass): creds trap, revoke shapes, chip meaning
+
+Three facts measured on the reference box while healing a wedged private
+storage, now encoded in both folder lanes:
+
+- **Door keys are not backend keys.** A storage row's `config.access_key` /
+  `secret_key` must be the SeaweedFS-generated pair from the state file,
+  never a FileX-minted door key (`FLXM…`). The wrong pair reads back as
+  `last_sync_state: "failed"` and the door answers LIST with a misleading
+  `InvalidAccessKeyId` (the *door* key is valid; the row's *backend* creds
+  are not). The cure is measured: `PATCH /api/admin/storages/{id}` with the
+  FULL `config` object (PATCH accepts it), then
+  `POST /api/admin/storages/{id}/sync` (202, background). Both lanes now do
+  exactly this whenever a row of theirs reports `failed` — the failure mode
+  that silently starves the FUSE mounts and the UI upload path.
+- **Creates carry `mount_path: "/"`.** A storage POSTed without it lands
+  mounted at `""`, which is a different surface than the UI-created rows.
+- **Grant revoke is kind-scoped.** `DELETE /api/files/permissions/{id}`
+  carries USER-kind grants, `DELETE /api/files/permissions/groups/{id}`
+  carries GROUP-kind ones; the ids live in separate per-kind tables (the
+  admin grants list exposes `id` + `kind` side by side), and the wrong
+  shape answers 404 `{"error":"grant not found"}`.
+
+**The sidebar "Shared" chip is access-derived, not an i18n of the name.**
+The frontend builds it from `GET /api/files/manager/shared-with-me`, whose
+`storages` array lists every storage that carries a grant row *visible to
+the caller — self-grants included*. It has nothing to do with
+`rbac_enabled` (measured: chip gone the moment the last grant row is
+revoked, flag untouched). A FileX **admin** bypasses the grant table
+entirely — with zero grants the admin listed, door-wrote, and FUSE-wrote
+the private prefix — so the private lane now keeps an admin person's row
+**grant-free** (chip-free) and seeds the owner grant only for non-admin
+people, pruning any foreign grant off the row. For non-admin people the
+chip on their own `Private-<login>` row is a FileX UI artifact of the
+self-grant their mount needs; the privacy story remains the grant table
+alone.

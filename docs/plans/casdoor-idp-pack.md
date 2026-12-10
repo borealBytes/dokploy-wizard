@@ -494,6 +494,20 @@ add user, first login at coder, files ready at filex.
 14. The private mount (`~/private`, working name) exists for admin + prop + legacy people automatically; write from workspace A, **delete workspace A entirely**, recreate workspace B, file still there (the cross-workspace promise, the same proof `~/shared` got); overwrite twice → version catalogue shows both, restorable.
 15. Quota/version rules on personal storage match the team bucket (report in `docs/verification.md`).
 
+**Measured 2026-12-10 (reference box, single-user stage):** the folder lane
+lands `Shared` (legacy `Files` renamed in place, history kept), the `team`
+group, admin membership, and the `editor` grant via the storages/grants
+surface (see ADR 0018 addendum); `Private-clayton` exists, RBAC on, owner
+granted, and the workspace mounts `~/shared → Shared` and `~/private →
+Private-clayton` (`MOUNT_DIRS="private shared"` in the boot env file). The
+bucket lane's own state reports `versioning_enabled: true`. Two overwrites of
+one file **through the workspace mount** produced no FileX catalog row: the
+S3 door writes land in the bucket (retained as bucket versions), while the
+version *catalog* the UI history and `shared-versions` read is written by
+FileX's own upload API. Still open here: the second-person (non-member)
+visibility halves of 12–13 and the cross-workspace delete/recreate proof in
+14, which need the collaborator roster.
+
 ## Where it lands in the PR sequence
 
 FileX-pack work, two options, preference first: **(a) as its own PR right after PR 1** (works today — FileX groups exist independent of Casdoor; the gate just reads them) or (b) bundled into PR 4's surface flips. Casdoor's contribution is only the *admin click* that owns membership. New env keys land with it: `FILEX_SHARED_FOLDERS` (+ existing cache knobs per mount). README: new § "Storage surfaces: ~/private and ~/shared" replacing the current always-on wording, with a shot of the Casdoor group checkbox beside a person.

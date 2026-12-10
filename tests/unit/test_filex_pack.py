@@ -1363,6 +1363,7 @@ def test_folder_lane_creates_missing_folder_with_bucket_scoped_config(tmp_path: 
     assert create_body == {
         "name": "lab",
         "driver": "s3",
+        "mount_path": "/",
         "config": {
             "bucket": "filex",
             "prefix": "shared/lab",
@@ -1386,6 +1387,55 @@ def test_folder_lane_creates_missing_folder_with_bucket_scoped_config(tmp_path: 
         "/api/files/permissions",
         {"path": "lab://", "group_id": 8, "level": "editor"},
     ) in api.calls
+
+
+def test_folder_lane_repairs_a_failed_sync_row(tmp_path: Path) -> None:
+    # Measured 2026-12-10: feeding a storage row the FileX-minted door key
+    # instead of the SeaweedFS pair wedges it at last_sync_state=failed and
+    # the door answers LIST with a misleading InvalidAccessKeyId. The lane
+    # re-PATCHes the full config and arms a background re-sync (202).
+    backend = _lane_backend(tmp_path)
+    api = _install_lane_api(
+        backend,
+        {
+            (
+                "GET",
+                "/api/admin/storages",
+            ): [(200, [{"id": 1, "name": "Shared", "rbac_enabled": True, "last_sync_state": "failed"}])],
+            ("PATCH", "/api/admin/storages/1"): [(200, {"id": 1, "rbac_enabled": True})],
+            ("POST", "/api/admin/storages/1/sync"): [(202, {"ok": True, "status": "started"})],
+            ("GET", "/api/admin/groups"): [(200, {"groups": [{"id": 7, "name": "team", "member_count": 1}]})],
+            ("GET", "/api/admin/users"): [(200, _BOX_USERS)],
+            (
+                "GET",
+                "/api/admin/grants",
+            ): [(200, {"grants": [{"storage_id": 1, "group_id": 7, "kind": "group"}]})],
+        },
+    )
+
+    notes = backend._ensure_folder_surfaces("admin-session")
+
+    assert "Re-armed FileX folder 'Shared' (backend config repair)." in notes
+    repair = next(
+        body
+        for method, path, body in api.calls
+        if method == "PATCH" and path == "/api/admin/storages/1"
+    )
+    assert repair == {
+        "mount_path": "/",
+        "config": {
+            "bucket": "filex",
+            "prefix": "files",
+            "endpoint": "http://wizard-stack-seaweedfs:8333",
+            "region": "us-east-1",
+            "path_style": True,
+            "access_key": "ak",
+            "secret_key": "sk",
+        },
+    }
+    assert ("POST", "/api/admin/storages/1/sync", None) in api.calls
+    # The converged pass does not re-toggle RBAC on an rbac row.
+    assert ("PATCH", "/api/admin/storages/1", {"rbac_enabled": True}) not in api.calls
 
 
 def test_folder_lane_leaves_existing_membership_and_grant_untouched(tmp_path: Path) -> None:
