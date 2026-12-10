@@ -923,8 +923,11 @@ class CoderWizardTokenDocument:
     """The wizard's long-lived Coder API token (ADR 0020, front-door addendum).
 
     Under CASDOOR_FRONT_DOOR the Coder server renders
-    CODER_DISABLE_PASSWORD_AUTH, and that flag 403s `POST /api/v2/users/login`
-    for EVERYONE — owners included (userauth.go at v2.39.4). The wizard's own
+    CODER_DISABLE_PASSWORD_AUTH, and that flag rejects `POST /api/v2/users/login`
+    for EVERYONE — owners included (box-measured at v2.40.1 on 2026-12-10: the
+    weld answers `401 "Incorrect email or password."` even for the correct
+    password — Coder fails the credential lookup rather than answering 403, so
+    the door reads identical to a wrong password). The wizard's own
     lanes (template push, secrets, verification, identity sync) therefore ride
     a personal API token minted once, over the still-live password session,
     BEFORE the flag first renders — the document's existence is exactly the
@@ -942,12 +945,22 @@ class CoderWizardTokenDocument:
     # The owner account's Coder login_type ("password"/"oidc"/...), read from
     # GET /users/me over the mint session; empty means "not measured yet".
     # Front-door deferral part two (box-measured on the second flip): CODER_-
-    # DISABLE_PASSWORD_AUTH welds postLogin 403 for everyone (userauth.go at
-    # v2.40.1), and a password-typed account answering the OIDC callback
+    # DISABLE_PASSWORD_AUTH welds postLogin for everyone (userauth.go at
+    # v2.40.1 answers 401 "Incorrect email or password." — measured 2026-12-10,
+    # the originally expected 403 never appears), and a password-typed account
+    # answering the OIDC callback
     # bounces "Incorrect login type" — shipping the flag before the one-time
     # browser conversion would lock the owner out of the box they own. The
     # coder pack pops the flag while this field still says `password`.
     owner_login_type: str = ""
+    # True once a coder pass actually rendered the flag into the compose and
+    # Dokploy accepted the apply. This is the plan-time oracle for folding the
+    # coder phase into an otherwise-noop modify after the conversion lands:
+    # the synthesized flag is not an env-ledger key, so without this the
+    # welded door would wait on `--force-phase coder` forever (box-measured:
+    # the first modify after the watchdog flipped owner_login_type planned
+    # `phases_to_run: []`). Survives token rotation; resets with the document.
+    password_door_shipped: bool = False
 
     def __post_init__(self) -> None:
         if self.format_version != STATE_FORMAT_VERSION:
@@ -969,6 +982,7 @@ class CoderWizardTokenDocument:
             "label": self.label,
             "expires_at": self.expires_at,
             "owner_login_type": self.owner_login_type,
+            "password_door_shipped": self.password_door_shipped,
         }
 
     @classmethod
@@ -981,6 +995,7 @@ class CoderWizardTokenDocument:
             label=str(payload.get("label") or "dokploy-wizard"),
             expires_at=str(payload.get("expires_at") or ""),
             owner_login_type=str(payload.get("owner_login_type") or ""),
+            password_door_shipped=bool(payload.get("password_door_shipped")),
         )
 
 

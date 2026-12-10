@@ -448,6 +448,51 @@ rewrite), so a door box is self-sustaining between modifies; and the liveness
 probe doubles as the once-per-pass while-unconverted watchdog, so the probe
 budget did not grow.
 
+### Box-measured correction 9 (the conversion and the weld): 401 not 403, state-on-the-callback, and the noop plan that could not see its own flip
+
+Three facts from landing the human step on the reference box (2026-12-10):
+
+1. **The weld answers 401, not 403.** The doctrine text (and the model
+   docstring) said `CODER_DISABLE_PASSWORD_AUTH` 403s `POST /api/v2/users/login`
+   for everyone. Measured with the flag live and the owner's real password:
+   `401 {"message":"Incorrect email or password."}` — Coder fails the
+   credential lookup instead of raising a status, so the welded door reads
+   identical to a wrong password at the API edge (the UI difference is the
+   vanished form: the login page renders exactly the one `Sign in with
+   Casdoor` link). The rejection is total; only the status word was wrong.
+
+2. **The conversion is a two-leg dance whose second leg rides the CALLBACK
+   route with `oidc_merge_state`.** At v2.40.1 `POST /api/v2/users/{user}/convert-login`
+   (the verb is POST; `PUT` 405s and the field is `to_type`, not the SDK-doc'd
+   `login_type`) answers 201 with a `convert-…` `state_string` and a
+   `coder_oauth_convert_jwt` cookie (HttpOnly, 5 min, SameSite=Lax). The next
+   leg is `GET /api/v2/users/oidc/callback?oidc_merge_state=<state_string>` —
+   NOT a separate authorize route (there is none; `httpmw.ExtractOAuth2` runs
+   both legs on the callback path: without `code` it plants the state cookie
+   from the `oidc_merge_state` query param and 307s to the IdP, and the
+   returned callback converts only when the received state matches the cookie
+   JWT's `claims.State`). Hitting the callback bare (or carrying `?state=` on
+   the return leg, which the callback ignores) regenerates a random state and
+   bounces "Incorrect login type" — twice misdiagnosed as a CSRF or cookie
+   problem. Both cookie and query param must be planted inside the five-minute
+   window; a PAT-header request needs no CSRF at all (all login-page cookies
+   are HttpOnly, so the browser-side dance needs the real UI or this recipe).
+
+3. **A plain modify could not see the flip it was waiting for.** With the doc
+   answered `oidc` by the correction-8 watchdog (the timer pass did it
+   unbidden at 22:42 — the self-sustaining loop working exactly as sold), the
+   next modify still planned `phases_to_run: []`: the synthesized
+   `CODER_DISABLE_PASSWORD_AUTH` is not an env-ledger key, so the env-ledger
+   oracle never sees the drift and the ADR's own promise — "the pass after the
+   conversion ships the flag" — silently required `--force-phase coder`. The
+   token document now carries `password_door_shipped`, set by the coder pass
+   that renders the flag into a Dokploy-accepted compose and inherited across
+   token rotations; the modify planner folds the coder phase into any plan
+   (noop included) whenever the deferral has lifted but the flag has not
+   shipped. The fold costs exactly one pass, and the same-pass mint re-apply
+   keeps its behavior: on a fresh install the owner is still password-typed
+   when the re-apply renders, so the flag rides the post-conversion modify.
+
 ## Operator directive (2026-12-10, latest): LiteLLM's login moves through the door too
 
 Asked whether the Access-OTP posture generalizes, the operator ruled: **every

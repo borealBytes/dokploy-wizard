@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import subprocess
@@ -5572,8 +5573,9 @@ def _front_door_backend(tmp_path: Path, *, casdoor_hostname: str = "auth.example
 
 
 def test_front_door_defers_password_disable_until_the_token_exists(tmp_path: Path) -> None:
-    # CODER_DISABLE_PASSWORD_AUTH welds the door the MINT knocks (403 for
-    # everyone at the pin), so a render that ships the flag before the token
+    # CODER_DISABLE_PASSWORD_AUTH welds the door the MINT knocks (postLogin
+    # rejects everyone — 401 "Incorrect email or password." at the pin, box-
+    # measured 2026-12-10), so a render that ships the flag before the token
     # document exists would lock the lane that owns the mint. The second half
     # of the gate is the owner's login type: a password-typed account
     # answering an OIDC callback bounces "Incorrect login type" (box-measured
@@ -5641,6 +5643,102 @@ def test_front_door_defers_password_disable_until_the_token_exists(tmp_path: Pat
         ),
     )
     assert backend._federated_oidc_values()["CODER_DISABLE_PASSWORD_AUTH"] == "true"
+
+
+def _oidc_wizard_doc(*, shipped: bool = False) -> Any:
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+
+    return CoderWizardTokenDocument(
+        format_version=1,
+        updated_at="2026-12-10T00:00:00+00:00",
+        login="me",
+        token="pat-abcdef",
+        owner_login_type="oidc",
+        password_door_shipped=shipped,
+    )
+
+
+def _front_door_clients(tmp_path: Path) -> None:
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="coder",
+                    app_name="app-coder",
+                    client_id="cid",
+                    client_secret="csecret",
+                    redirect_uris=("https://coder.example.com/api/v2/users/oidc/callback",),
+                ),
+            ),
+        ),
+    )
+
+
+def test_apply_with_the_welded_door_marks_the_token_document(tmp_path: Path) -> None:
+    # The plan-time fold needs an applied-state oracle: the synthesized flag is
+    # not an env-ledger key, so a plain modify after the conversion plans noop
+    # (box-measured 2026-12-10) and the weld would wait on --force-phase coder
+    # forever. The coder pass that actually renders the flag into a Dokploy-
+    # accepted compose records that fact on the document — exactly one fold.
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc())
+    backend = _front_door_backend(tmp_path)
+    api = FakeCoderApi()
+    backend._client = api
+
+    backend._ensure_compose_applied()
+
+    assert api.last_create_compose_file is not None
+    assert "CODER_DISABLE_PASSWORD_AUTH" in api.last_create_compose_file
+    assert load_coder_wizard_token(tmp_path).password_door_shipped is True  # type: ignore[union-attr]
+
+    # A pass that shipped without the flag (door still deferred) never marks:
+    write_coder_wizard_token(
+        tmp_path, dataclasses.replace(_oidc_wizard_doc(), owner_login_type="password")
+    )
+    backend2 = _front_door_backend(tmp_path)
+    api2 = FakeCoderApi()
+    backend2._client = api2
+    backend2._ensure_compose_applied()
+    assert api2.last_create_compose_file is not None
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in api2.last_create_compose_file
+    assert load_coder_wizard_token(tmp_path).password_door_shipped is False  # type: ignore[union-attr]
+
+
+def test_token_rotation_inherits_the_shipped_weld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # /users/logout deletes a riding personal API key (correction 8), so
+    # rotations are routine; the weld fact outlives the credential and must
+    # not re-arm the fold for a flag the compose already ships.
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    backend = _front_door_backend(tmp_path)
+    monkeypatch.setattr(coder_module, "_coder_login", lambda **kwargs: "session-password")
+    # The stored PAT reads as dead so the ladder re-mints over the password door.
+    monkeypatch.setattr(coder_module, "_coder_token_login_type", lambda **kwargs: "")
+
+    def fake_request(**kwargs: Any) -> Any:
+        if str(kwargs["path"]).endswith("/tokenconfig"):
+            return {"max_token_lifetime": 2160 * 3600 * 10**9}
+        if kwargs["method"] == "GET":
+            return []
+        return {"key": "pat-rotated-token"}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    assert backend._coder_session_token() == "pat-rotated-token"
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None
+    assert document.token == "pat-rotated-token"
+    assert document.password_door_shipped is True
 
 
 def test_session_token_keeps_password_lane_when_front_door_is_off(

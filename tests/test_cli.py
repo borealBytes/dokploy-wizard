@@ -459,6 +459,102 @@ def test_modify_same_target_noops_with_pack_phases_preserved() -> None:
     assert "coder" in plan.preserved_phases
 
 
+def _front_door_fold_case(
+    tmp_path: Path, *, document: Any
+) -> LifecyclePlan:
+    from dokploy_wizard.cli import _fold_deferred_front_door_pass
+    from dokploy_wizard.state import write_casdoor_clients
+    from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
+
+    values = _modify_base_values(
+        ENABLE_CODER="true",
+        CASDOOR_FRONT_DOOR="true",
+        AI_DEFAULT_PROVIDER="openrouter",
+        AI_DEFAULT_MODEL="anthropic/claude-sonnet-4",
+    )
+    raw = _raw_input(values)
+    desired = resolve_desired_state(raw)
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="coder",
+                    app_name="app-coder",
+                    client_id="cid",
+                    client_secret="csecret",
+                    redirect_uris=("https://coder.example.com/api/v2/users/oidc/callback",),
+                ),
+            ),
+        ),
+    )
+    if document is not None:
+        from dokploy_wizard.state.store import write_coder_wizard_token
+
+        write_coder_wizard_token(tmp_path, document)
+    plan = _classify_modify_plan(existing_values=values, requested_values=values)
+    return _fold_deferred_front_door_pass(plan, desired_state=desired, state_dir=tmp_path)
+
+
+def test_front_door_fold_ships_coder_after_the_conversion(tmp_path: Path) -> None:
+    # Box-measured 2026-12-10: the modify right after the identity timer's
+    # watchdog flips owner_login_type plans noop — the synthesized
+    # CODER_DISABLE_PASSWORD_AUTH is not an env-ledger key — so the hook must
+    # fold coder into the plan for exactly the one delivery pass.
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+
+    plan = _front_door_fold_case(
+        tmp_path,
+        document=CoderWizardTokenDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            login="me",
+            token="pat-abcdef",
+            owner_login_type="oidc",
+        ),
+    )
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("coder",)
+    assert "front-door deferral lifted" in plan.reasons[0]
+
+
+def test_front_door_fold_waits_for_the_token_or_the_weld(tmp_path: Path) -> None:
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+
+    # No document: the mint has not happened; deferral part one holds.
+    plan = _front_door_fold_case(tmp_path, document=None)
+    assert plan.mode == "noop" and plan.phases_to_run == ()
+
+    # Document but owner still password-typed: deferral part two holds.
+    plan = _front_door_fold_case(
+        tmp_path,
+        document=CoderWizardTokenDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            login="me",
+            token="pat-abcdef",
+            owner_login_type="password",
+        ),
+    )
+    assert plan.mode == "noop" and plan.phases_to_run == ()
+
+    # Shipped already: the fold must cost exactly one pass.
+    plan = _front_door_fold_case(
+        tmp_path,
+        document=CoderWizardTokenDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            login="me",
+            token="pat-abcdef",
+            owner_login_type="oidc",
+            password_door_shipped=True,
+        ),
+    )
+    assert plan.mode == "noop" and plan.phases_to_run == ()
+
+
 def test_modify_shared_ai_defaults_rerun_shared_core_and_consumers() -> None:
     no_consumer_plan = _classify_modify_plan(
         existing_values=_modify_base_values(

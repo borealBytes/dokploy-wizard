@@ -281,7 +281,8 @@ class DokployCoderBackend:
         Front-door deferral (ADR 0020 addendum): CODER_DISABLE_PASSWORD_AUTH
         only ships once (a) the wizard's API-token document exists in state —
         the flag welds the password door shut for EVERYONE (userauth.go at
-        v2.40.1: postLogin 403s owners included), so a render ordering where
+        v2.40.1: postLogin rejects owners included, answering 401 "Incorrect
+        email or password." — box-measured 2026-12-10), so a render ordering where
         the flag deploys before the first mint would lock the lane that owns
         the mint — and (b) the owner account no longer carries the `password`
         login type. Box-measured on the second flip: a legacy password-typed
@@ -909,6 +910,41 @@ class DokployCoderBackend:
         return None
 
     def _ensure_compose_applied(self) -> _ComposeLocator:
+        oidc_values = self._federated_oidc_values()
+        locator = self._apply_compose_render(oidc_values=oidc_values)
+        from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
+
+        if CODER_DISABLE_PASSWORD_AUTH_KEY in oidc_values:
+            # This pass rendered the welded door into the compose Dokploy
+            # accepted, so the plan-time fold hook can stop scheduling coder
+            # (see CoderWizardTokenDocument.password_door_shipped).
+            self._mark_password_door_shipped()
+        return locator
+
+    def _mark_password_door_shipped(self) -> None:
+        """Record on the token document that the password door is welded."""
+        from dokploy_wizard.state.store import (
+            load_coder_wizard_token,
+            write_coder_wizard_token,
+        )
+
+        document = load_coder_wizard_token(self._state_dir)
+        if document is None or document.password_door_shipped:
+            return
+        write_coder_wizard_token(
+            self._state_dir,
+            dataclasses.replace(
+                document,
+                password_door_shipped=True,
+                updated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+            ),
+        )
+
+    def _apply_compose_render(
+        self, *, oidc_values: Mapping[str, str]
+    ) -> _ComposeLocator:
         if self._applied_locator is not None and self._created_in_process:
             return self._applied_locator
         compose_file = _render_compose_file(
@@ -917,7 +953,7 @@ class DokployCoderBackend:
             wildcard_hostname=self._wildcard_hostname,
             postgres_service_name=self._postgres_service_name,
             postgres=self._postgres,
-            oidc_values=self._federated_oidc_values(),
+            oidc_values=oidc_values,
             image_ref=self._image_ref,
         )
         try:
@@ -1629,6 +1665,10 @@ def _resolve_coder_session(
             # stored login rides the mint response).
             login="me",
         )
+        if document is not None and document.password_door_shipped:
+            # The weld outlives the credential: a rotated token must not put
+            # the shipped flag back into the pending state.
+            fresh = dataclasses.replace(fresh, password_door_shipped=True)
         write_coder_wizard_token(state_dir, fresh)
         minted = document is None
         document, token = fresh, fresh.token

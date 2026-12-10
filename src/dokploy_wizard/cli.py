@@ -1397,6 +1397,11 @@ def _run_lifecycle_flow(
             requested_raw=raw_env,
             requested_desired=desired_state,
         )
+        lifecycle_plan = _fold_deferred_front_door_pass(
+            lifecycle_plan,
+            desired_state=desired_state,
+            state_dir=state_dir,
+        )
         if force_phase is not None:
             lifecycle_plan = force_phase_into_plan(
                 lifecycle_plan,
@@ -2476,6 +2481,51 @@ def _federated_pack_env_values(
         enabled_packs=desired_state.enabled_packs,
         filex_hostname=desired_state.hostnames.get("filex") or "",
         front_door=desired_state.casdoor_front_door,
+    )
+
+
+def _fold_deferred_front_door_pass(
+    plan: LifecyclePlan, *, desired_state: DesiredState, state_dir: Path
+) -> LifecyclePlan:
+    """Fold the coder phase into plans that miss the lifted front-door deferral.
+
+    CODER_DISABLE_PASSWORD_AUTH renders from the token document, not from any
+    env-ledger key, so the plan never sees the drift (box-measured on the
+    conversion pass, 2026-12-10: the first modify after the identity timer's
+    watchdog flipped ``owner_login_type`` to ``oidc`` answered
+    ``phases_to_run: []``, leaving the password form welded-eligible but
+    unshipped until ``--force-phase coder``). ADR 0020's deferral promises the
+    pass after the human's one-time browser conversion ships the flag; this
+    hook is what makes that promise true for a plain ``modify``. The coder
+    phase marks the document once the flag actually reaches Dokploy, so the
+    fold costs exactly one pass.
+    """
+
+    from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
+    from dokploy_wizard.state.store import load_coder_wizard_token
+
+    if "coder" in plan.phases_to_run or "coder" not in plan.applicable_phases:
+        return plan
+    values = _federated_pack_env_values(desired_state=desired_state, state_dir=state_dir)
+    if CODER_DISABLE_PASSWORD_AUTH_KEY not in values:
+        # No door on this box (flag off) or the seed lane has not produced the
+        # client rows yet — the deferral is still doing its job.
+        return plan
+    document = load_coder_wizard_token(state_dir)
+    if (
+        document is None
+        or document.owner_login_type != "oidc"
+        or document.password_door_shipped
+    ):
+        return plan
+    return force_phase_into_plan(
+        plan,
+        phase="coder",
+        reason=(
+            "The Coder owner account converted to OIDC and the wizard token "
+            "exists, so the front-door deferral lifted; running one coder pass "
+            "to render CODER_DISABLE_PASSWORD_AUTH into the compose."
+        ),
     )
 
 

@@ -395,6 +395,31 @@ posture is one operator env line and reversible.
    dead-ends, Dokploy unaffected) — the honest degraded-UX note lands in
    docs/verification.md next to checklist 9.
 
+### H.1 Verdicts after the conversion + weld (reference box, 2026-12-10, ADR 0020 correction 9)
+
+- Item 1 CLOSED with a status-word correction: under the shipped
+  `CODER_DISABLE_PASSWORD_AUTH=true`, `POST /api/v2/users/login` answers
+  **401 "Incorrect email or password."** for the owner's CORRECT password —
+  the rejection is total, but the flag fails the credential lookup rather
+  than answering a dedicated 403. The login page renders only the one
+  `Sign in with Casdoor` link. The conversion recipe that worked (and the
+  two legs it needs) is in correction 9: POST `convert-login` (field
+  `to_type`) → plant `coder_oauth_convert_jwt` → `GET` the callback route
+  with `?oidc_merge_state=<state_string>` — the authorize leg rides the
+  callback path itself; there is no separate authorize route at the pin.
+  After the conversion the owner's every login is the Casdoor hop, the PAT
+  rides all wizard verbs (batteries §4–§5 green), and the plan-time oracle
+  (`password_door_shipped` on the token doc + the modify fold) now ships the
+  flag from a plain `modify` the pass after the watchdog sees `oidc`.
+- Item 5 partially CLOSED by the same pass: the picker skip is proven for
+  the owner (single-bounce authorize→callback on a warm Casdoor session,
+  no picker interstitial), and every app row answers
+  `enableSigninSession=True enableAutoSignin=True` with per-surface
+  `homepageUrl` (battery §8).
+- Item 3 CLOSED for the bounce half (battery §6: FileX root 302s to
+  `/admin/` and `?local=1` break-glass holds); the logout-URI and
+  `sso_label` probes remain owed with rung G's branding pass.
+
 ## I. The two operational risks (unchanged doctrine, now with specifics)
 
 - **Casdoor is a single point of LOGIN failure (not of session failure).**

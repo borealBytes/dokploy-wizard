@@ -50,8 +50,10 @@ CODER_OIDC_CLIENT_SECRET_KEY = "CODER_OIDC_CLIENT_SECRET"
 CODER_OIDC_SCOPES_KEY = "CODER_OIDC_SCOPES"
 CODER_OIDC_SIGN_IN_TEXT_KEY = "CODER_OIDC_SIGN_IN_TEXT"
 # ADR 0020 front-door addendum: the form-hide pair, rendered ONLY under
-# CASDOOR_FRONT_DOOR. CODER_DISABLE_PASSWORD_AUTH 403s POST /users/login for
-# everyone including owners (userauth.go at v2.39.4), so the wizard drives
+# CASDOOR_FRONT_DOOR. CODER_DISABLE_PASSWORD_AUTH rejects POST /users/login
+# for everyone including owners — the weld answers 401 "Incorrect email or
+# password." rather than the expected 403 (userauth.go at v2.40.1, box-measured
+# 2026-12-10), so the wizard drives
 # Coder with a long-lived API token (coder-wizard-token.json) minted BEFORE
 # this key first ships; CODER_OIDC_IGNORE_EMAIL_VERIFIED is belt-and-braces —
 # the claim rides the lowercase `email` userinfo field carrying the row's
