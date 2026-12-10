@@ -439,6 +439,34 @@ posture is one operator env line and reversible.
   `/user/list` at the pin answers a paginated envelope — count probes must
   read `total`, not `len()`.
 
+### H.3 The pass ladder, run on the reference box (converged 2026-12-10)
+
+Four plain `modify`s, zero `--force-phase`, to steady state:
+
+1. `"mode": "modify"`, folded `shared_core` (row-missing branch): the seed
+   issued `app-litellm`, the post-seed re-apply rendered the block (compose
+   + live container: 9 `GENERIC_*` vars + `AUTO_REDIRECT_UI_LOGIN_TO_SSO`),
+   and the clients document marked `litellm_sso_shipped: true`. First
+   `docker exec env` probe raced the task roll — inspect the task, not just
+   the timing.
+2. `"mode": "resume"` full-pass (correct across the code boundary): the
+   stale, operator-era gate over `litellm.openmerge.me` came out with the
+   not-wizard-owned note; the console gate at `auth.openmerge.me` was
+   ADOPTED into the ledger (app + policy + OTP provider) — the directive's
+   "console keeps its own Access app" is now enforced ownership, not luck.
+3. Exposed correction 10's addendum bug: the drift probe was state_dir-
+   blind, so every modify resumed `cloudflare_access` forever. Fixed and
+   test-pinned the same day.
+4. `"mode": "noop"`, `phases_to_run: []`, 20.8s — converged.
+
+Browser proof at the door: `litellm.openmerge.me/ui/login` carries no form
+(`input[type=password]` absent) and client-side bounces to
+`auth.openmerge.me`, meeting the console's Access-OTP page — the exact
+chain the directive prescribes. Keyless `/user/list` answers a bare 401
+(was a 302 Access hop); console stays 302-gated. The human E2E (OTP →
+Casdoor sign-in → land in the UI as the align-lane row, user count still 4)
+is the operator's to walk.
+
 ## I. The two operational risks (unchanged doctrine, now with specifics)
 
 - **Casdoor is a single point of LOGIN failure (not of session failure).**
