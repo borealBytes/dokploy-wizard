@@ -5654,9 +5654,9 @@ def test_session_token_mints_the_wizard_pat_under_front_door(
     # makes it findable in the UI. `/pattern` is newer Coder and 404s here
     # (measured on the first flip).
     assert calls[0]["method"] == "GET"
-    assert calls[0]["path"] == "/api/v2/users/admin/keys/tokens"
+    assert calls[0]["path"] == "/api/v2/users/me/keys/tokens"
     assert calls[1]["method"] == "POST"
-    assert calls[1]["path"] == "/api/v2/users/admin/keys/tokens"
+    assert calls[1]["path"] == "/api/v2/users/me/keys/tokens"
     assert calls[1]["session_token"] == "session-password"
     assert calls[1]["payload"] == {
         "token_name": "dokploy-wizard",
@@ -5670,7 +5670,7 @@ def test_session_token_mints_the_wizard_pat_under_front_door(
 
     document = load_coder_wizard_token(tmp_path)
     assert document is not None
-    assert document.login == "admin"
+    assert document.login == "me"
     assert document.token == "pat-minted-token"
     assert document.expires_at  # 30-day horizon recorded, not left unknown
 
@@ -5752,7 +5752,7 @@ def test_session_token_rotates_an_expiring_document_over_its_own_session(
     assert seen[1] == {
         "hostname": "coder.example.com",
         "method": "DELETE",
-        "path": "/api/v2/users/admin/keys/key-old",
+        "path": "/api/v2/users/me/keys/key-old",
         "expected_statuses": {200, 204},
         "session_token": "pat-expiring-soon",
     }
@@ -5761,3 +5761,34 @@ def test_session_token_rotates_an_expiring_document_over_its_own_session(
     # first mint, so the compose re-apply flag stays down.
     assert backend._wizard_token_minted is False
     assert load_coder_wizard_token(tmp_path).token == "pat-rotated-token"
+
+
+def test_mint_only_retires_its_own_name_and_leaves_foreign_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A listed token named anything else is somebody else's lifecycle: no
+    # DELETE for it, and the wizard's own leftover is retired first.
+    seen: list[dict[str, object]] = []
+
+    def fake_request(**kwargs: Any) -> Any:
+        seen.append(dict(kwargs))
+        if kwargs["method"] == "GET":
+            return [
+                {"id": "key-ci", "token_name": "ci-token"},
+                {"id": "key-old", "token_name": "dokploy-wizard"},
+            ]
+        if kwargs["method"] == "DELETE":
+            return {}
+        return {"key": "pat-minted-token"}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    doc = coder_module._mint_coder_wizard_token(
+        hostname="coder.example.com",
+        session_token="pat-live",
+        login="me",
+    )
+
+    assert doc.token == "pat-minted-token"
+    deletes = [call for call in seen if call["method"] == "DELETE"]
+    assert [call["path"] for call in deletes] == ["/api/v2/users/me/keys/key-old"]

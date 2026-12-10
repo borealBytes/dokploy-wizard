@@ -341,7 +341,12 @@ class DokployCoderBackend:
         fresh = _mint_coder_wizard_token(
             hostname=self._hostname,
             session_token=mint_session,
-            login=username_from_email(self._admin_email),
+            # "me", not the email-derived guess: box-measured the first flip,
+            # the owner login is the admin email's local part (clayton), and
+            # UserParam 404s on a non-self name for a plain member — the
+            # self-scope is exactly the permission boundary a mint needs
+            # anyway (and the stored login rides the mint response).
+            login="me",
         )
         write_coder_wizard_token(self._state_dir, fresh)
         if document is None:
@@ -1541,7 +1546,10 @@ def _delete_wizard_named_tokens(
         path=f"/api/v2/users/{parse.quote(login, safe='')}/keys/tokens",
         session_token=session_token,
     )
-    rows = listed if isinstance(listed, list) else []
+    # No include_all: at the pin the list answers only the caller's own
+    # tokens (owner-widening is the query param), so a same-name row is by
+    # construction ours to retire — no shadowing is possible here.
+    rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict)]
     for row in rows:
         if not isinstance(row, dict) or str(row.get("token_name") or "") != (
             CODER_WIZARD_TOKEN_LABEL
@@ -1599,7 +1607,10 @@ def _mint_coder_wizard_token(
     return CoderWizardTokenDocument(
         format_version=STATE_FORMAT_VERSION,
         updated_at=now.isoformat(timespec="seconds"),
-        login=login,
+        # The mint response is {key} only at the pin (GenerateAPIKeyResponse),
+        # so the recorded login is whatever identified the caller — "me" is
+        # honest about that and nothing reads it for routing.
+        login=str(response.get("user_name") or login),
         token=token,
         label=CODER_WIZARD_TOKEN_LABEL,
         expires_at=expires_at.isoformat(timespec="seconds"),

@@ -240,7 +240,16 @@ def federated_surface_values(
     coder = credentials.get("coder") if "coder" in enabled_packs else None
     if coder is not None:
         values[CODER_OIDC_ISSUER_URL_KEY] = f"https://{casdoor_hostname}"
-        values[CODER_OIDC_EMAIL_DOMAIN_KEY] = root_domain
+        if not front_door:
+            # The rung-F email-domain pin: JIT-created accounts must carry
+            # the stack's own domain. Under the front door this pin becomes
+            # a trap — box-measured on the first flip: the human admin's IdP
+            # email lives on the operator's mail domain, not the stack root,
+            # and Coder answered "Unauthorized email" at the OIDC callback
+            # for the OWNER. The door's own gate (self-signup OFF; every
+            # person arrives through a wizard lane) is the real admission
+            # control there, so the key simply stops rendering.
+            values[CODER_OIDC_EMAIL_DOMAIN_KEY] = root_domain
         values[CODER_OIDC_CLIENT_ID_KEY] = coder.client_id
         values[CODER_OIDC_CLIENT_SECRET_KEY] = coder.client_secret
         values[CODER_OIDC_SCOPES_KEY] = _CODER_OIDC_SCOPES

@@ -311,3 +311,24 @@ code-verified at the tag:
   `/users/{user}/login-type` is per-user, needs a session, and answers
   a different question — a lane that may have lost the password door cannot
   interrogate it. Align-lane semantics are unchanged.
+
+### Box-measured correction 2 (first owner OIDC login): the email-domain pin unpins
+
+The owner's first through-the-door login reached the Coder callback with a
+live code and came back "Unauthorized email": the rung-F synthesis pins
+`CODER_OIDC_EMAIL_DOMAIN` to the stack root, and the human's IdP email lives
+on the operator's mail domain. Under `CASDOOR_FRONT_DOOR` the pin stops
+rendering — the door itself (self-signup OFF, every person arrives through a
+wizard lane) is the admission control, and a double-lock that traps the
+owner is not defense, it is an outage. Flag-off boxes keep the pin exactly
+as shipped.
+
+### Box-measured correction 3 (first flip, second attempt): mint self-scoped at `me`
+
+`UserParam` 404s a plain member addressing any login but its own — the mint
+addresses `/api/v2/users/me/keys/tokens`, which is exactly the permission
+boundary a personal-token mint needs anyway. The list route (no
+`include_all`) answers only the caller's own tokens at the pin, so the
+retire-before-create lane cannot shadow another user's same-name token.
+Also under this flip: `CODER_OIDC_EMAIL_DOMAIN` stops rendering (correction 2)
+and FileX's through-the-door login was proven by hand in a browser.

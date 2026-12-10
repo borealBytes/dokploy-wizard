@@ -166,6 +166,11 @@ def test_front_door_flag_swaps_the_form_hide_keys(tmp_path: Path) -> None:
     coder = _values(tmp_path, enabled_packs=("coder",), front_door=True)
     assert coder["CODER_DISABLE_PASSWORD_AUTH"] == "true"
     assert coder["CODER_OIDC_IGNORE_EMAIL_VERIFIED"] == "true"
+    # The email-domain pin stops rendering under the front door: the IdP
+    # roster is the gate, and a person whose email lives off the stack root
+    # must not be answered "Unauthorized email" at their own callback
+    # (box-measured on the first flip).
+    assert "CODER_OIDC_EMAIL_DOMAIN" not in coder
     assert coder["CODER_OIDC_CLIENT_ID"] == "cid"  # the base block is untouched
 
     filex = _values(
