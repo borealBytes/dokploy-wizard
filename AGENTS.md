@@ -149,6 +149,47 @@ By default, proof does **not** run a second install pass. It is verification-fir
   --strict-idempotency
 ```
 
+## On-Box And Local CLIs
+
+Prefer these real CLIs over ad-hoc HTTP when driving or verifying deployed
+services. Availability and shapes below were measured on the reference box
+(2026-12-10).
+
+- **`coder`** — the authoritative binary is `/opt/coder` *inside* the coder
+  container, and the wizard drives it with `CODER_URL=http://127.0.0.1:3000`
+  (the container's own listener) plus `CODER_SESSION_TOKEN`, so no interactive
+  `coder login` is needed:
+  ```bash
+  docker exec -e CODER_URL=http://127.0.0.1:3000 -e CODER_SESSION_TOKEN=<token> \
+    <coder-container> /opt/coder stop <workspace-name>   # also: start, restart, templates push, versions
+  ```
+  A host-side `coder` CLI exists (`/usr/local/bin`, v2.38.5) but the box pins
+  v2.39.4 — use the in-container copy for anything parse-sensitive. Get the
+  token from the login recipe below; the wizard's own state dir does not store it.
+- **Coder API from the host (the 401 trap)** — login is
+  `POST https://127.0.0.1/api/v2/users/login` (the Dokploy 443 edge) with
+  `Host: <coder hostname>` and body `{"email","password"}`; the returned
+  `session_token` rides a `Coder-Session-Token` header. The same credentials
+  posted to bare `http://127.0.0.1:3000` from the host return 401, and the
+  v1 `login_type`/`username` shapes are rejected. Mirror `_coder_login` and
+  `_coder_request` in `src/dokploy_wizard/dokploy/coder.py`.
+- **`gitea`** — run it inside the gitea container
+  (`docker exec <gitea-container> gitea admin auth list`). On Gitea 28.4 the
+  compose `environment:` block is inert for OAuth sources and the admin API's
+  auth routes 404, so the in-container CLI is the only trusted identity lane
+  (ADR 0020). `tea` (v0.16.0, `~/.local/bin/tea`) covers API-side reads —
+  repos, users, orgs — once a token exists.
+- **`cf`** — the official Cloudflare CLI (v1.0.0-beta.28, `~/.local/bin/cf`)
+  for verifying zone records, tunnel mappings, and Access policies the wizard
+  creates. Authenticate with `cf auth` or `CLOUDFLARE_API_TOKEN`. Wrangler is
+  only needed for Workers projects, not for wizard flows.
+- **`paramiko`** — a declared project dependency (`pyproject.toml`); the
+  remote helper and all box probes need it, and the bin shims exec `python3`
+  directly. On machines whose system interpreter lacks paramiko, run through
+  the project venv: `HOME=/home/clay uv run python3 …`. Connect probes with
+  `allow_agent=False, look_for_keys=False`, and reach tunnel-only https URLs
+  through a direct-tcpip channel to `127.0.0.1` on the box.
+
 ## .install.env
 
 `.install.env` is the working operator env file. It stays at repo root and contains flat `key=value` pairs for credentials, domains, pack flags, and model provider settings.
