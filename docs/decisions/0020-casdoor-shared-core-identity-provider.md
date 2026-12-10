@@ -551,9 +551,11 @@ reference box the same day:
 - **Correction 9's blindness repeats one service over — the fold chain.**
   The GENERIC_* lines are synthesized from state, not env-ledger keys, so the
   planner cannot see either delivery; the modify hook now walks the whole
-  chain in one place: row-issued-unshipped → fold `shared_core` (the render
-  marks the doc); shipped-and-Access-app-owned → fold `cloudflare_access`
-  (the teardown rebuilds the ledger). The seed pass that issues a fresh row
+  chain in one place: row-MISSING-or-unshipped → fold `shared_core` (a box
+  seeded before this directive shipped has no row and no env key to schedule
+  the seed — box-proven on the first converge attempt, pure noop; the fold
+  covers both, and the render marks the doc); shipped-and-Access-app-owned →
+  fold `cloudflare_access` (the teardown rebuilds the ledger). The seed pass that issues a fresh row
   re-applies its own compose in-phase (post-seed `refresh_compose`), so
   existing boxes deliver in one modify; fresh installs keep the two-pass
   converge (the in-process compose early-returns before the seed exists) —
