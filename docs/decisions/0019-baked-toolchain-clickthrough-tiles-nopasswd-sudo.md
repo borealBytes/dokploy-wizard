@@ -85,3 +85,24 @@ build stuck starting and zero script output. The whole startup script now
 rides `base64gzip`-compressed through stdin (`echo <b64> | base64 -d | gzip
 -d | bash`), which restores growth headroom; the coder-pack test pins the
 wrapper.
+### Addendum (2026-12-10, evening): stuck template-version tombstones
+
+The registry flake has a second failure mode beyond the fast
+`ERR_CONNECTION_TIMED_OUT`: a wedged import job that sits in `running`
+(observed 56 minutes) while every same-name push answers "already exists".
+The push is duplicate-tolerant and the version name is content-derived, so
+the active version quietly stays STALE while restarts faithfully rebuild the
+previous startup script — "the workspace looks the same" was the accurate
+report, three restarts deep. Measured at v2.40.1:
+
+- `DELETE /api/v2/templateversions/{id}` → 405 (the route allows GET/PATCH
+  only); cancellation is `PATCH /api/v2/templateversions/{id}/cancel`
+  (200 → job moves `canceling` → `canceled`).
+- Activation truth lives in `GET /api/v2/templates/{id}` →
+  `active_version_id`; versions-list rows carry no active flag.
+- CLI verbs are `archive | list | promote | unarchive` — there is no delete.
+
+Doctrine: the wizard's duplicate-tolerant push now verifies activation
+(`_ensure_duplicate_template_version_activated`) and fails the phase loudly
+with the cancel → content-bump → rerun (or `promote`) recovery. Silent
+staleness is the failure mode; verification is the fix.

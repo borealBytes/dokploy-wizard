@@ -1,3 +1,9 @@
+# Dokploy Wizard coder template (ubuntu + code-server + baked toolchain + desktop
+# apps + opencode-go litellm shim + model refresh).
+# 2026-12-10: re-import content bump — the previous version name's import job
+# wedged on a registry flake (stuck `running`); the version name is content-
+# derived, so a clean re-push must change this file.
+# Terraform formatting is controlled by the pinned CI formatter.
 terraform {
   required_providers {
     coder = {

@@ -2857,10 +2857,94 @@ def _push_default_template(
             output=output,
             template_version_name=template_version_name,
         ):
+            # Box-measured (2026-12-10): a same-name duplicate can be a stuck
+            # import tombstone (registry flake mid-import leaves the job
+            # `running`). The push then silently keeps the PREVIOUS active
+            # version and every workspace restart rebuilds stale content.
+            # Verify activation before calling the duplicate a success.
+            _ensure_duplicate_template_version_activated(
+                hostname=hostname,
+                session_token=session_token,
+                template_name=template_name,
+                template_version_name=template_version_name,
+            )
             return
         raise CoderError(
             f"Unable to push default Coder template '{template_name}': {output}"
         )
+
+
+def _ensure_duplicate_template_version_activated(
+    *,
+    hostname: str,
+    session_token: str,
+    template_name: str,
+    template_version_name: str,
+) -> None:
+    """Raise unless the duplicate version is demonstrably the active one.
+
+    A duplicate push is only benign when the existing version finished
+    importing AND is the template's active version; anything else (running /
+    canceled / failed import, or a succeeded version that never activated)
+    must fail the phase loudly instead of letting restarts ride stale content.
+    """
+    templates = _coder_request(
+        hostname=hostname,
+        method="GET",
+        path="/api/v2/templates",
+        session_token=session_token,
+    )
+    rows = templates if isinstance(templates, list) else templates.get("templates", [])
+    template = next(
+        (
+            row
+            for row in rows
+            if isinstance(row, dict) and row.get("name") == template_name
+        ),
+        None,
+    )
+    if not isinstance(template, dict) or not template.get("id"):
+        raise CoderError(
+            f"Coder template version '{template_version_name}' was reported as an "
+            f"existing duplicate, but template '{template_name}' is not visible via "
+            "the Coder API."
+        )
+    template_id = str(template["id"])
+    versions = _coder_request(
+        hostname=hostname,
+        method="GET",
+        path=f"/api/v2/templates/{template_id}/versions",
+        session_token=session_token,
+    )
+    version_rows = versions if isinstance(versions, list) else versions.get("versions") or []
+    target = next(
+        (
+            row
+            for row in version_rows
+            if isinstance(row, dict) and row.get("name") == template_version_name
+        ),
+        None,
+    )
+    detail = _coder_request(
+        hostname=hostname,
+        method="GET",
+        path=f"/api/v2/templates/{template_id}",
+        session_token=session_token,
+    )
+    active_version_id = str(detail.get("active_version_id") or "")
+    if isinstance(target, dict) and str(target.get("id") or "") == active_version_id:
+        return
+    job_status = ""
+    if isinstance(target, dict) and isinstance(target.get("job"), dict):
+        job_status = str(target["job"].get("status") or "")
+    raise CoderError(
+        f"Coder template version '{template_version_name}' already exists for template "
+        f"'{template_name}' but is not the active version (import job status: "
+        f"{job_status or 'unknown'}). Recovery: while the job is running, cancel it "
+        "with PATCH /api/v2/templateversions/<id>/cancel; the version name is "
+        "content-derived, so a clean re-push needs a template content change, or "
+        "promote a succeeded version with 'coder templates versions promote'."
+    )
 
 
 def _is_duplicate_template_version_error(*, output: str, template_version_name: str) -> bool:

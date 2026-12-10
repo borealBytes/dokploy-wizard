@@ -1169,7 +1169,22 @@ def test_push_default_template_treats_duplicate_deterministic_version_as_success
             ),
         )
 
+    def fake_request(**kwargs: object) -> dict[str, object] | list[object]:
+        path = str(kwargs["path"])
+        if path == "/api/v2/templates":
+            return [{"id": "tpl-1", "name": "ubuntu-vscode-opencode-web"}]
+        if path == "/api/v2/templates/tpl-1":
+            return {"active_version_id": "ver-1"}
+        return [
+            {
+                "id": "ver-1",
+                "name": template_version_name,
+                "job": {"status": "succeeded"},
+            }
+        ]
+
     monkeypatch.setattr(coder_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
 
     coder_module._push_default_template(
         container_name="coder-container",
@@ -1178,6 +1193,53 @@ def test_push_default_template_treats_duplicate_deterministic_version_as_success
         template_name="ubuntu-vscode-opencode-web",
         template_version_name=template_version_name,
     )
+
+
+def test_push_default_template_duplicate_stuck_tombstone_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Box-measured 2026-12-10: a duplicate whose import job is stuck must not
+    pass as success — restarts would silently rebuild the previous active
+    version forever."""
+    template_version_name = "dokploy-wizard-093da32487d3dcd1"
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        return subprocess.CompletedProcess(
+            args,
+            1,
+            stdout="",
+            stderr=(
+                f'error: A template version with name "{template_version_name}" '
+                "already exists for this template."
+            ),
+        )
+
+    def fake_request(**kwargs: object) -> dict[str, object] | list[object]:
+        path = str(kwargs["path"])
+        if path == "/api/v2/templates":
+            return [{"id": "tpl-1", "name": "ubuntu-vscode-opencode-web"}]
+        if path == "/api/v2/templates/tpl-1":
+            return {"active_version_id": "ver-old-8"}
+        return [
+            {
+                "id": "ver-1",
+                "name": template_version_name,
+                "job": {"status": "running"},
+            }
+        ]
+
+    monkeypatch.setattr(coder_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    with pytest.raises(coder_module.CoderError, match="not the active version"):
+        coder_module._push_default_template(
+            container_name="coder-container",
+            hostname="coder.example.com",
+            session_token="session-123",
+            template_name="ubuntu-vscode-opencode-web",
+            template_version_name=template_version_name,
+        )
 
 
 def test_push_default_template_raises_for_unrelated_failure(

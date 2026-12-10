@@ -112,7 +112,14 @@ A coder-phase push that dies on `Failed to install .../docker ...: Failed
 instances ... net::ERR_CONNECTION_TIMED_OUT` (registry.terraform.io) is an
 upstream flake measured twice on the reference box: rerun the same
 `modify --force-phase coder` once before investigating — the provisioner
-reuses the locked provider versions on a good pass.
+reuses the locked provider versions on a good pass. If instead a push HANGS
+for minutes, the same flake likely wedged the version's import job in
+`running` (a tombstone: same-name pushes then answer "already exists" and
+restarts keep rebuilding the stale active version). Cancel it with
+`PATCH /api/v2/templateversions/<id>/cancel` (there is no DELETE), land any
+template content change (version names are content-derived), and rerun;
+since ADR 0019's tombstone addendum the wizard fails the phase loudly in
+this state instead of no-op'ing.
 
 What the helper does:
 
@@ -177,6 +184,9 @@ services. Availability and shapes below were measured on the reference box
   A host-side `coder` CLI exists (`/usr/local/bin`, v2.38.5) but the box pins
   v2.39.4 — use the in-container copy for anything parse-sensitive. Get the
   token from the login recipe below; the wizard's own state dir does not store it.
+  For interactive troubleshooting inside a workspace, the same invocation
+  gives a real PTY — `/opt/coder ssh <workspace>` (and `code-server`'s
+  terminal for the human path) — instead of nested `docker exec` quoting.
 - **Coder API from the host (the 401 trap)** — login is
   `POST https://127.0.0.1/api/v2/users/login` (the Dokploy 443 edge) with
   `Host: <coder hostname>` and body `{"email","password"}`; the returned
