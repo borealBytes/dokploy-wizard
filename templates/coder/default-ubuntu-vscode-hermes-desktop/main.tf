@@ -823,8 +823,14 @@ ai_label = "coder-" + login
 ai_token = existing.get("SHARED_AI_TOKEN")
 ai_alive = False
 if ai_token:
-    ai_alive_status, _ = call("GET", "/api/ai/versions?path=Files%3A%2F%2F", ai_token)
-    ai_alive = ai_alive_status == 200
+    # Liveness probe on the team folder: `Shared` is the current name, `Files`
+    # the pre-rename one (a box whose rename was refused keeps answering on
+    # the legacy path). Either 200 means the token still rides real grants.
+    for probe_path in ("Shared%3A%2F%2F", "Files%3A%2F%2F"):
+        ai_alive_status, _ = call("GET", "/api/ai/versions?path=" + probe_path, ai_token)
+        if ai_alive_status == 200:
+            ai_alive = True
+            break
 if not ai_alive:
     status, tokens = call("GET", "/api/admin/ai-tokens", token)
     for row in ((tokens or {}).get("tokens", []) if isinstance(tokens, dict) else []):
@@ -1028,7 +1034,18 @@ while :; do
     [ -n "$bucket" ] || continue
     point="$HOME/$dir"
     mkdir -p "$point"
-    mountpoint -q "$point" && continue
+    if mountpoint -q "$point"; then
+      # A wedged rclone (upstream 403/500 storm during a FileX restart) leaves
+      # a dead FUSE endpoint that still passes the mountpoint check, and
+      # fusermount3 refuses the path until it is detached (measured on the
+      # reference box 2026-12-10: the private mount died and every remount
+      # attempt answered "Permission denied"). Heal it: bounded stat, lazy
+      # detach, and the next cycle (15s) mounts fresh.
+      if ! timeout 5 stat "$point" >/dev/null 2>&1; then
+        fusermount3 -u -z "$point" 2>/dev/null || umount -l "$point" 2>/dev/null || true
+      fi
+      continue
+    fi
     # A launch still settling looks unmounted for a second: check for the
     # live rclone child before spawning a mount onto itself.
     pgrep -f "rclone mount filex:$bucket $point" >/dev/null 2>&1 && continue
@@ -1036,6 +1053,7 @@ while :; do
       --config "$HOME/.config/rclone/rclone.conf" \
       --s3-disable-checksum \
       --allow-non-empty \
+      --timeout 30s \
       --vfs-cache-mode full \
       --vfs-cache-max-size "$${SHARED_CACHE_SIZE:-10G}" \
       --vfs-cache-max-age "$${SHARED_CACHE_AGE:-48h}" \

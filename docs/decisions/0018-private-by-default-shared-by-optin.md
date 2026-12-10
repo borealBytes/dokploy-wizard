@@ -71,3 +71,21 @@ checklist items 12–13's API side by measurement against the pinned build:
 
 Consequence: the operator never touches the FileX UI to wire storage; group
 membership (and future Casdoor→FileX group sync) is the only checkbox.
+
+The same day's box pass also cost a mount wedge worth recording: restarting
+the FileX service (a compose-level change) made the S3 door answer
+`InvalidAccessKeyId` for a few minutes while its key cache rebuilt, and the
+running rclone mounts died on the 403 storm. A dead FUSE endpoint still
+passes `mountpoint -q`, so the supervisor judged the mount healthy forever
+and every remount attempt died on fusermount3 "Permission denied". The
+supervisor now health-checks each mountpoint with a bounded `stat`, lazily
+detaches a dead one, and remounts it on the next 15s cycle; the rclone
+launches also carry `--timeout 30s` so upstream hangs surface as errors
+instead of infinite FUSE stalls. Versioning posture measured alongside:
+the bucket's versioning is on (`versioning_enabled: true` in the pack's own
+state), so mount-path overwrites keep their prior bytes as bucket versions;
+FileX's version *catalog* (what the UI history and `shared-versions` show)
+is populated by FileX's own upload path (`FILEX_VERSIONS_ON_OVERWRITE=1`,
+where `=0` is documented in the binary as "an overwrite destroys the prior
+bytes with no snapshot"). Both `Shared` and `Private-<login>` sit on the
+same versioned bucket, so both postures are identical by construction.

@@ -5111,6 +5111,16 @@ def test_storage_surface_mount_lane_is_baked_into_the_template() -> None:
         in template
     )
     assert 'first_shared = next((bucket for mount_dir, bucket in mounts if mount_dir != "private"), "Shared")' in template
+    # Supervisor self-healing (measured wedge 2026-12-10: a FileX restart 403'd
+    # a running mount; the dead FUSE endpoint passed `mountpoint -q` and every
+    # remount died on fusermount3 "Permission denied"): bounded stat, lazy
+    # detach, remount next cycle — plus rclone's own --timeout so upstream
+    # hangs surface as errors instead of infinite FUSE stalls.
+    assert 'timeout 5 stat "$point"' in template
+    assert "fusermount3 -u -z" in template
+    assert "--timeout 30s" in template
+    # Helper-token liveness probes the current folder name and the legacy one.
+    assert '("Shared%3A%2F%2F", "Files%3A%2F%2F")' in template
     assert 'filex:' in template
 
 
