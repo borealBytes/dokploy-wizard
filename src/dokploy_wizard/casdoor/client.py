@@ -100,7 +100,11 @@ class CasdoorClient:
                 "organization": organization,
                 "username": username,
                 "password": password,
-                "type": "password",
+                # Box-measured 2026-12-09 (openmerge.me, casdoor v4.35.0):
+                # the form-login discriminator is type="login"; "password"
+                # answers 200 with "unknown response type" (the same door the
+                # web console posts through).
+                "type": "login",
                 "name": username,
             },
         )

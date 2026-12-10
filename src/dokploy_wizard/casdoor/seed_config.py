@@ -31,7 +31,10 @@ if TYPE_CHECKING:
 # spellings; FileX's is the route the rung-F patch reads back, marked
 # PENDING-VPS checklist 11 (the exact path is a FileX-side measurement).
 _CALLBACKS: dict[str, str] = {
-    "coder": "/api/v1/users/oidc/callback",
+    # Coder's OIDC callback (docs v2.40, measured 2026-12-09): /api/v2 —
+    # the older /api/v1 spelling is Coder's legacy alias; register the
+    # current path, and the box pass proves it end to end.
+    "coder": "/api/v2/users/oidc/callback",
     "gitea": "/user/oauth2/casdoor/callback",
     "filex": "/api/auth/oidc/callback",
     # LiteLLM's generic-OIDC callback is the fixed path /sso/callback

@@ -57,7 +57,7 @@ CLIENT_BASE = "https://auth.example.test"
 STACK = "openmerge-me"
 CASDOOR_SERVICE = "openmerge-me-shared-casdoor"
 
-CODER_CALLBACK = "https://coder.example.com/api/v1/users/oidc/callback"
+CODER_CALLBACK = "https://coder.example.com/api/v2/users/oidc/callback"
 GITEA_CALLBACK = "https://gitea.example.com/user/oauth2/casdoor/callback"
 FILEX_CALLBACK = "https://filex.example.com/api/auth/oidc/callback"
 LITELLM_CALLBACK = "https://litellm.example.com/sso/callback"
@@ -121,7 +121,7 @@ def test_sign_in_posts_a_form_login_against_the_built_in_app() -> None:
         "organization": "built-in",
         "username": "admin",
         "password": "init-pw",
-        "type": "password",
+        "type": "login",
         "name": "admin",
     }
     # The cookie jar is empty before the login: the request carries no Cookie.
