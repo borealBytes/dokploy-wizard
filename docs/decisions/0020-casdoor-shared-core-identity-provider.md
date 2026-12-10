@@ -107,3 +107,61 @@ section only annotates.
   the roster is complete before the first sign-in.
 - Every `/api` path spelling in `client.py` is PENDING-VPS checklist 5–8 —
   the first box pass confirms or amends; the lane refuses to guess silently.
+
+### Rung F addendum — the box-measured contract (openmerge.me, v4.35.0, 2026-12-09)
+
+The seed lane ran against the live pin for the first time; several rung-E
+PENDING-VPS guesses were wrong and are corrected in `client.py`/`seed.py`
+(the code comments carry the per-field evidence). Where a claim above
+conflicts with this list, **this list wins**:
+
+- **Ids.** Every row id is `owner/name`. Orgs are addressed `admin/<name>`
+  (org rows carry no `id` field — the id exists only in the query). The
+  server **normalizes every application's owner to `admin` on add** (a body
+  owner of `<org>` is silently rewritten), so consumer apps read back at
+  `admin/app-<surface>` like the built-in; the login/signup scope is the
+  row's `organization` field, which is what the add-user gate checks.
+- **Updates key on the query** (`?id=owner/name`) with the full live row as
+  body. Delete routes reject empty bodies (`invalid JSON: unexpected end of
+  JSON input`). The org row's `applications` list is **computed** — client
+  writes to it are dropped, so the link is owned by the app rows, not the
+  org row.
+- **`update-user` needs `columns`.** Without the `columns` query the route
+  answers "ok" and applies NOTHING (measured twice). The field-suffixed
+  route `/api/update-user/<field>` does not exist at the pin.
+  `set_user_field` and `update_user` now always send the columns list.
+- **Passwords are stored verbatim.** With `passwordType: bcrypt` Casdoor
+  treats the `password` field as the finished hash — the rung-E note above
+  ("Casdoor hashes the plaintext it receives") was the wrong guess, and the
+  first human login on the box proved it (`wrong-password`, account
+  frozen). The lane now seeds real bcrypt digests (12 rounds).
+  `get-user` masks the field as `***`, so storage shape is never observable
+  through the API — only through a login.
+- **Failed-login freeze is time-based and in-memory**: 3 strikes →
+  "wait for 15 minutes", the counter lives nowhere on the user row. Seed
+  lanes must not retry passwords casually.
+- **Schema moves at v4**: signup lives on the application (`enableSignUp:
+  False` + `disableSelfSignup: True`, replacing the E note's org
+  `enableSignup`); there is no org `enableMfa` — Required-rule `mfaItems`
+  ARE the enforcement; password policy is `passwordOptions`; app keys are
+  `clientId`/`clientSecret` (lowercase d); `signinMethods` is a list of
+  `{name, displayName, rule}` objects with the email method spelled
+  `"Verification code"`; per-app social rows carry the full provider object.
+  The Email provider has no `user` field (username rides `clientId`) and no
+  `enable` bool (`state: "Active"`).
+- **Ordering is doctrine**: applications before users — Casdoor refuses
+  add-user into an organization no application names yet ("users can only
+  be added after an application is created in it").
+
+Idempotency was proven on the box: a second and third pass report
+`already_present` with only the admin note, no writes.
+
+**Roster pivot (F part 2).** On federated boxes the identity lanes read the
+roster from the Casdoor organization, not Coder: `_casdoor_identity_pass`
+(carried by both the coder phase and `sync-identities`) signs in with the
+provisioner document, converges the seed — so `CODER_COLLABORATOR_PASSWORD_*`
+carryover still lands within the timer cadence — and returns the org's
+login→email map. Presence in the org *is* the deprovision signal; the
+claim-ledger doctrine is unchanged, only its source moved. Any Casdoor
+failure (or a `CASDOOR_ENABLED=0` box) falls back to the Coder roster with
+one honest note — an identity convenience never takes the pass down.
