@@ -2143,6 +2143,12 @@ AUTH = "Basic " + base64.b64encode(
 ).decode()
 UPSTREAM = int(ENV.get("OPENCODE_SERVE_PORT", "4097"))
 LISTEN = int(ENV.get("OPENCODE_WEB_PORT", "4096"))
+# Box-measured 2026-12-10: opencode web's service worker cached so hard that
+# a redeploy kept serving the PREVIOUS frontend (API-shape drift surfaced as
+# "can't reach server backend") until a manual Ctrl+Shift+R. Forcing
+# revalidation on the document + service-worker scope makes every future
+# deploy live on the next navigation instead. Hashed assets pass through.
+NO_CACHE_PATHS = {"/", "/index.html", "/sw.js", "/manifest.webmanifest"}
 
 
 class Shim(http.server.BaseHTTPRequestHandler):
@@ -2185,6 +2191,32 @@ class Shim(http.server.BaseHTTPRequestHandler):
                     pass
 
             threading.Thread(target=to_upstream, daemon=True).start()
+            prefix = b""
+            if self.command in ("GET", "HEAD") and self.path.split("?", 1)[0] in NO_CACHE_PATHS:
+                buf = b""
+                while b"\r\n\r\n" not in buf and len(buf) < 65536:
+                    chunk = up.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                cut = buf.find(b"\r\n\r\n")
+                if cut != -1:
+                    statusline, _, headers = buf[:cut].partition(b"\r\n")
+                    kept = [
+                        ln
+                        for ln in headers.split(b"\r\n")
+                        if ln.split(b":", 1)[0].strip().lower() != b"cache-control"
+                    ]
+                    prefix = (
+                        statusline
+                        + b"\r\n"
+                        + b"\r\n".join(kept)
+                        + b"\r\nCache-Control: no-cache\r\n\r\n"
+                        + buf[cut + 4:]
+                    )
+                else:
+                    prefix = buf
+            self.wfile.write(prefix)
             while True:
                 chunk = up.recv(65536)
                 if not chunk:

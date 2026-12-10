@@ -252,6 +252,12 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
     # click-through doctrine (Coder session = the only human-facing gate).
     assert 'opencode serve --hostname 127.0.0.1 --port "$OPENCODE_SERVE_PORT"' in template
     assert "opencode-auth-shim.py" in template
+    # 2026-12-10 box lesson: opencode web's service worker cached the old
+    # frontend across redeploys (phone saw "can't reach server backend"
+    # until Ctrl+Shift+R). The shim rewrites the response head on the
+    # document/SW/manifest scope to force revalidation.
+    assert "Cache-Control: no-cache" in template
+    assert 'NO_CACHE_PATHS = {"/", "/index.html", "/sw.js", "/manifest.webmanifest"}' in template
     assert "/home/coder/.config/dokploy/opencode-web.env" in template
     assert "OPENCODE_SERVER_PASSWORD" in template
     assert "opencode-server-password" not in template
