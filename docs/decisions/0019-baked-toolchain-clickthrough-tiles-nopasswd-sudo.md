@@ -39,3 +39,33 @@ happen per-boot over the network today.
 - No human secret inside workspaces at all; boot becomes mounts+mints.
 - Prod host sudo gains the cert story later; the workspace stays a
   single-tenant convenience machine.
+
+## Addendum (2026-12-10): opencode v2.5.1 enforces serve auth — shim restores click-through
+
+Measured on the reference box against `opencode v2.5.1`:
+
+- `opencode serve` on loopback **always** enforces a server password; unset
+  `OPENCODE_SERVER_PASSWORD` mints a random one per boot and prints it to
+  stdout (`server password …`). An uncredentialed `GET /api/model` returns
+  401 with `www-authenticate: Basic realm="Secure Area"` — so the deleted
+  password returned as a per-boot random, and the tile started demanding a
+  pairing link. Every workspace restart also silently revoked any pasted
+  password (the random rotates), breaking manual pairing.
+- Setting `OPENCODE_SERVER_PASSWORD` suppresses the mint (no password line
+  in the log) and HTTP basic auth accepts `opencode:<password>`; `GET`,
+  `POST`, and the `/api/event` SSE stream all relay through a local
+  stdlib shim that injects the header on every request (bidirectional pump
+  covers WebSocket-upgrade routes too).
+- Zero existing consumers of the old behavior: the workspace's
+  `gateway-connections.json` lists only the local hermes connection, the
+  webui bootstrap log never scraped the password line, and no socket was
+  connected to 4096 apart from the tile itself.
+
+Decision (doctrine unchanged): serve binds loopback `:4097` with a per-boot
+urandom `OPENCODE_SERVER_PASSWORD` written to a `0600` env file inside the
+workspace volume (`~/.config/dokploy/opencode-web.env`), and
+`~/.local/share/dokploy/opencode-auth-shim.py` listens on the tile port and
+injects basic auth on every proxied request. The secret stays machine-only
+— no human ever sees it, it rotates every boot, and the tile remains
+session-in-logged-in. A baked/shared password stays evicted; the ADR 0019
+assertions in `tests/unit/test_coder_pack.py` now pin the shim wiring.

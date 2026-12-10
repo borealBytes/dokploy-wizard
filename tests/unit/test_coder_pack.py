@@ -230,12 +230,16 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
         "templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf"
     ).read_text(encoding="utf-8")
 
-    assert 'nohup opencode serve --hostname 127.0.0.1 --port "$OPENCODE_WEB_PORT"' in template
-    # ADR 0019 eviction: the serve password is GONE (the password file, the
-    # export, and the bake marker with it). The tile's gate is the Coder
-    # session (share=owner + loopback bind), so a baked shared password only
-    # parked the operator's credential in every collaborator's home volume.
-    assert "OPENCODE_SERVER_PASSWORD" not in template
+    # ADR 0019 + 2026-12-10 addendum: opencode v2.5.1 enforces a per-boot
+    # random serve password, so the tile rides a loopback auth-shim instead.
+    # serve binds 4097 with a per-boot urandom machine secret (a 0600 env
+    # file inside the workspace volume — never a baked operator credential);
+    # the shim on $OPENCODE_WEB_PORT injects it on every request, keeping the
+    # click-through doctrine (Coder session = the only human-facing gate).
+    assert 'opencode serve --hostname 127.0.0.1 --port "$OPENCODE_SERVE_PORT"' in template
+    assert "opencode-auth-shim.py" in template
+    assert "/home/coder/.config/dokploy/opencode-web.env" in template
+    assert "OPENCODE_SERVER_PASSWORD" in template
     assert "opencode-server-password" not in template
     assert "__DOKPLOY_WIZARD_OPENCODE_SERVER_PASSWORD__" not in template
     # ADR 0019 click-through covers the webapp too: its basic-auth pair is a

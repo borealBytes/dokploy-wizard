@@ -1976,17 +1976,112 @@ PY
     fi
 
     OPENCODE_WEB_PORT=4096
+    OPENCODE_SERVE_PORT=4097
 
-    # ADR 0019: no serve password. opencode mints a random one per boot and
-    # pairs clients against it; the browser that arrives through this tile is
-    # ALREADY past the only gate that matters — share=owner on a loopback bind
-    # behind the Coder proxy behind Cloudflare Access, the same perimeter VS
-    # Code Web trusts for years. A baked shared password here was one operator
-    # credential sitting in every collaborator's home volume to guard a port
-    # no other human can reach, so it is deleted, and the tile is
-    # click-through: session in = logged in. The pre-0019 password file stays
-    # on old volumes, unread by anything.
-    nohup opencode serve --hostname 127.0.0.1 --port "$OPENCODE_WEB_PORT" >/tmp/opencode-web.log 2>&1 &
+    # ADR 0019's doctrine (click-through tile: the Coder session is the only
+    # gate, loopback bind behind the proxy behind Access) still holds; the
+    # 2026-12-10 addendum is the measured reality that broke it: opencode
+    # v2.5.1 enforces a per-boot RANDOM server password on every serve, so
+    # the tile started demanding pairing and every workspace restart
+    # silently revoked any pasted password. The fix keeps the doctrine with a
+    # machine secret: serve binds loopback on 4097 with a urandom
+    # OPENCODE_SERVER_PASSWORD (set => the random mint is skipped, measured),
+    # and a stdlib auth-shim listens on $OPENCODE_WEB_PORT for the tile,
+    # injecting Basic auth on every request, HTTP and WebSocket-upgrade
+    # alike (GET/POST/SSE relay measured on the box). The password never
+    # leaves the workspace volume — one 0600 env file is the single source
+    # both processes read; no human ever sees it, so it can rotate every
+    # boot. The pre-0019 password file stays on old volumes, unread.
+    mkdir -p /home/coder/.config/dokploy /home/coder/.local/share/dokploy
+    cat > /home/coder/.local/share/dokploy/opencode-auth-shim.py <<'SHIMEOF'
+import base64
+import http.server
+import socket
+import threading
+
+ENV = {}
+with open("/home/coder/.config/dokploy/opencode-web.env", encoding="utf-8") as handle:
+    for line in handle:
+        if "=" in line:
+            key, _, value = line.strip().partition("=")
+            ENV[key] = value
+AUTH = "Basic " + base64.b64encode(
+    b"opencode:" + ENV["OPENCODE_SERVER_PASSWORD"].encode()
+).decode()
+UPSTREAM = int(ENV.get("OPENCODE_SERVE_PORT", "4097"))
+LISTEN = int(ENV.get("OPENCODE_WEB_PORT", "4096"))
+
+
+class Shim(http.server.BaseHTTPRequestHandler):
+    def relay(self):
+        up = None
+        try:
+            up = socket.create_connection(("127.0.0.1", UPSTREAM))
+            head = ("%s %s HTTP/1.1\r\n" % (self.command, self.path)).encode()
+            seen_auth = False
+            for name, value in self.headers.items():
+                if name.lower() == "authorization":
+                    seen_auth = True
+                head += ("%s: %s\r\n" % (name, value)).encode("utf-8", "surrogateescape")
+            if not seen_auth:
+                head += ("Authorization: %s\r\n" % AUTH).encode()
+            head += b"\r\n"
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                head += self.rfile.read(length)
+            up.sendall(head)
+
+            def to_upstream():
+                try:
+                    while True:
+                        chunk = self.rfile.read(65536)
+                        if not chunk:
+                            break
+                        up.sendall(chunk)
+                except OSError:
+                    pass
+                try:
+                    up.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+            threading.Thread(target=to_upstream, daemon=True).start()
+            while True:
+                chunk = up.recv(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except Exception:
+            pass
+        finally:
+            if up is not None:
+                try:
+                    up.close()
+                except OSError:
+                    pass
+            self.close_connection = True
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = relay
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", LISTEN), Shim).serve_forever()
+SHIMEOF
+    OPENCODE_WEB_PASSWORD="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)"
+    umask 077
+    cat > /home/coder/.config/dokploy/opencode-web.env <<ENVEOF
+OPENCODE_SERVER_PASSWORD=$${OPENCODE_WEB_PASSWORD}
+OPENCODE_SERVE_PORT=$${OPENCODE_SERVE_PORT}
+OPENCODE_WEB_PORT=$${OPENCODE_WEB_PORT}
+ENVEOF
+    nohup env "$$(cat /home/coder/.config/dokploy/opencode-web.env | grep OPENCODE_SERVER_PASSWORD)" \
+      opencode serve --hostname 127.0.0.1 --port "$OPENCODE_SERVE_PORT" >/tmp/opencode-web.log 2>&1 &
+    if ! pgrep -f 'opencode-auth-shim.py' >/dev/null 2>&1; then
+      setsid nohup python3 /home/coder/.local/share/dokploy/opencode-auth-shim.py >>/tmp/opencode-web.log 2>&1 < /dev/null &
+    fi
 
     NESQ_DIR=/home/coder/.cache/hermes-webui-src
     if [ ! -d "$NESQ_DIR/.git" ]; then
