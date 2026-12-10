@@ -106,3 +106,12 @@ Doctrine: the wizard's duplicate-tolerant push now verifies activation
 (`_ensure_duplicate_template_version_activated`) and fails the phase loudly
 with the cancel → content-bump → rerun (or `promote`) recovery. Silent
 staleness is the failure mode; verification is the fix.
+
+Two operational details, measured in the same window: graceful job
+cancellation does NOT kill a stalled `terraform init` — the orphan holds the
+shared plugin-dir lock and every later push queues behind it silently (a
+one-hour-old init in the coder container). `docker exec <coder-container>
+pkill -9 -f terraform` clears it (terraform runs server-side only; live
+workspace agents are unaffected). And a canceled import permanently burns
+its version name — same-name re-push returns "already exists … must be
+unique" — so the recovery bump must actually change template content.
