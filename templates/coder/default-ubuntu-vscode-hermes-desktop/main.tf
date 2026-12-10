@@ -2147,9 +2147,15 @@ LISTEN = int(ENV.get("OPENCODE_WEB_PORT", "4096"))
 
 class Shim(http.server.BaseHTTPRequestHandler):
     def relay(self):
-        up = None
         try:
-            up = socket.create_connection(("127.0.0.1", UPSTREAM))
+            up = socket.create_connection(("127.0.0.1", UPSTREAM), timeout=5)
+        except OSError:
+            # A dead upstream must be VISIBLE: 502, not a silent close that
+            # browsers render as a hung tile (measured: curl exit 000).
+            self.send_error(502, "opencode serve not ready")
+            self.close_connection = True
+            return
+        try:
             head = ("%s %s HTTP/1.1\r\n" % (self.command, self.path)).encode()
             seen_auth = False
             for name, value in self.headers.items():
@@ -2210,7 +2216,7 @@ OPENCODE_SERVER_PASSWORD=$${OPENCODE_WEB_PASSWORD}
 OPENCODE_SERVE_PORT=$${OPENCODE_SERVE_PORT}
 OPENCODE_WEB_PORT=$${OPENCODE_WEB_PORT}
 ENVEOF
-    nohup env "$$(cat /home/coder/.config/dokploy/opencode-web.env | grep OPENCODE_SERVER_PASSWORD)" \
+    nohup env "$(cat /home/coder/.config/dokploy/opencode-web.env | grep OPENCODE_SERVER_PASSWORD)" \
       opencode serve --hostname 127.0.0.1 --port "$OPENCODE_SERVE_PORT" >/tmp/opencode-web.log 2>&1 &
     if ! pgrep -f 'opencode-auth-shim.py' >/dev/null 2>&1; then
       setsid nohup python3 /home/coder/.local/share/dokploy/opencode-auth-shim.py >>/tmp/opencode-web.log 2>&1 < /dev/null &

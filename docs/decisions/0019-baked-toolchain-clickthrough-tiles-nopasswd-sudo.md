@@ -110,12 +110,13 @@ staleness is the failure mode; verification is the fix.
 **Correction (same evening, decisive experiment).** The repeating
 "wedged import" was NOT the flake: manual `terraform init` with the pinned
 1.17.2 binary inside the coder container failed INSTANTLY with a parse
-error — the 47d7550 gzip-wrap nested a heredoc inside string interpolation
-and closed the call chain with one paren instead of two. Terraform 1.17.2
-parses heredocs only at statement level. coder surfaces a config parse
-failure as a silent, log-less init stall, which is why three consecutive
-pushes looked like network wedges while every host/container probe was
-healthy. The genuine flake was only the very first (fast, explicit
+error — the 47d7550 gzip-wrap nested a heredoc inside string interpolation.
+Terraform 1.17.2 parses heredocs only at statement level. (A second defect,
+one missing closing paren, was hidden by the first: the pushed bundle
+reached the container as `)} | base64 -d | gzip -d | bash`, and coder never
+quoted the error line at all — both parse failures collapse into the same
+silent, log-less init stall, which is why three consecutive pushes looked
+like network wedges while every host/container probe was healthy.) The genuine flake was only the very first (fast, explicit
 `ERR_CONNECTION_TIMED_OUT`). The fix moves the boot body to
 `local.startup_body` + one-line `startup_script`; the same-container
 `terraform init && terraform validate` now passes and is the pre-push gate
