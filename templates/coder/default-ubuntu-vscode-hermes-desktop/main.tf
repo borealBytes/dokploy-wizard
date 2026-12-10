@@ -1453,14 +1453,44 @@ GITEAPROV
       chown coder:coder "$file"
     }
 
+    drop_env() {
+      key="$1"
+      file="$HERMES_HOME/.env"
+      [ -f "$file" ] || return 0
+      tmp_file=$(mktemp)
+      grep -v "^$${key}=" "$file" > "$tmp_file" || true
+      mv "$tmp_file" "$file"
+      chmod 600 "$file"
+    }
+
+    drop_bashrc() {
+      key="$1"
+      file="/home/coder/.bashrc"
+      [ -f "$file" ] || return 0
+      tmp_file=$(mktemp)
+      grep -v "^export $${key}=" "$file" > "$tmp_file" || true
+      mv "$tmp_file" "$file"
+      chown coder:coder "$file"
+    }
+
     upsert_env OPENAI_API_KEY "$OPENAI_API_KEY"
     upsert_env OPENAI_API_BASE "$OPENAI_API_BASE"
     upsert_env AI_DEFAULT_API_KEY "$AI_DEFAULT_API_KEY"
     upsert_env HERMES_INFERENCE_PROVIDER "$HERMES_INFERENCE_PROVIDER"
     upsert_env HERMES_MODEL "$HERMES_MODEL"
     upsert_env AI_DEFAULT_BASE_URL "$AI_DEFAULT_BASE_URL"
-    upsert_env OPENCODE_GO_BASE_URL "$OPENCODE_GO_BASE_URL"
-    upsert_env OPENCODE_GO_API_KEY "$OPENCODE_GO_API_KEY"
+    # Measured on the live workspace: the mere presence of OPENCODE_GO_* in
+    # the gateway env makes hermes and opencode auto-register the RAW OpenCode
+    # Go provider, whose catalog competes with the gateway in the model
+    # picker. The gateway is the single door; keep the pair only when the
+    # operator explicitly aims the workspace at the opencode-go provider.
+    if [ "$HERMES_INFERENCE_PROVIDER" = "opencode-go" ]; then
+      upsert_env OPENCODE_GO_BASE_URL "$OPENCODE_GO_BASE_URL"
+      upsert_env OPENCODE_GO_API_KEY "$OPENCODE_GO_API_KEY"
+    else
+      drop_env OPENCODE_GO_BASE_URL
+      drop_env OPENCODE_GO_API_KEY
+    fi
     upsert_env API_SERVER_ENABLED "$API_SERVER_ENABLED"
     upsert_env API_SERVER_HOST "$API_SERVER_HOST"
     upsert_env API_SERVER_PORT "$API_SERVER_PORT"
@@ -1472,8 +1502,13 @@ GITEAPROV
     upsert_bashrc AI_DEFAULT_BASE_URL "$AI_DEFAULT_BASE_URL"
     upsert_bashrc HERMES_INFERENCE_PROVIDER "$HERMES_INFERENCE_PROVIDER"
     upsert_bashrc HERMES_MODEL "$HERMES_MODEL"
-    upsert_bashrc OPENCODE_GO_BASE_URL "$OPENCODE_GO_BASE_URL"
-    upsert_bashrc OPENCODE_GO_API_KEY "$OPENCODE_GO_API_KEY"
+    if [ "$HERMES_INFERENCE_PROVIDER" = "opencode-go" ]; then
+      upsert_bashrc OPENCODE_GO_BASE_URL "$OPENCODE_GO_BASE_URL"
+      upsert_bashrc OPENCODE_GO_API_KEY "$OPENCODE_GO_API_KEY"
+    else
+      drop_bashrc OPENCODE_GO_BASE_URL
+      drop_bashrc OPENCODE_GO_API_KEY
+    fi
 
     if [ "$HERMES_TEMPLATE_API_KEY" = "$HERMES_TEMPLATE_API_KEY_PLACEHOLDER" ] && [ -z "$${OPENAI_API_KEY:-}" ]; then
       echo "OPENAI_API_KEY is required for the Hermes workspace template" >&2
@@ -1871,6 +1906,47 @@ Path("/home/coder/.config/opencode/opencode.json").write_text(
     encoding="utf-8",
 )
 
+# The hermes desktop picker persists its enabled set in
+# ~/.hermes/ui-preferences.json under hermes.desktop.visible-models
+# (measured: entries are "<provider>::<model-id>", plus "<provider>::" group
+# headers). Seed EVERY gateway model enabled — the config already carries the
+# full /v1/models list — and prune entries for other providers or vanished
+# models, so the default state is one Dokploy LiteLLM section with nothing
+# else on. User-added entries for still-served models survive.
+prefs_path = home / "ui-preferences.json"
+try:
+    prefs = json.loads(prefs_path.read_text(encoding="utf-8")) if prefs_path.exists() else {}
+except Exception:
+    prefs = {}
+if isinstance(prefs, dict):
+    values = prefs.get("values")
+    if not isinstance(values, dict):
+        values = {}
+        prefs["values"] = values
+    key = "hermes.desktop.visible-models"
+    try:
+        current = json.loads(values.get(key) or "[]")
+    except Exception:
+        current = []
+    def _still_valid(entry):
+        if not isinstance(entry, str) or "::" not in entry:
+            return False
+        entry_provider, _, entry_model = entry.partition("::")
+        if entry_provider != provider:
+            return False
+        return entry_model == "" or entry_model in set(model_ids)
+    merged = [entry for entry in current if _still_valid(entry)]
+    merged += [
+        f"{provider}::{model_id}"
+        for model_id in model_ids
+        if f"{provider}::{model_id}" not in merged
+    ]
+    values[key] = json.dumps(merged)
+    try:
+        prefs_path.write_text(json.dumps(prefs, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
 Path("/home/coder/.pi/agent").mkdir(parents=True, exist_ok=True)
 pi_models_config = {
     "providers": {
@@ -2228,8 +2304,14 @@ export OPENAI_API_BASE="$${OPENAI_API_BASE:-$HERMES_TEMPLATE_BASE_URL}"
 export OPENAI_API_KEY="$${OPENAI_API_KEY:-$HERMES_TEMPLATE_API_KEY}"
 export AI_DEFAULT_BASE_URL="$${AI_DEFAULT_BASE_URL:-$OPENAI_API_BASE}"
 export AI_DEFAULT_API_KEY="$${AI_DEFAULT_API_KEY:-$OPENAI_API_KEY}"
-export OPENCODE_GO_BASE_URL="$${OPENCODE_GO_BASE_URL:-$AI_DEFAULT_BASE_URL}"
-export OPENCODE_GO_API_KEY="$${OPENCODE_GO_API_KEY:-$AI_DEFAULT_API_KEY}"
+if [ "$HERMES_INFERENCE_PROVIDER" = "opencode-go" ]; then
+  export OPENCODE_GO_BASE_URL="$${OPENCODE_GO_BASE_URL:-$AI_DEFAULT_BASE_URL}"
+  export OPENCODE_GO_API_KEY="$${OPENCODE_GO_API_KEY:-$AI_DEFAULT_API_KEY}"
+else
+  # See the workspace setup script: no raw-provider env means no second
+  # provider section in the picker.
+  unset OPENCODE_GO_BASE_URL OPENCODE_GO_API_KEY
+fi
 export API_SERVER_ENABLED="$${API_SERVER_ENABLED:-true}"
 export API_SERVER_HOST="$${API_SERVER_HOST:-127.0.0.1}"
 export API_SERVER_PORT="$${API_SERVER_PORT:-8642}"
@@ -2285,11 +2367,15 @@ upsert_env() {
 upsert_env OPENAI_API_KEY "$OPENAI_API_KEY"
 upsert_env OPENAI_API_BASE "$OPENAI_API_BASE"
 upsert_env AI_DEFAULT_API_KEY "$AI_DEFAULT_API_KEY"
-upsert_env OPENCODE_GO_API_KEY "$OPENCODE_GO_API_KEY"
 upsert_env HERMES_INFERENCE_PROVIDER "$HERMES_INFERENCE_PROVIDER"
 upsert_env HERMES_MODEL "$HERMES_MODEL"
 upsert_env AI_DEFAULT_BASE_URL "$AI_DEFAULT_BASE_URL"
-upsert_env OPENCODE_GO_BASE_URL "$OPENCODE_GO_BASE_URL"
+if [ "$HERMES_INFERENCE_PROVIDER" = "opencode-go" ]; then
+  upsert_env OPENCODE_GO_API_KEY "$OPENCODE_GO_API_KEY"
+  upsert_env OPENCODE_GO_BASE_URL "$OPENCODE_GO_BASE_URL"
+else
+  [ -f "$HERMES_HOME/.env" ] && { tmp_file=$(mktemp); grep -v "^OPENCODE_GO_" "$HERMES_HOME/.env" > "$tmp_file" || true; mv "$tmp_file" "$HERMES_HOME/.env"; chmod 600 "$HERMES_HOME/.env"; }
+fi
 upsert_env API_SERVER_ENABLED "$API_SERVER_ENABLED"
 upsert_env API_SERVER_HOST "$API_SERVER_HOST"
 upsert_env API_SERVER_PORT "$API_SERVER_PORT"
