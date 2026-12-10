@@ -69,3 +69,19 @@ injects basic auth on every proxied request. The secret stays machine-only
 — no human ever sees it, it rotates every boot, and the tile remains
 session-in-logged-in. A baked/shared password stays evicted; the ADR 0019
 assertions in `tests/unit/test_coder_pack.py` now pin the shim wiring.
+
+The same day the deprecation became real: the `hermes-webui` coder_app tile
+is deleted from the template, so the workspace surface shows only the
+Desktop webapp browser door. The 8787/8788 runtime lane (bootstrap,
+mounted proxy, watchdog revive paths) still starts — the watchdog doubles
+as the webapp's gateway guardian — and full retirement of that lane is a
+separate, later change.
+
+The same boot diagnosis surfaced the script-size cliff: the Coder agent
+execs the startup script as a single bash argument, so Linux
+`MAX_ARG_STRLEN` (128KiB) caps it — the boot failed at `fork/exec /bin/bash:
+argument list too long` the day the shim heredoc crossed the line, with the
+build stuck starting and zero script output. The whole startup script now
+rides `base64gzip`-compressed through stdin (`echo <b64> | base64 -d | gzip
+-d | bash`), which restores growth headroom; the coder-pack test pins the
+wrapper.

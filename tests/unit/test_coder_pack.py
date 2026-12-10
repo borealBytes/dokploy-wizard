@@ -103,7 +103,17 @@ def test_consolidated_template_apps_are_desktop_server_opencode_hermes_terminal(
     # VS Code browser + terminal + desktop come from the official code-server module.
     assert 'source   = "registry.coder.com/coder/code-server/coder"' in template
     assert 'slug         = "opencode"' in template
-    assert 'slug         = "hermes-webui"' in template
+    assert 'slug         = "hermes-webui"' not in template
+    # Measured on the box: the agent starts the script via one bash argv, so
+    # Linux MAX_ARG_STRLEN (128KiB per argument) caps the raw size — a boot
+    # that exceeds it dies at fork/exec ("argument list too long") before any
+    # line runs. The script therefore rides base64gzip-compressed via stdin.
+    assert 'startup_script = "echo ${base64gzip(trimspace(<<-STARTUP' in template
+    assert '} | base64 -d | gzip -d | bash"' in template
+    # ADR 0019 addendum 2026-12-10: the community WebUI tile is deleted, the
+    # Desktop webapp tile is the browser door. The 8787/8788 runtime lane
+    # stays up (the watchdog also guards the gateway for the webapp) and is
+    # slated for full retirement separately.
     # Classic webui only: no ekko webui, no hermes dashboard surface anywhere.
     # Judged on executable lines only: the header comment names the dashboard to
     # say this is not it, and a guard that bans the words would ban the explanation.

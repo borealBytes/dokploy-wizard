@@ -57,7 +57,7 @@ resource "coder_agent" "main" {
   os   = "linux"
   dir  = "/home/coder"
 
-  startup_script = <<-EOT
+  startup_script = "echo ${base64gzip(trimspace(<<-STARTUP
     set -e
 
     _SUDO=""
@@ -3001,7 +3001,8 @@ SH
     fi
     nohup sh "$HERMES_BOOTSTRAP_SCRIPT" >/tmp/hermes-bootstrap.log 2>&1 &
     printf '%s\n' "$!" > "$HERMES_BOOTSTRAP_PID_FILE"
-  EOT
+  STARTUP
+  )} | base64 -d | gzip -d | bash"
 }
 
 module "code-server" {
@@ -3057,23 +3058,6 @@ resource "coder_app" "hermes_desktop" {
     url       = "http://localhost:9120/api/health"
     interval  = 5
     threshold = 60
-  }
-}
-
-resource "coder_app" "hermes_webui" {
-  agent_id     = coder_agent.main.id
-  slug         = "hermes-webui"
-  display_name = "Hermes WebUI (Community)"
-  icon         = "https://raw.githubusercontent.com/nesquena/hermes-webui/refs/heads/master/static/favicon.svg"
-  url          = "http://localhost:8788"
-  share        = "owner"
-  subdomain    = false
-  order        = 3
-
-  healthcheck {
-    url       = "http://localhost:8788/health"
-    interval  = 5
-    threshold = 20
   }
 }
 
