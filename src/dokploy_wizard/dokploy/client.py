@@ -203,6 +203,15 @@ class DokployApiClient:
         environment_id = _require_string(environment, "environmentId")
         return DokployCreatedProject(project_id=project_id, environment_id=environment_id)
 
+    def delete_compose(self, *, compose_id: str) -> None:
+        payload = self._request_json(
+            "POST",
+            "/api/compose.remove",
+            {"composeId": compose_id},
+        )
+        if not isinstance(payload, dict):
+            raise DokployApiError("Dokploy compose.remove response must be an object.")
+
     def delete_project(self, *, project_id: str) -> None:
         payload = self._request_json(
             "POST",

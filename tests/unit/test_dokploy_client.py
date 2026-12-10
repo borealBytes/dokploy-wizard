@@ -847,3 +847,24 @@ def test_dokploy_client_does_not_retry_non_429_errors(
         client.list_projects()
     assert attempts == 1
     assert sleeps == []
+
+
+def test_dokploy_client_deletes_compose_with_json_payload() -> None:
+    captured: dict[str, object] = {}
+
+    def fake_request(req: request.Request) -> object:
+        captured["url"] = req.full_url
+        body = cast(bytes | None, req.data)
+        captured["body"] = body.decode("utf-8") if body is not None else None
+        return {"composeId": "cmp-1", "name": "wizard-probe"}
+
+    client = DokployApiClient(
+        api_url="https://dokploy.example.com/api",
+        api_key="dokp-key-123",
+        request_fn=fake_request,
+    )
+
+    client.delete_compose(compose_id="cmp-1")
+
+    assert captured["url"] == "https://dokploy.example.com/api/compose.remove"
+    assert json.loads(str(captured["body"])) == {"composeId": "cmp-1"}

@@ -2814,6 +2814,7 @@ def _qualify_dokploy_mutation_auth(
     for stale_project in tuple(
         project for project in projects if project.name == probe_project_name
     ):
+        _delete_probe_composes(client, stale_project)
         delete_project = getattr(client, "delete_project", None)
         if callable(delete_project):
             try:
@@ -2890,11 +2891,37 @@ def _qualify_dokploy_mutation_auth(
                 f"{deploy.message or 'deploy returned unsuccessful result.'}"
             )
     finally:
+        # Dokploy's project.remove only unfiles the project — deployed compose
+        # containers keep running. Measured 2026-12-10 on the reference box:
+        # a day of gates left 23 live auth-probe containers, because only
+        # compose.remove runs the `docker compose down` teardown. Tear the
+        # compose down first, then delete the project row.
+        delete_compose = getattr(client, "delete_compose", None)
+        if compose_id is not None and callable(delete_compose):
+            try:
+                delete_compose(compose_id=compose_id)
+            except DokployApiError:
+                pass
         if probe_project_id is not None:
             try:
                 delete_project = getattr(client, "delete_project", None)
                 if callable(delete_project):
                     delete_project(project_id=probe_project_id)
+            except DokployApiError:
+                pass
+
+
+def _delete_probe_composes(client: object, project: object) -> None:
+    delete_compose = getattr(client, "delete_compose", None)
+    if not callable(delete_compose):
+        return
+    for environment in getattr(project, "environments", ()) or ():
+        for compose in getattr(environment, "composes", ()) or ():
+            compose_id = getattr(compose, "compose_id", None)
+            if not compose_id:
+                continue
+            try:
+                delete_compose(compose_id=compose_id)
             except DokployApiError:
                 pass
 

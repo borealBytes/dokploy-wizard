@@ -5827,3 +5827,82 @@ def _host_facts(
         environment_classification="vps",
         hostname="test-host",
     )
+
+
+def test_dokploy_mutation_auth_qualification_tears_compose_before_project() -> None:
+    # f19 leak fix (measured 2026-12-10): project.remove alone leaves the
+    # probe container running — 23 zombies after a day of gates on the
+    # reference box. compose.remove is the call that runs compose down, so
+    # qualification must invoke it (and first, for stale sweeps).
+    recorded: list[str] = []
+
+    class TearingClient:
+        def __init__(self, *, api_url: str, api_key: str, **_: Any) -> None:
+            del api_url, api_key
+
+        def list_projects(self) -> tuple[object, ...]:
+            return ()
+
+        def create_project(self, *, name: str, description: str | None, env: str | None) -> object:
+            del name, description, env
+            return type("_Created", (), {"project_id": "proj-1", "environment_id": "env-1"})()
+
+        def create_compose(
+            self, *, name: str, environment_id: str, compose_file: str, app_name: str
+        ) -> object:
+            del name, environment_id, compose_file, app_name
+            return DokployComposeRecord(
+                compose_id="cmp-1", name="wizard-stack-dokploy-wizard-auth-probe"
+            )
+
+        def update_compose(self, *, compose_id: str, compose_file: str) -> object:
+            del compose_file
+            return DokployComposeRecord(
+                compose_id=compose_id, name="wizard-stack-dokploy-wizard-auth-probe"
+            )
+
+        def deploy_compose(
+            self, *, compose_id: str, title: str | None, description: str | None
+        ) -> object:
+            del title, description
+            recorded.append(f"deploy:{compose_id}")
+            return DokployDeployResult(success=True, compose_id=compose_id, message=None)
+
+        def delete_compose(self, *, compose_id: str) -> None:
+            recorded.append(f"delete_compose:{compose_id}")
+
+        def delete_project(self, *, project_id: str) -> None:
+            recorded.append(f"delete_project:{project_id}")
+
+    raw_env = RawEnvInput(
+        format_version=1,
+        values={
+            **{
+                key: value
+                for key, value in parse_env_file(
+                    FIXTURES_DIR / "lifecycle-headscale.env"
+                ).values.items()
+                if key not in {"DOKPLOY_BOOTSTRAP_MOCK_API_KEY", "DOKPLOY_MOCK_API_MODE"}
+            },
+            "STACK_NAME": "wizard-stack",
+            "DOKPLOY_API_URL": "http://127.0.0.1:3000",
+            "DOKPLOY_API_KEY": "dokp-key-123",
+        },
+    )
+    desired_state = resolve_desired_state(raw_env)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(cli, "DokployApiClient", TearingClient)
+        monkeypatch.setattr(cli, "_build_dokploy_session_client", lambda **_: None)
+        cli._qualify_dokploy_mutation_auth(
+            raw_env=raw_env,
+            desired_state=desired_state,
+            dry_run=False,
+            require_real_dokploy_auth=True,
+        )
+
+    assert recorded == [
+        "deploy:cmp-1",
+        "delete_compose:cmp-1",
+        "delete_project:proj-1",
+    ]
