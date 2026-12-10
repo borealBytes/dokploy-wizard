@@ -59,6 +59,15 @@ CODER_OIDC_SIGN_IN_TEXT_KEY = "CODER_OIDC_SIGN_IN_TEXT"
 # true, but a stale row must never lock a person out of the front door.
 CODER_DISABLE_PASSWORD_AUTH_KEY = "CODER_DISABLE_PASSWORD_AUTH"
 CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY = "CODER_OIDC_IGNORE_EMAIL_VERIFIED"
+# Box-measured on the second flip: Coder 2.40 SHIPS a built-in default GitHub
+# provider — with zero CODER_GITHUB_* env the container logged "injecting
+# default github external auth provider" and authmethods answered
+# github.enabled=true. Two deployment values own it at the tag
+# (codersdk/deployment.go): the OAuth2 half paints the login-page button, the
+# ExternalAuth half is the injected provider row. The front door turns both
+# off so the door shows exactly one way in.
+CODER_OAUTH2_GITHUB_DEFAULT_KEY = "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE"
+CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_KEY = "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE"
 
 # Compose render order for the coder surface; the sensitive pair renders as
 # `${KEY:?...}` placeholders with Dokploy env specs (rung C eviction
@@ -72,6 +81,8 @@ CODER_OIDC_ENV_ORDER: tuple[str, ...] = (
     CODER_OIDC_SIGN_IN_TEXT_KEY,
     CODER_DISABLE_PASSWORD_AUTH_KEY,
     CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY,
+    CODER_OAUTH2_GITHUB_DEFAULT_KEY,
+    CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_KEY,
 )
 CODER_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
     {CODER_OIDC_CLIENT_ID_KEY, CODER_OIDC_CLIENT_SECRET_KEY}
@@ -257,11 +268,17 @@ def federated_surface_values(
         if front_door:
             # CODER_DISABLE_PASSWORD_AUTH renders even here; the coder pack
             # defers it (never this key, always the IGNORE pair) until the
-            # wizard's long-lived API token exists in state — the server
-            # must not come up with the password door welded shut while the
-            # lane that owns it can still only knock that way.
+            # wizard's long-lived API token exists AND the owner account has
+            # converted to the door's login type — the server must not weld
+            # the password door while either human or lane still knocks that
+            # way (a password-typed account answering an OIDC callback just
+            # bounces "Incorrect login type"). The GitHub pair kills the
+            # 2.40 built-in default provider (box-measured injection); it
+            # carries no lockout risk, so it ships whenever the door does.
             values[CODER_DISABLE_PASSWORD_AUTH_KEY] = _GITEA_OIDC_TRUE
             values[CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY] = _GITEA_OIDC_TRUE
+            values[CODER_OAUTH2_GITHUB_DEFAULT_KEY] = "false"
+            values[CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_KEY] = "false"
 
     filex = credentials.get("filex") if "filex" in enabled_packs else None
     if filex is not None and filex_hostname != "":

@@ -274,6 +274,12 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
             "CODER_OIDC_SIGN_IN_TEXT",
             "CODER_DISABLE_PASSWORD_AUTH",
             "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
+            "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE",
+            "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE",
+            # ADR 0020 front-door addendum, correction 4: the image pin —
+            # blank means the shipped default (ghcr.io/coder/coder:v2.40.1).
+            "CODER_IMAGE",
+            "CODER_IMAGE_TAG",
         ),
         mutable_resource_keys=(),
         enabled_features=(),

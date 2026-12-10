@@ -166,12 +166,24 @@ def test_front_door_flag_swaps_the_form_hide_keys(tmp_path: Path) -> None:
     coder = _values(tmp_path, enabled_packs=("coder",), front_door=True)
     assert coder["CODER_DISABLE_PASSWORD_AUTH"] == "true"
     assert coder["CODER_OIDC_IGNORE_EMAIL_VERIFIED"] == "true"
+    # 2.40 ships a built-in default GitHub provider (box-measured: zero
+    # CODER_GITHUB_* env and the container still logged "injecting default
+    # github external auth provider"); the door kills both halves so only
+    # Casdoor remains as a way in.
+    assert coder["CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE"] == "false"
+    assert coder["CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE"] == "false"
     # The email-domain pin stops rendering under the front door: the IdP
     # roster is the gate, and a person whose email lives off the stack root
     # must not be answered "Unauthorized email" at their own callback
     # (box-measured on the first flip).
     assert "CODER_OIDC_EMAIL_DOMAIN" not in coder
     assert coder["CODER_OIDC_CLIENT_ID"] == "cid"  # the base block is untouched
+
+    door_off = _values(tmp_path, enabled_packs=("coder",))
+    assert door_off["CODER_OIDC_EMAIL_DOMAIN"] == "example.com"  # rung-F pin stays
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in door_off
+    assert "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE" not in door_off
+    assert "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE" not in door_off
 
     filex = _values(
         tmp_path,

@@ -5573,9 +5573,13 @@ def _front_door_backend(tmp_path: Path, *, casdoor_hostname: str = "auth.example
 
 def test_front_door_defers_password_disable_until_the_token_exists(tmp_path: Path) -> None:
     # CODER_DISABLE_PASSWORD_AUTH welds the door the MINT knocks (403 for
-    # everyone at v2.39.4), so a render that ships the flag before the token
-    # document exists would lock the lane that owns the mint. The deferral
-    # lifts the moment the document lands — one modify converges it.
+    # everyone at the pin), so a render that ships the flag before the token
+    # document exists would lock the lane that owns the mint. The second half
+    # of the gate is the owner's login type: a password-typed account
+    # answering an OIDC callback bounces "Incorrect login type" (box-measured
+    # on the second flip), so the flag waits for the one-time browser
+    # conversion too — an unmeasured or password doc stays deferred, and only
+    # a doc that has seen `oidc` ships the flag.
     from dokploy_wizard.state.models import CoderWizardTokenDocument
     from dokploy_wizard.state.store import write_coder_wizard_token
 
@@ -5608,6 +5612,32 @@ def test_front_door_defers_password_disable_until_the_token_exists(tmp_path: Pat
             updated_at="2026-12-10T00:00:00+00:00",
             login="admin",
             token="pat-abcdef",
+        ),
+    )
+    # Document exists but the owner type is unmeasured: still deferred —
+    # failing safe means failing with the password form still visible.
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in backend._federated_oidc_values()
+
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            login="admin",
+            token="pat-abcdef",
+            owner_login_type="password",
+        ),
+    )
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in backend._federated_oidc_values()
+
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            login="admin",
+            token="pat-abcdef",
+            owner_login_type="oidc",
         ),
     )
     assert backend._federated_oidc_values()["CODER_DISABLE_PASSWORD_AUTH"] == "true"
@@ -5693,6 +5723,9 @@ def test_session_token_rides_a_fresh_document_without_touching_the_door(
             login="admin",
             token="pat-live-token",
             expires_at=(now + datetime.timedelta(days=29)).isoformat(timespec="seconds"),
+            # Post-flip steady state: the doc carrying `oidc` is exactly the
+            # state in which the door shipped, so no watchdog probe is owed.
+            owner_login_type="oidc",
         ),
     )
     backend = _front_door_backend(tmp_path)
@@ -5792,3 +5825,80 @@ def test_mint_only_retires_its_own_name_and_leaves_foreign_tokens(
     assert doc.token == "pat-minted-token"
     deletes = [call for call in seen if call["method"] == "DELETE"]
     assert [call["path"] for call in deletes] == ["/api/v2/users/me/keys/key-old"]
+
+
+def test_render_coder_compose_pins_the_image_and_token_ceiling() -> None:
+    # Front-door addendum, correction 4: `:latest` let a routine redeploy
+    # silently move the box v2.39.4 -> v2.40.1 (DB migrations and the token
+    # API with it), and 2.40's new 168h default ceiling 400'd the wizard's
+    # 30-day PAT mint. The render pins the image and states the ceiling.
+    compose = _render_coder_compose().compose_file
+    assert '    image: "ghcr.io/coder/coder:v2.40.1"' in compose
+    assert '      CODER_MAX_TOKEN_LIFETIME: "2160h"' in compose
+    assert '      CODER_MAX_ADMIN_TOKEN_LIFETIME: "2160h"' in compose
+    custom = _render_coder_compose(
+        image_ref="registry.example.com/coder/coder@sha256:88ccd18"
+    ).compose_file
+    assert '    image: "registry.example.com/coder/coder@sha256:88ccd18"' in custom
+    assert "ghcr.io/coder/coder:v2.40.1" not in custom
+
+
+def test_render_coder_compose_floors_the_default_github_provider() -> None:
+    # 2.40 injects a default GitHub external-auth provider with zero config
+    # (box-logged at boot), and authmethods then answers github.enabled=true
+    # — under the front door both halves of the default render false so the
+    # login page shows one provider, not two.
+    values = _coder_oidc_values() | {
+        "CODER_DISABLE_PASSWORD_AUTH": "true",
+        "CODER_OIDC_IGNORE_EMAIL_VERIFIED": "true",
+        "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE": "false",
+        "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE": "false",
+    }
+    compose = _render_coder_compose(oidc_values=values).compose_file
+    assert '      CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE: "false"' in compose
+    assert '      CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE: "false"' in compose
+
+
+def test_watchdog_rewrites_the_owner_type_once_the_conversion_lands(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The deferral must lift on its own: a live-but-pre-conversion document
+    # rides one GET /users/me per pass, and the pass that finally sees `oidc`
+    # rewrites the document — so the very next render ships the flag without
+    # any operator hint beyond the browser conversion itself.
+    import datetime
+
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import (
+        load_coder_wizard_token,
+        write_coder_wizard_token,
+    )
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at=now.isoformat(timespec="seconds"),
+            login="me",
+            token="pat-live",
+            expires_at=(now + datetime.timedelta(days=29)).isoformat(timespec="seconds"),
+            owner_login_type="password",
+        ),
+    )
+    backend = _front_door_backend(tmp_path)
+    seen: list[str] = []
+
+    def fake_request(**kwargs: Any) -> Any:
+        seen.append(str(kwargs["path"]))
+        assert kwargs["method"] == "GET"
+        return {"login_type": "oidc"}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    assert backend._coder_session_token() == "pat-live"  # no re-login, no re-mint
+    assert seen == ["/api/v2/users/me"]
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None
+    assert document.owner_login_type == "oidc"

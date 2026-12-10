@@ -939,6 +939,15 @@ class CoderWizardTokenDocument:
     label: str = "dokploy-wizard"
     # ISO-8601 UTC expiry; empty means "no known expiry" (adopted token).
     expires_at: str = ""
+    # The owner account's Coder login_type ("password"/"oidc"/...), read from
+    # GET /users/me over the mint session; empty means "not measured yet".
+    # Front-door deferral part two (box-measured on the second flip): CODER_-
+    # DISABLE_PASSWORD_AUTH welds postLogin 403 for everyone (userauth.go at
+    # v2.40.1), and a password-typed account answering the OIDC callback
+    # bounces "Incorrect login type" — shipping the flag before the one-time
+    # browser conversion would lock the owner out of the box they own. The
+    # coder pack pops the flag while this field still says `password`.
+    owner_login_type: str = ""
 
     def __post_init__(self) -> None:
         if self.format_version != STATE_FORMAT_VERSION:
@@ -959,6 +968,7 @@ class CoderWizardTokenDocument:
             "token": self.token,
             "label": self.label,
             "expires_at": self.expires_at,
+            "owner_login_type": self.owner_login_type,
         }
 
     @classmethod
@@ -970,6 +980,7 @@ class CoderWizardTokenDocument:
             token=_require_string(payload, "token"),
             label=str(payload.get("label") or "dokploy-wizard"),
             expires_at=str(payload.get("expires_at") or ""),
+            owner_login_type=str(payload.get("owner_login_type") or ""),
         )
 
 

@@ -2,7 +2,15 @@
 
 **Status: implemented on this branch** (flag `CASDOOR_FRONT_DOOR`, default OFF;
 see the same-day ADR 0020 addendum for the shipped shape). The §H ledger below
-is what still rides on the reference box after the flag deploys.
+is what still rides on the reference box after the flag deploys. Flip state
+(2026-12-10, corrections 1–4 in ADR 0020): FileX through-the-door login is
+browser-proven, Gitea's form-hide pair is live and probe-measured, and the
+Coder flip converged on the `me`-scoped mint plus the domain unpin. The box
+silently moved to Coder **v2.40.1** (compose rendered `:latest`), so the pack
+now pins it, ships the 2160h token ceiling 2.40 demands, and floors 2.40's
+built-in default GitHub provider; `CODER_DISABLE_PASSWORD_AUTH` additionally
+waits for the owner's one-time login-type conversion (the "Incorrect login
+type" bounce at the callback is the box-measured trap this gate prevents).
 
 Question verified: every app except Dokploy bounces unauthenticated visitors to
 the Casdoor door, and after ONE sign-in the person lands inside with no
@@ -12,7 +20,9 @@ All statements below are checked against (a) this repo's code, (b) the pinned
 upstream artifacts at their exact tags/versions, or (c) marked **PENDING-BOX**
 (measure on the reference box before merging rung G).
 
-Pins under review: Casdoor `v4.35.0`, Coder `v2.39.4`, FileX `v0.61.2`,
+Pins under review: Casdoor `v4.35.0`, Coder `v2.40.1` (`CODER_IMAGE_TAG`
+default — the pack moved off `:latest` and off v2.39.4 after the box's
+redeploy forced the question, ADR 0020 correction 4), FileX `v0.61.2`,
 Gitea `v28.4.0` (image `gitea/gitea:28.4.0-rootless`), LiteLLM
 `v1.83.14-stable` (`DEFAULT_LITELLM_IMAGE_TAG`, shared_core.py:101).
 
@@ -337,7 +347,14 @@ posture is one operator env line and reversible.
    is disabled"); `/api/v2/users/first` and `POST /api/v2/users`
    (`login_type=password`) behavior under the flag; PAT mint + reuse via
    `Coder-Session-Token`; `/api/v2/users/logout` on a PAT (expect 404-ish —
-   must NOT delete the PAT; verify).
+   must NOT delete the PAT; verify). MEASURED PORTION (corrections 1–4):
+   the mint is `POST /api/v2/users/me/keys/tokens` `{token_name,lifetime_ns}`
+   (201, box), `/pattern` 404s at the pin, the lifetime gate is 168h by
+   default in 2.40 (400 message recorded), and the one-time owner
+   login-type conversion at the OIDC callback is a REQUIRED browser step
+   before the disable flag may ship (the wizard gate waits for it).
+   STILL OWED: 403-under-flag confirmation, PAT-reuse as session for the
+   lane's verbs (template push, secrets), logout-on-PAT.
 2. Coder OIDC with the CURRENT lowercase `tokenFields`: capture
    `CODER_LOG_FILTER=".*got oidc claims.*"`; does a seeded person's first
    OIDC login land (userinfo email_verified present?) — then decide the

@@ -192,6 +192,14 @@ _CODER_RUNTIME_ENV_KEYS = {
     # ADR 0020 front-door addendum: the synthesized form-hide pair.
     "CODER_DISABLE_PASSWORD_AUTH",
     "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
+    # 2.40 injects a default GitHub provider out of the box (box-measured);
+    # the front door renders both halves false, and an env override of either
+    # has to re-run the lane that renders them.
+    "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE",
+    "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE",
+    # The image pin (correction 4): a tag bump is a deliberate coder redeploy.
+    "CODER_IMAGE",
+    "CODER_IMAGE_TAG",
 }
 # ADR 0020 rung F: the Gitea side of the same flip — the Casdoor
 # openid-connect provider block (spelled exactly as the catalog's gitea

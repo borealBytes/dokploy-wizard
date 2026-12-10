@@ -397,6 +397,25 @@ def casdoor_front_door_enabled(values: dict[str, str]) -> bool:
     return raw_value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+CODER_IMAGE_DEFAULT = "ghcr.io/coder/coder"
+CODER_IMAGE_TAG_DEFAULT = "v2.40.1"  # ADR 0020 front-door addendum, correction 4:
+# the coder pack used to render `:latest` and a routine redeploy silently
+# moved the box v2.39.4 -> v2.40.1 (DB migrations and the token API with it).
+# Pinned like every other image in the stack; bump deliberately.
+
+
+def resolve_coder_image_ref(values: dict[str, str]) -> str:
+    """CODER_IMAGE/CODER_IMAGE_TAG -> the compose image reference.
+
+    Blank counts as unset (like every other key); the tag is taken verbatim
+    (digest spellings included), so `CODER_IMAGE_TAG=sha256:...` pins by
+    digest for operators who want that.
+    """
+    image = _get_configured_value(values, "CODER_IMAGE") or CODER_IMAGE_DEFAULT
+    tag = _get_configured_value(values, "CODER_IMAGE_TAG") or CODER_IMAGE_TAG_DEFAULT
+    return f"{image}:{tag}"
+
+
 def _resolve_access_otp_emails(values: dict[str, str]) -> tuple[str, ...]:
     raw_value = _get_configured_value(values, "CLOUDFLARE_ACCESS_OTP_EMAILS") or ""
     if raw_value == "":

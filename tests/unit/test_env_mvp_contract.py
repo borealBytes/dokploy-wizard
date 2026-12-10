@@ -735,3 +735,26 @@ def test_readme_documents_litellm_core_gateway_contract() -> None:
     assert "sk-" + "or-v1-" not in readme
     assert "sk-" + "ant-" not in readme
     assert "nv" + "api-" not in readme
+
+
+def test_resolve_coder_image_ref_defaults_overrides_and_blanks() -> None:
+    # ADR 0020 front-door addendum, correction 4: the coder pack shipped
+    # `:latest`; the resolver pins and stays blank-tolerant like every other
+    # key (blank and unset mean the same default).
+    from dokploy_wizard.state.env import resolve_coder_image_ref
+
+    assert resolve_coder_image_ref({}) == "ghcr.io/coder/coder:v2.40.1"
+    assert resolve_coder_image_ref({"CODER_IMAGE_TAG": "v2.41.0"}) == (
+        "ghcr.io/coder/coder:v2.41.0"
+    )
+    assert resolve_coder_image_ref({"CODER_IMAGE": "registry.local/coder"}) == (
+        "registry.local/coder:v2.40.1"
+    )
+    assert (
+        resolve_coder_image_ref({"CODER_IMAGE": "", "CODER_IMAGE_TAG": "   "})
+        == "ghcr.io/coder/coder:v2.40.1"
+    )
+    # Tag spellings ride verbatim, digests included.
+    assert resolve_coder_image_ref({"CODER_IMAGE_TAG": "sha256:88ccd18"}) == (
+        "ghcr.io/coder/coder:sha256:88ccd18"
+    )

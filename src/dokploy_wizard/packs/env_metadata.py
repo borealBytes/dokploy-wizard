@@ -87,6 +87,11 @@ _CODER_KEYS = (
     "HERMES_INFERENCE_PROVIDER",
     "HERMES_MODEL",
     "HERMES_DESKTOP_CHANNEL",
+    # ADR 0020 front-door addendum, correction 4: the coder image used to
+    # render :latest; a box redeploy silently moved 2.39.4 -> 2.40.1. Pinned
+    # now, with both halves operator-overridable (blank = default).
+    "CODER_IMAGE",
+    "CODER_IMAGE_TAG",
     "AI_DEFAULT_API_KEY",
     "AI_DEFAULT_BASE_URL",
     "AI_DEFAULT_PROVIDER",
@@ -120,6 +125,10 @@ _CODER_OIDC_KEYS = (
     # ADR 0020 front-door addendum (literals pinned by the contract test).
     "CODER_DISABLE_PASSWORD_AUTH",
     "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
+    # 2.40's built-in default GitHub provider (login button + injected
+    # external-auth row); the front door renders both halves false.
+    "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE",
+    "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE",
 )
 _GITEA_OIDC_KEYS = (
     "GITEA__openid-connect__casdoor__ENDPOINT",

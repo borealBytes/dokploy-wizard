@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
 import hashlib
 import http.client
@@ -172,6 +173,7 @@ class DokployCoderBackend:
         # stack root domain — the inputs the render-time re-read needs.
         casdoor_hostname: str = "",
         casdoor_front_door: bool = False,
+        image_ref: str = "ghcr.io/coder/coder:v2.40.1",
         root_domain: str = "",
         # ADR 0020 rung F roster pivot: the seed-lane input + an Api to run
         # it with. Present = the identity lanes read the ROSTER from the IdP
@@ -247,6 +249,7 @@ class DokployCoderBackend:
         self._oidc_env = dict(oidc_env or {})
         self._casdoor_hostname = casdoor_hostname
         self._casdoor_front_door = casdoor_front_door
+        self._image_ref = image_ref
         # Set when this process minted the wizard API token, so the phase
         # re-applies the compose once (delivering CODER_DISABLE_PASSWORD_AUTH
         # in the SAME pass instead of waiting for the next modify).
@@ -276,13 +279,19 @@ class DokployCoderBackend:
         a box that never federates keeps rendering the pre-ADR-0020 compose.
 
         Front-door deferral (ADR 0020 addendum): CODER_DISABLE_PASSWORD_AUTH
-        only ships once the wizard's API-token document exists in state. The
-        flag welds the password door shut for EVERYONE (userauth.go at
-        v2.39.4), so a render ordering where the flag deploys before the
-        first mint would lock the lane that owns the mint; with the deferral
-        the box converges in one pass — mint over the still-live password
-        session inside `ensure_application_ready`, re-apply the compose right
-        there, and every later render ships the flag from the start.
+        only ships once (a) the wizard's API-token document exists in state —
+        the flag welds the password door shut for EVERYONE (userauth.go at
+        v2.40.1: postLogin 403s owners included), so a render ordering where
+        the flag deploys before the first mint would lock the lane that owns
+        the mint — and (b) the owner account no longer carries the `password`
+        login type. Box-measured on the second flip: a legacy password-typed
+        account answering the OIDC callback bounces "Incorrect login type"
+        (coder refuses to silently re-type an account), so closing the
+        password door before the one-time browser conversion would trap the
+        human owner outside the box they own. With the deferral the box
+        converges pass by pass: mint over the still-live password session
+        inside `ensure_application_ready`, convert in a browser once, and the
+        next render ships the flag from the login-type check onward.
         """
         if not self._oidc_env:
             from dokploy_wizard.casdoor.clients import federated_surface_values
@@ -299,11 +308,12 @@ class DokployCoderBackend:
         from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
         from dokploy_wizard.state.store import load_coder_wizard_token
 
-        if (
-            values.get(CODER_DISABLE_PASSWORD_AUTH_KEY)
-            and load_coder_wizard_token(self._state_dir) is None
-        ):
-            values.pop(CODER_DISABLE_PASSWORD_AUTH_KEY)
+        if values.get(CODER_DISABLE_PASSWORD_AUTH_KEY):
+            document = load_coder_wizard_token(self._state_dir)
+            if document is None or document.owner_login_type != "oidc":
+                # Fail-closed on the door and fail-safe on the human: any
+                # unmeasured or password-typed owner keeps the form visible.
+                values.pop(CODER_DISABLE_PASSWORD_AUTH_KEY)
         return values
 
     def _coder_session_token(self) -> str:
@@ -322,36 +332,59 @@ class DokployCoderBackend:
 
         document = load_coder_wizard_token(self._state_dir)
         if document is not None and not _wizard_token_expiring(document):
-            return document.token
-        if document is None and not self._casdoor_front_door:
+            token = document.token
+        elif document is None and not self._casdoor_front_door:
+            # No door, no need for a PAT: the plain password session is the
+            # historical lane and minting would leave a stray token behind.
             return _coder_login(
                 hostname=self._hostname,
                 email=self._admin_email,
                 password=self._admin_password,
             )
-        mint_session = (
-            document.token
-            if document is not None
-            else _coder_login(
-                hostname=self._hostname,
-                email=self._admin_email,
-                password=self._admin_password,
+        else:
+            mint_session = (
+                document.token
+                if document is not None
+                else _coder_login(
+                    hostname=self._hostname,
+                    email=self._admin_email,
+                    password=self._admin_password,
+                )
             )
-        )
-        fresh = _mint_coder_wizard_token(
-            hostname=self._hostname,
-            session_token=mint_session,
-            # "me", not the email-derived guess: box-measured the first flip,
-            # the owner login is the admin email's local part (clayton), and
-            # UserParam 404s on a non-self name for a plain member — the
-            # self-scope is exactly the permission boundary a mint needs
-            # anyway (and the stored login rides the mint response).
-            login="me",
-        )
-        write_coder_wizard_token(self._state_dir, fresh)
-        if document is None:
-            self._wizard_token_minted = True
-        return fresh.token
+            fresh = _mint_coder_wizard_token(
+                hostname=self._hostname,
+                session_token=mint_session,
+                # "me", not the email-derived guess: box-measured the first flip,
+                # the owner login is the admin email's local part (clayton), and
+                # UserParam 404s on a non-self name for a plain member — the
+                # self-scope is exactly the permission boundary a mint needs
+                # anyway (and the stored login rides the mint response).
+                login="me",
+            )
+            write_coder_wizard_token(self._state_dir, fresh)
+            if document is None:
+                self._wizard_token_minted = True
+            document, token = fresh, fresh.token
+        if document.owner_login_type != "oidc":
+            # Cheap while-unconverted watchdog: one GET /users/me per pass
+            # until the owner account answers `oidc`, so the pass after the
+            # human's one-time browser conversion already ships
+            # CODER_DISABLE_PASSWORD_AUTH without needing a hint.
+            measured = _coder_owner_login_type(
+                hostname=self._hostname, session_token=token
+            )
+            if measured != "" and measured != document.owner_login_type:
+                write_coder_wizard_token(
+                    self._state_dir,
+                    dataclasses.replace(
+                        document,
+                        owner_login_type=measured,
+                        updated_at=datetime.datetime.now(
+                            datetime.timezone.utc
+                        ).isoformat(timespec="seconds"),
+                    ),
+                )
+        return token
 
     def _filex_provisioner_state(self) -> FilexProvisionerState | None:
         """The provisioner record to bake, re-reading state when needed.
@@ -934,6 +967,7 @@ class DokployCoderBackend:
             postgres_service_name=self._postgres_service_name,
             postgres=self._postgres,
             oidc_values=self._federated_oidc_values(),
+            image_ref=self._image_ref,
         )
         try:
             if self._applied_locator is not None:
@@ -1270,6 +1304,7 @@ def _render_compose_file(
     postgres_service_name: str,
     postgres: SharedPostgresAllocation,
     oidc_values: Mapping[str, str] | None = None,
+    image_ref: str = "ghcr.io/coder/coder:v2.40.1",
 ) -> RenderedCompose:
     # ADR 0020 rung F: the Casdoor OIDC block. Imported lazily because the
     # casdoor package's seed_config imports this module — the same doctrine
@@ -1315,7 +1350,7 @@ def _render_compose_file(
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
-        "    image: ghcr.io/coder/coder:latest\n"
+        f"    image: {_yaml_quote(image_ref)}\n"
         "    restart: unless-stopped\n"
         '    user: "0:0"\n'
         "    environment:\n"
@@ -1327,6 +1362,12 @@ def _render_compose_file(
         f"      CODER_PROXY_TRUSTED_HEADERS: {_yaml_quote('X-Forwarded-For')}\n"
         f"      CODER_PROXY_TRUSTED_ORIGINS: {_yaml_quote('10.0.0.0/8,172.16.0.0/12,192.168.0.0/16')}\n"
         f"      CODER_CACHE_DIRECTORY: {_yaml_quote('/home/coder/.cache')}\n"
+        # Front-door addendum, correction 4: Coder 2.40 cut the default token
+        # ceiling to 168h, which 400s the wizard's 30-day PAT mint (and any
+        # CLI token a person mints for a laptop week). 90 days on both gates,
+        # explicit, so the ceiling never silently moves again.
+        '      CODER_MAX_TOKEN_LIFETIME: "2160h"\n'
+        '      CODER_MAX_ADMIN_TOKEN_LIFETIME: "2160h"\n'
         + "".join(oidc_lines) +
         "    labels:\n"
         '      traefik.enable: "true"\n'
@@ -1581,9 +1622,12 @@ def _mint_coder_wizard_token(
     Request spelling at the tag (codersdk/apikey.go): `token_name` for the
     label, `lifetime` as a Go duration — i.e. whole nanoseconds (30d =
     2.592e15, exact in float64 JSON). The response carries the key under
-    `key`. Lifetime stays under the owner max-token gate (default 8760h), so
-    the deploy never needs a flag bump; a same-name leftover is retired
-    first because names are unique per user (409 on collision).
+    `key`. A same-name leftover is retired first because names are unique per
+    user (409 on collision). Lifetime against the gates: 2.39's owner max was
+    8760h, but 2.40 cut the default ceiling to 168h and 400s the 30-day mint
+    ("lifetime must be less than 168h0m0s", box-measured) — the compose
+    render ships CODER_MAX_TOKEN_LIFETIME 2160h for that; on a box that has
+    not re-deployed yet this mint is the pass that fails, not the design.
     """
     _delete_wizard_named_tokens(hostname=hostname, session_token=session_token, login=login)
     from dokploy_wizard.state.models import STATE_FORMAT_VERSION, CoderWizardTokenDocument
@@ -1614,7 +1658,30 @@ def _mint_coder_wizard_token(
         token=token,
         label=CODER_WIZARD_TOKEN_LABEL,
         expires_at=expires_at.isoformat(timespec="seconds"),
+        # Read over the mint session while it is certainly alive: this value
+        # is what the front-door deferral gate reads (see the model docstring).
+        owner_login_type=_coder_owner_login_type(
+            hostname=hostname, session_token=session_token
+        ),
     )
+
+
+def _coder_owner_login_type(*, hostname: str, session_token: str) -> str:
+    """The session account's login type (`password`, `oidc`, ...), `""` unknown.
+
+    GET /api/v2/users/me carries `login_type` on the user row (codersdk.User
+    at v2.40.1); `me` rides the same self-scope the mint proved exists for
+    this lane, so no extra privilege or hostname guesswork is needed.
+    """
+    response = _coder_request(
+        hostname=hostname,
+        method="GET",
+        path="/api/v2/users/me",
+        session_token=session_token,
+    )
+    if not isinstance(response, dict):
+        return ""
+    return str(response.get("login_type") or "")
 
 
 def _coder_password_auth_enabled(*, hostname: str) -> bool:

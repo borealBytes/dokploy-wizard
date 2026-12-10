@@ -679,6 +679,12 @@ def test_modify_uses_explicit_pack_mutable_env_contract() -> None:
         # ADR 0020 rung F: the Casdoor OIDC blocks (synthesized from the
         # seed-lane document; spellings contract-tested).
         "CODER_DISABLE_PASSWORD_AUTH",
+        # ADR 0020 front-door addendum, correction 4: 2.40's injected default
+        # GitHub provider (both halves) and the coder image pin.
+        "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE",
+        "CODER_IMAGE",
+        "CODER_IMAGE_TAG",
+        "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE",
         "CODER_OIDC_CLIENT_ID",
         "CODER_OIDC_CLIENT_SECRET",
         "CODER_OIDC_EMAIL_DOMAIN",

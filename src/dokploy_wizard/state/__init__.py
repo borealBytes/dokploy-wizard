@@ -1,6 +1,6 @@
 """Public state-layer interface for runtime and lifecycle state."""
 
-from dokploy_wizard.state.env import parse_env_file, resolve_desired_state
+from dokploy_wizard.state.env import parse_env_file, resolve_coder_image_ref, resolve_desired_state
 from dokploy_wizard.state.models import (
     LIFECYCLE_CHECKPOINT_CONTRACT_VERSION,
     LITELLM_CONSUMER_VIRTUAL_KEY_NAMES,
@@ -145,6 +145,7 @@ __all__ = [
     "parse_env_file",
     "persist_install_scaffold",
     "validate_existing_state",
+    "resolve_coder_image_ref",
     "resolve_desired_state",
     "validate_install_state",
     "write_applied_checkpoint",

@@ -332,3 +332,46 @@ boundary a personal-token mint needs anyway. The list route (no
 retire-before-create lane cannot shadow another user's same-name token.
 Also under this flip: `CODER_OIDC_EMAIL_DOMAIN` stops rendering (correction 2)
 and FileX's through-the-door login was proven by hand in a browser.
+
+### Box-measured correction 4 (second flip): the box moved to 2.40.1, and 2.40 has opinions
+
+Three facts landed at once while the second flip converged on the reference
+box (2026-12-10):
+
+1. **The pin moved under us.** The coder compose rendered
+   `ghcr.io/coder/coder:latest`; the redeploy inside the flip pulled latest
+   and the running box is now **v2.40.1** (buildinfo measured) with its DB
+   migrated. Every pack image is pinned; coder now joins them —
+   `CODER_IMAGE`/`CODER_IMAGE_TAG` env keys, default
+   `ghcr.io/coder/coder:v2.40.1`, blank counts as unset, tag spellings ride
+   verbatim (digests included). A deliberate bump is a coder-phase modify.
+2. **2.40 cut the PAT ceiling.** The mint's 30-day lifetime answered 400 —
+   "lifetime must be less than 168h0m0s" — because 2.40 defaults
+   `max-token-lifetime` to 168h (`tokenconfig` max measured at
+   604800000000000ns). The render now ships `CODER_MAX_TOKEN_LIFETIME` and
+   `CODER_MAX_ADMIN_TOKEN_LIFETIME` at 2160h explicitly, so the ceiling can
+   never silently move again and a person can still mint a laptop token
+   longer than a weekend.
+3. **The GitHub button was Coder, not Casdoor.** The container carried ZERO
+   `CODER_GITHUB_*` env, yet logged "injecting default github external auth
+   provider" and authmethods answered `github.enabled=true,
+   default_provider_configured=true`: 2.40 ships a built-in Coder-managed
+   GitHub app. Two deployment values own it at the tag
+   (codersdk/deployment.go) — `CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE`
+   (the login-page button; userAuthMethods gates on `GithubOAuth2Config !=
+   nil`) and `CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE` (the
+   injected provider row). Under CASDOOR_FRONT_DOOR both render false: the
+   door shows exactly one way in.
+
+And the flip's own screenshot taught the deferral gate its second half: an
+account that was BORN with a password answers the OIDC callback with
+"Incorrect login type" — Coder refuses to silently re-type an account. Since
+`CODER_DISABLE_PASSWORD_AUTH` 403s `postLogin` for everyone including owners
+(userauth.go at the tag), welding the password door before the one-time
+browser conversion would trap the human owner outside the box they own. The
+wizard token document now records the owner's `login_type` (read from
+`GET /api/v2/users/me` over the mint session, watchdog-refreshed once per
+pass while it still says `password`), and the disable flag renders only for
+an `oidc` owner. The conversion is the operator's one browser step of this
+feature line — JIT-created people (the door's own roster) never carry the
+legacy type and never see the trap.

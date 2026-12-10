@@ -140,6 +140,7 @@ from dokploy_wizard.state import (
     load_state_dir,
     parse_env_file,
     persist_install_scaffold,
+    resolve_coder_image_ref,
     resolve_desired_state,
     validate_existing_state,
     write_applied_checkpoint,
@@ -2696,6 +2697,7 @@ def _build_coder_backend(
             else ""
         ),
         casdoor_front_door=desired_state.casdoor_front_door,
+        image_ref=resolve_coder_image_ref(raw_env.values),
         root_domain=desired_state.root_domain,
         # ADR 0020 F roster pivot: the identity block reads the Casdoor org
         # when this box is seeded (provisioner doc gates it regardless).
