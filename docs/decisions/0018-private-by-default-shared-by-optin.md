@@ -126,3 +126,21 @@ people, pruning any foreign grant off the row. For non-admin people the
 chip on their own `Private-<login>` row is a FileX UI artifact of the
 self-grant their mount needs; the privacy story remains the grant table
 alone.
+
+## Addendum (2026-12-10, third pass): uniform owner grants — chip on every private row
+
+The chip-free admin posture from the second-pass addendum is **superseded by
+owner decision** the same day, after a zero-grant probe with a throwaway
+non-admin account (created, exercised, deleted; `DELETE
+/api/admin/users/{id}` confirmed): a non-admin with no grant row on an
+rbac-on storage reaches **nothing** (empty shared-with-me, no storage in
+the sidebar), and turning RBAC off instead opens every private row to every
+user — a worse leak. The owner grant is therefore the only safe door for a
+person's own private row, and the chip it triggers is inseparable from
+having access on this FileX build. Rather than let the deployer admin's row
+look different from every collaborator's, the lane now converges EVERY
+person — admin included — onto the identical posture: exactly one owner
+grant at the private root, foreign grants pruned. Consequence accepted:
+every `Private-<login>` row carries the sidebar "Shared" chip, uniformly;
+read it as FileX's (poor) label for "this row carries access rules — and
+only one person is on them." The grant table remains the privacy contract.

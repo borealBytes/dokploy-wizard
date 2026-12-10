@@ -2083,13 +2083,14 @@ def _ensure_filex_private_storages(
     config object plus POST /api/admin/storages/{id}/sync (measured: flips
     the row back to ok); user grants revoke at DELETE /api/files/permissions/
     {id} and group grants at DELETE /api/files/permissions/groups/{id} —
-    grant ids are kind-scoped. A FileX **admin** needs no grant row at all:
-    with zero grants the admin listed, door-wrote, and FUSE-wrote the
-    private prefix (role bypasses the grant table), and any grant row —
-    even a self-owner grant — makes FileX badge the storage with its
-    sidebar "Shared" chip. So the lane prunes the chip away for admin
-    people (no grant, stale rows revoked) and seeds owner grants for
-    everyone else, pruning any foreign grant off the private row. The
+    grant ids are kind-scoped. The sidebar "Shared" chip is access-derived
+    (FileX badges every storage carrying any grant row, self-grants
+    included), and a zero-grant non-admin cannot reach an rbac-on storage
+    at all — turning RBAC off instead opens every private row to every
+    user — so the lane grants UNIFORMLY: every person, admin included,
+    carries exactly one owner grant on their private row and the chip
+    lands on everyone's row alike (owner decision 2026-12-10). Foreign
+    grants (group rows, other users' rows) are pruned. The
     workspace boot lane mounts the folder as ~/private the moment it
     appears in the S3 listing — no other wiring. Inert (returns no notes)
     without the S3 backend triple, which keeps legacy callers and
@@ -2121,11 +2122,6 @@ def _ensure_filex_private_storages(
         str(row.get("email") or "").lower(): str(row.get("id") or "")
         for row in rows
         if isinstance(row, dict)
-    }
-    admin_ids = {
-        str(row.get("id") or "")
-        for row in rows
-        if isinstance(row, dict) and str(row.get("role") or "").lower() == "admin"
     }
 
     def storage_config(login: str) -> dict[str, object]:
@@ -2205,27 +2201,28 @@ def _ensure_filex_private_storages(
         user_id = user_ids.get(email.lower(), "")
         if not user_id:
             continue
-        # One-person rule: a Private-<login> row carries at most that person's
-        # owner grant. Anything else (diagnostic group grants, foreign user
-        # grants) is revoked, so the row's grant table is the whole privacy
-        # story. A FileX admin needs no grant row at all — the role reaches
-        # the storage measured with zero grants (list, door write, and FUSE
-        # write), and any grant row would make FileX badge the storage with
-        # the sidebar "Shared" chip (the shared-with-me index lists storages
-        # that carry grants, self-grants included).
+        # Uniform posture (owner decision 2026-12-10, after measuring the
+        # zero-grant path for a throwaway non-admin): every person — admin
+        # included — carries exactly one owner grant on their private row.
+        # A non-admin cannot reach an rbac-on storage without a grant row,
+        # and turning RBAC off would open every private row to every user,
+        # so the grant is the only safe door; the sidebar "Shared" chip it
+        # triggers is FileX's label for "this row carries access rules" and
+        # lands on everyone's private row equally. The lane still prunes
+        # anything else off the row (group grants, foreign user grants) so
+        # the grant table remains the whole privacy story.
         own_grants = [
             g
             for g in grant_rows
             if isinstance(g, dict) and str(g.get("storage_id") or "") == storage_id
         ]
-        person_is_admin = user_id in admin_ids
         has_person_owner = False
         for grant in own_grants:
             kind = str(grant.get("kind") or ("group" if grant.get("group_id") else "user"))
             grantee = str(
                 grant.get("user_id") if kind == "user" else grant.get("group_id") or ""
             )
-            if kind == "user" and grantee == user_id and not person_is_admin:
+            if kind == "user" and grantee == user_id:
                 has_person_owner = True
                 continue
             grant_id = str(grant.get("id") or "")
@@ -2252,7 +2249,7 @@ def _ensure_filex_private_storages(
                     f"FileX refused to revoke a {kind} grant on '{storage_name}' "
                     f"(HTTP {revoked[0]})."
                 )
-        if person_is_admin or has_person_owner:
+        if has_person_owner:
             continue
         grantee: object = int(user_id) if user_id.isdigit() else user_id
         granted = _filex_api_request(

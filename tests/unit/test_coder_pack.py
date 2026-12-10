@@ -3186,9 +3186,9 @@ def test_sync_filex_identities_private_lane_repairs_sync_and_prunes_to_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ADR 0018 addendum: a sync=failed row gets the full config back and an
-    armed re-sync; group grants and self-owner grants on an ADMIN person's
-    private row are revoked (the role reaches the storage, and any grant row
-    would pin the sidebar "Shared" chip on it)."""
+    armed re-sync; the owner's own grant is kept even for an admin person
+    (uniform posture — every private row carries exactly one owner grant),
+    while foreign group grants are pruned off the row."""
     calls: list[tuple[str, str, dict[str, object] | None]] = []
 
     def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
@@ -3235,7 +3235,7 @@ def test_sync_filex_identities_private_lane_repairs_sync_and_prunes_to_owner(
     )
 
     assert any(note.startswith("Re-armed FileX private storage 'Private-admin'") for note in notes)
-    assert sum("stray" in note for note in notes) == 2
+    assert sum("stray" in note for note in notes) == 1
     assert not any(
         method == "POST" and path == "/api/files/permissions" for method, path, _ in calls
     )
@@ -3248,15 +3248,17 @@ def test_sync_filex_identities_private_lane_repairs_sync_and_prunes_to_owner(
     assert config["access_key"] == "ak"
     assert config["prefix"] == "private/admin"
     assert ("POST", "/api/admin/storages/2/sync", None) in calls
-    assert ("DELETE", "/api/files/permissions/5", None) in calls
     assert ("DELETE", "/api/files/permissions/groups/7", None) in calls
+    assert ("DELETE", "/api/files/permissions/5", None) not in calls
 
 
-def test_sync_filex_identities_admin_private_lane_is_quiet_when_converged(
+def test_sync_filex_identities_private_lane_grants_admin_uniformly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An admin person's converged private row carries zero grants — the
-    chip-free posture the lane drives every pass toward."""
+    """The chip-free admin experiment (2026-12-10) measured that a zero-grant
+    NON-admin cannot reach their private row at all, so the lane converges
+    every person — the deployer admin included — onto the same one-owner-grant
+    posture instead of special-casing the admin row grant-free."""
     calls: list[tuple[str, str, dict[str, object] | None]] = []
 
     def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
@@ -3283,8 +3285,12 @@ def test_sync_filex_identities_admin_private_lane_is_quiet_when_converged(
         s3_access_key="ak",
         s3_secret_key="sk",
     )
-    assert notes == []
-    assert [method for method, _, _ in calls] == ["GET", "GET", "GET"]
+    assert "Granted 'admin' owner on their FileX private storage." in notes
+    assert (
+        "POST",
+        "/api/files/permissions",
+        {"path": "Private-admin://", "user_id": 1, "level": "owner"},
+    ) in calls
 
 
 def test_sync_filex_identities_private_lane_is_idempotent_and_inert_without_keys(
