@@ -388,8 +388,8 @@ def test_install_non_dry_run_persists_scaffold_and_marks_bootstrap_steps(tmp_pat
         "shared_core",
         "headscale",
     )
-    # 7 stack resources plus the LiteLLM admin hostname's DNS record.
-    assert len(loaded_state.ownership_ledger.resources) == 8
+    # 8 stack resources plus the LiteLLM admin and Casdoor hostnames' DNS records.
+    assert len(loaded_state.ownership_ledger.resources) == 10
     assert summary["networking"]["outcome"] == "applied"
     assert summary["shared_core"]["outcome"] == "applied"
     assert summary["headscale"]["outcome"] == "applied"
@@ -432,6 +432,15 @@ def test_install_reuses_existing_matching_state_and_detects_already_present(tmp_
             "litellm.example.com": CloudflareDnsRecord(
                 record_id="dns-litellm.example.com",
                 name="litellm.example.com",
+                record_type="CNAME",
+                content="bootstrap-tunnel.cfargotunnel.com",
+                proxied=True,
+            ),
+            # ADR 0020: the first pass also published the Casdoor hostname, so
+            # the rerun has to see it as an existing record too.
+            "auth.example.com": CloudflareDnsRecord(
+                record_id="dns-auth.example.com",
+                name="auth.example.com",
                 record_type="CNAME",
                 content="bootstrap-tunnel.cfargotunnel.com",
                 proxied=True,

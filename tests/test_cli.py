@@ -5649,6 +5649,7 @@ def test_execute_lifecycle_plan_initializes_checkpoint_before_compose_hash_persi
             redis_resource_id="redis-1",
             mail_relay_resource_id="mail-1",
             litellm_resource_id="litellm-1",
+            casdoor_resource_id="casdoor-1",
         )
 
     monkeypatch.setattr(lifecycle_engine, "reconcile_shared_core", _reconcile_shared_core)

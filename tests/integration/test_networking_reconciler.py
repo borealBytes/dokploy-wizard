@@ -345,8 +345,9 @@ def test_install_non_dry_run_reconciles_networking_and_persists_ledger(tmp_path:
     assert summary["networking"]["outcome"] == "applied"
     assert summary["networking"]["tunnel"]["action"] == "create"
     assert networking_backend.create_tunnel_calls == 1
-    # dokploy, coder, and the LiteLLM admin hostname
-    assert networking_backend.create_dns_calls == 3
+    # dokploy, headscale, the LiteLLM admin hostname, and the Casdoor IdP
+    # hostname (ADR 0020: auth.<ROOT_DOMAIN> ships on every ROOT_DOMAIN box).
+    assert networking_backend.create_dns_calls == 4
     assert loaded_state.applied_state is not None
     assert loaded_state.applied_state.completed_steps == (
         "preflight",
@@ -364,9 +365,11 @@ def test_install_non_dry_run_reconciles_networking_and_persists_ledger(tmp_path:
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
         ("shared_core_network", "stack:wizard-stack:shared-network"),
         ("shared_core_postgres", "stack:wizard-stack:shared-postgres"),
         ("shared_core_litellm", "stack:wizard-stack:shared-litellm"),
+        ("shared_core_casdoor", "stack:wizard-stack:shared-casdoor"),
         ("headscale_service", "stack:wizard-stack:headscale"),
     }
 
@@ -405,6 +408,15 @@ def test_install_rerun_uses_ledger_owned_networking_resources(tmp_path: Path) ->
             "headscale.example.com": CloudflareDnsRecord(
                 record_id="dns-headscale.example.com",
                 name="headscale.example.com",
+                record_type="CNAME",
+                content="tunnel-created.cfargotunnel.com",
+                proxied=True,
+            ),
+            # ADR 0020: the first pass created a record for the Casdoor IdP
+            # hostname too, so the rerun must find it owned in the zone.
+            "auth.example.com": CloudflareDnsRecord(
+                record_id="dns-auth.example.com",
+                name="auth.example.com",
                 record_type="CNAME",
                 content="tunnel-created.cfargotunnel.com",
                 proxied=True,
@@ -475,8 +487,10 @@ def test_install_applies_access_only_for_the_litellm_admin_hostname(tmp_path: Pa
 
     loaded_state = load_state_dir(state_dir)
     assert summary["cloudflare_access"]["outcome"] == "applied"
+    # ADR 0020: the IdP console is gated next to the admin lane on OTP boxes.
     assert [item["hostname"] for item in summary["cloudflare_access"]["applications"]] == [
-        "litellm.example.com"
+        "litellm.example.com",
+        "auth.example.com",
     ]
     assert loaded_state.applied_state is not None
     assert loaded_state.applied_state.completed_steps == (
@@ -595,7 +609,10 @@ def test_install_keeps_pack_hostnames_out_of_access_while_public_by_dns_routing(
 
     assert "moodle.example.com" in dns_hostnames
     assert "matrix.example.com" in dns_hostnames
-    assert access_hostnames == ["litellm.example.com"]
+    # ADR 0020: Casdoor is shared-core, not a pack — its console app IS the
+    # honest new state of this lane, and the pack hosts must still stay out.
+    assert access_hostnames == ["litellm.example.com", "auth.example.com"]
+    assert "auth.example.com" in access_hostnames
     assert "matrix.example.com" not in access_hostnames
     assert "moodle.example.com" not in access_hostnames
 

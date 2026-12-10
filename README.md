@@ -15,6 +15,7 @@ Today this repo is not a scaffold or mock planner. It performs real deployment, 
   - Redis
   - Postfix mail relay
   - LiteLLM AI gateway
+  - Casdoor identity provider
 - **Moodle**
 - **DocuSeal**
 - **SeaweedFS** for S3-compatible object storage
@@ -441,10 +442,19 @@ Today Shared Core includes:
 - **Redis** for packs that need cache or queue backing.
 - **Postfix** as the wizard-managed mail relay surface for services that need SMTP/mail delivery. It centralizes the relay endpoint inside the stack; it does not imply every application has complete mail workflows configured by default.
 - **LiteLLM** as the central AI passthrough/gateway for wizard-managed services deployed through Dokploy.
+- **Casdoor** as the shared identity provider the packs federate against (ADR 0020), published at `auth.<root-domain>` and default ON; see the Casdoor section below.
 
 These are wizard-owned resources, tracked in the ownership ledger, and reused across modify / rerun operations.
 
 LiteLLM is the AI boundary for the stack. Services use the internal Docker-network URL `http://<stack-name>-shared-litellm:4000` and receive wizard-managed virtual keys or generated gateway defaults. Upstream provider keys terminate at LiteLLM instead of being copied into each application container. The public `litellm.<root-domain>` admin hostname exists for operator management and stays Cloudflare Access-protected; service-to-service traffic should stay on the shared internal network.
+
+### Casdoor
+
+Casdoor ships as shared-core infrastructure (ADR 0020): one compose service in `<stack>-shared` on the shared-core Postgres — a dedicated `casdoor` database — published at `auth.<root-domain>`. It is installed before every pack, so fresh installs are *born federated*: the pack OIDC clients exist before the packs deploy. Dokploy itself stays local-auth as the break-glass anchor.
+
+The service is default ON; `CASDOOR_ENABLED=0` is the opt-out for minimal boxes, and `CASDOOR_SUBDOMAIN` overrides the `auth` hostname root. The image is pinned exactly like LiteLLM: the state-backed pin `casdoor-image-pin.json` outranks `CASDOOR_IMAGE`/`CASDOOR_IMAGE_TAG` env, and rotation rides `upgrade --casdoor v4.x.y` (majors need `--allow-major`; apply snapshots the state directory and `pg_dumpall`s the shared core first — that dump already covers the `casdoor` database).
+
+Seeding — org, users, OIDC clients, SMTP, and Google/GitHub upstream providers — lands with the next rung. On Cloudflare Access OTP boxes the IdP console gets its own Access application, gated by Cloudflare's own email OTP, so gating the IdP never creates a circular dependency.
 
 ### Coder
 
@@ -1065,6 +1075,8 @@ against the host's state directory.
 
 `upgrade --check` compares each wizard-managed service's running image digest against the registry's current digest for the same tag (floating `:latest` labels lie, so digests are the truth), reports the newest LiteLLM stable tag, and lists Coder workspaces without restarting anything. Applying a `--litellm` tag is gated: it snapshots the wizard state directory, dumps the shared-core Postgres with `pg_dumpall`, writes the new tag into the state document `litellm-image-pin.json`, and forces exactly one shared-core redeploy. Later install/modify passes render that pin ahead of the `LITELLM_IMAGE_TAG` env value, so a plain rerun never reverts an approved bump. Major-version changes (bump or downgrade) are refused without `--allow-major`, and non-interactive apply requires `--confirm-file` with a typed line containing the word `upgrade`. Rollback is the inverse: rerun `upgrade --litellm <previous-tag>`; the snapshot keeps the pre-upgrade state copy and SQL dump for manual database rollback.
 
+`upgrade --casdoor v4.x.y` mirrors the same gate for the identity provider (ADR 0020): the same snapshot-and-dump before apply — the `pg_dumpall` is cluster-wide, so it already captures the `casdoor` database — and the new tag lands in `casdoor-image-pin.json`, which later passes render ahead of `CASDOOR_IMAGE_TAG`. Majors need `--allow-major`; a `CASDOOR_ENABLED=0` box has no IdP to bump and the command says so.
+
 The remote helper passes the same command through:
 
 ```bash
@@ -1137,6 +1149,7 @@ pytest tests/test_cli.py -q
 - Every wizard-managed pack (Moodle, DocuSeal, SeaweedFS, FileX, Gitea, Matrix, Headscale, Coder) is state-tracked and reconciled on rerun, not just manually drifted on one VPS.
 - Reruns and modify operations skip Dokploy update/deploy for services whose rendered compose hash matches the stored hash and whose verification checks pass. Changed compose or unhealthy services still redeploy normally.
 - The LiteLLM image tag resolves as: state pin (`litellm-image-pin.json`, written by `upgrade`) > `LITELLM_IMAGE`/`LITELLM_IMAGE_TAG` env > built-in default. Rotate it with `upgrade --litellm`, not by editing the env file behind the pin.
+- The Casdoor image tag resolves the same way: state pin (`casdoor-image-pin.json`, written by `upgrade`) > `CASDOOR_IMAGE`/`CASDOOR_IMAGE_TAG` env > built-in default. Rotate it with `upgrade --casdoor`.
 
 ## Current caveats
 

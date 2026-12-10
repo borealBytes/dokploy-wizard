@@ -43,7 +43,7 @@ Keeps every surface aligned **today**, and becomes the LiteLLM/Dokploy-island gl
 
 - **Placement: a shared-core service**, alongside Postgres, Redis, Postfix, and LiteLLM — the exact precedent LiteLLM already set (“always installed as core infrastructure… not a pack you opt into”). Consequence worth stating: **fresh installs are born federated.** shared-core applies before every pack, so the Coder/Gitea/FileX apps are created with their OIDC client id/secret already in hand — no retrofit pass on new boxes; “cutover” remains only the honest story for existing boxes (prod included).
 - `CASDOOR_ENABLED` flag kept but **inverted in meaning**: default ON (opt-out documented for minimal boxes); on existing boxes a plain `modify` converges it in, like any other shared-core addition.
-- One compose service inside `<stack>-shared`: `casbin/casdoor:<pin>`, `depends_on` shared-core Postgres (healthy), config via env: `driverName=postgres`, `dataSourceName=` **new database `casdoor` inside the shared-core Postgres server** (created in the same step that provisions each pack's database+role — the provisioning lane already does one per service; casdoor is just another), `httpPort=8000`, `runmode=prod`, origin `https://auth.<root-domain>` (core hostname, tunnel route table gains `auth`).
+- One compose service inside `<stack>-shared`: `casbin/casdoor:<pin>`, `depends_on` shared-core Postgres (healthy), config via env: `driverName=postgres`, `dataSourceName=` **new database `casdoor` inside the shared-core Postgres server** (created in the same step that provisions each pack's database+role — the provisioning lane already does one per service; casdoor is just another), `httpPort=8000`, `runmode=pro` (beego spelling; measured at rung D), origin `https://auth.<root-domain>` (core hostname, tunnel route table gains `auth`).
 - **Image pin discipline** like LiteLLM: `casdoor-image-pin.json` state file; generalize the upgrade gate — `upgrade --casdoor v3.x.y` mirrors `--litellm` (drift `--check`, snapshot, major bump needs `--allow-major`). Measured today: the upgrade apply already dumps shared-core Postgres with **`pg_dumpall`** (README's own upgrade section), so the new casdoor DB is captured by the existing snapshot path automatically — this becomes a verification assertion, not a code change. This is the security-patch story: one command bumps + restarts; schema self-migrates at boot.
 - Ledger: `casdoor_app`, `casdoor_db`, `casdoor_seed` resource rows, tracked within the shared-core lifecycle → uninstall authority unchanged (drop DB, delete app). **destroy-data scope now includes the identity store**: everyone holds no valid session afterward, documented loudly.
 - **Timing (the owner rule: everything except Dokploy rides Casdoor)**:
@@ -386,6 +386,47 @@ add user, first login at coder, files ready at filex.
 10. Upgrade drill: bump pin minor (tag swap), boot auto-migration verified, tokens/clients/sessions survive, `--strict-idempotency` after.
 11. Backup/restore drill: shared-core dump includes casdoor DB; restore on fresh scratch box reproduces login.
 
+### Checklist addendum (2026-12-09, owner): the vision gate is the final test
+
+26. **Full-gallery coverage, no exceptions:** every new or modified feature across
+    rungs A–J ships its screenshot(s) in the gallery — not just Casdoor. The
+    Casdoor table above is the identity half; the ladder delta below is the rest:
+    - A (collaborator passwords, key identity tuple): reshoot
+      `litellm-keys-with-users.png` — User + Team columns populated on the
+      person's key row; add-user form carrying the declared password field.
+    - B (storage surfaces): `workspace-mounts-tree.png` — `tree -L 1 ~` in a
+      prop workspace showing `private`, `shared`, `shared-<folder>` side by
+      side; a FileX folders admin shot showing the wizard-declared surfaces.
+    - C (click-through tiles, toolchain, sudo): `tile-opencode-clickthrough.png`
+      (one click, already logged in — no prompt frame), `tile-hermes-webapp-clickthrough.png`,
+      `tea-repos.png` (tea born signed in), `workspace-git-push.png`,
+      `sudo-passwordless-doctrine.png` (`sudo -l` header), and the
+      `WORKSPACE_SUDO_PASSWORD=1` toggle variant (verification 25 pair).
+    - D (Casdoor shared-core service): `casdoor-login-page.png` at `auth.<root>`
+      (behind Access), `inspect-state-casdoor-section.png` (pin, source, app
+      count, redacted secrets), `upgrade-casdoor-check.png` (drift report).
+    - E/F (seed + surface flips): the full Casdoor table above plus
+      `casdoor-google-button.png`, `casdoor-person-google-linked.png`,
+      `litellm-sso-debug.png`/`litellm-ui-sso.png` if the SSO flag flips.
+    - H/I/J (Actions runner, hardening-in-installer, baked base image):
+      `actions-run-green.png` (workflow green → registry → webhook deploy),
+      `sshd-key-only-first-boot.png` (`sshd -T` grep on a fresh box),
+      `bake-manifest.png` + the reinstall-cycle boot-time delta table screenshot.
+27. **PII scrub is a gate, not a hope:** every shot passes the deterministic
+    redaction lane (README §gallery: every rendered pixel of the real root
+    domain, zone IDs, account emails, IPs, tokens/passwords/keys, org display
+    names). No shot merges that the scrubber did not emit; manual blobbing is
+    not reviewable. The prop password stays scrub-safe by construction.
+28. **Vision verification + delta-from-before is the last thing that runs:**
+    open every merged shot with eyes (the harness is allowed, the eyeball is
+    mandatory), compare against the pre-change gallery state, and confirm both
+    (a) each intended change is visible in its shot, and (b) every unchanged
+    surface looks unchanged — the delta review catches the regression a
+    checklist item never sees (wrong theme, stale hostname, leaked real email,
+    a password mid-frame, the tile prompting when it should not). Sign-off
+    note lands in `docs/verification.md` § identity federation with the shot
+    list and the delta verdict.
+
 ## Gaps considered (and where each lands)
 
 - **Passkeys**: Casdoor has WebAuthn today; post-cutover convenience, Phase C decision.
@@ -542,10 +583,10 @@ So the owner's eyes were right and slightly generous: it's not that keys lack a 
 | 1 | **Commit A** Phase A declared passwords + key-identity tuple (user_id/team/metadata on every key), extended sweep (no-reboot backfill), orphan report | pytest/ruff/mypy green; `sync-identities` on scratch, notes empty; DB shows User column populated |
 | 2 | **Commit B** FileX storage surfaces (first-measure list first) | checklist 12–15 |
 | 3 | **Commit C** toolchain preinstall + Gitea baked-issuer mint | checklist 16–18 (zero-auth push; disable→401; boot delta) |
-| 4 | **Commit D** casdoor shared-core skeleton + pin + `upgrade --casdoor` + ledger | healthy BEFORE any pack deploys (checks 1–3) |
+| 4 | **Commit D** casdoor shared-core skeleton + pin + `upgrade --casdoor` + ledger | healthy BEFORE any pack deploys (checks 1–3); offline ✅, on-box checks 1–3 pending PENDING-VPS |
 | 5 | **Commit E** CasdoorClient + seeding + SMTP + roster import (silent carryover) | second pass noop; cert stable; invite email lands |
 | 6 | **Commit F** flips: legacy retrofit path (one env line/surface + email links), timer→Casdoor roster (B4), optional LiteLLM SSO with debug-flow proof | checks 4–7 + break-glass 9 |
-| 7 | **Commit G** docs + `screenshots/casdoor/` gallery via extended `demo_prop.py` | full gallery; teardown parity (check 8) |
+| 7 | **Commit G** docs + `screenshots/casdoor/` gallery via extended `demo_prop.py`, per ladder rung (checklist addendum 26–28: full-coverage shots for A–J, deterministic PII scrub, vision + delta-from-before sign-off) | full gallery; teardown parity (check 8); delta verdict in `docs/verification.md` |
 | 7b | **Commit H** Gitea Actions + `act_runner` + Dokploy-webhook deploy (default-OFF flag, independent like B/C; deferrable) | CI/CD addendum proof: workflow → registry → webhook deploy → `<repo>-ci` rows in FileX versions |
 | 7c | **Commit I** hardening ships in the installer (S-2): drop-in + fail2ban applied by the install phase itself | fresh-box proof: :22 key-only from first deploy; Contabo window closed permanently |
 | 7d | **Commit J** `bake` + `--image-bundle` + baked workspace base image (seventh addendum) | offline: manifest/digest logic unit-tested; on-box: reinstall cycle with bundle, measured install/boot deltas |

@@ -210,6 +210,15 @@ def test_validate_preserved_phases_rejects_invalid_shared_core_postgres_allocati
         create_litellm_service=lambda resource_name: SimpleNamespace(
             resource_id=resource_name, resource_name=resource_name
         ),
+        # ADR 0020: Casdoor is shared-core, so a converged box's backend resolves
+        # the identity-provider service alongside the rest of the lane.
+        get_casdoor_service=lambda resource_id: SimpleNamespace(
+            resource_id=resource_id, resource_name="openmerge-shared-casdoor"
+        ),
+        find_casdoor_service_by_name=lambda resource_name: None,
+        create_casdoor_service=lambda resource_name: SimpleNamespace(
+            resource_id=resource_name, resource_name=resource_name
+        ),
         validate_postgres_allocations=lambda allocations: False,
     )
 
@@ -241,6 +250,11 @@ def test_validate_preserved_phases_rejects_invalid_shared_core_postgres_allocati
                         resource_type="shared_core_litellm",
                         resource_id="litellm-1",
                         scope="stack:openmerge:shared-litellm",
+                    ),
+                    OwnedResource(
+                        resource_type="shared_core_casdoor",
+                        resource_id="casdoor-1",
+                        scope="stack:openmerge:shared-casdoor",
                     ),
                 ),
             ),
@@ -299,8 +313,22 @@ def test_litellm_rerun_preserves_keys_and_ownership(tmp_path: Path) -> None:
         create_litellm_service=lambda resource_name: SimpleNamespace(
             resource_id=resource_name, resource_name=resource_name
         ),
+        # ADR 0020: the identity provider is part of the preserved shared-core
+        # lane on any ROOT_DOMAIN box, so the rerun probe resolves it too.
+        get_casdoor_service=lambda resource_id: SimpleNamespace(
+            resource_id=resource_id, resource_name="openmerge-shared-casdoor"
+        ),
+        find_casdoor_service_by_name=lambda resource_name: SimpleNamespace(
+            resource_id=resource_name, resource_name=resource_name
+        ),
+        create_casdoor_service=lambda resource_name: SimpleNamespace(
+            resource_id=resource_name, resource_name=resource_name
+        ),
         validate_postgres_allocations=lambda allocations: allocations
-        == (desired_state.shared_core.litellm.postgres,),
+        == (
+            desired_state.shared_core.litellm.postgres,
+            desired_state.shared_core.casdoor.postgres,
+        ),
         validate_litellm_config=lambda *, desired_state: desired_state.shared_core.litellm is not None,
         validate_litellm_virtual_keys=lambda: True,
     )
@@ -330,6 +358,11 @@ def test_litellm_rerun_preserves_keys_and_ownership(tmp_path: Path) -> None:
                     resource_type="shared_core_litellm",
                     resource_id="litellm-1",
                     scope="stack:openmerge:shared-litellm",
+                ),
+                OwnedResource(
+                    resource_type="shared_core_casdoor",
+                    resource_id="casdoor-1",
+                    scope="stack:openmerge:shared-casdoor",
                 ),
             ),
         ),
@@ -393,6 +426,16 @@ def test_validate_preserved_phases_rejects_stale_litellm_shared_core_config() ->
         create_litellm_service=lambda resource_name: SimpleNamespace(
             resource_id=resource_name, resource_name=resource_name
         ),
+        # ADR 0020: the shared-core probe lane now includes the IdP service.
+        get_casdoor_service=lambda resource_id: SimpleNamespace(
+            resource_id=resource_id, resource_name="openmerge-shared-casdoor"
+        ),
+        find_casdoor_service_by_name=lambda resource_name: SimpleNamespace(
+            resource_id=resource_name, resource_name=resource_name
+        ),
+        create_casdoor_service=lambda resource_name: SimpleNamespace(
+            resource_id=resource_name, resource_name=resource_name
+        ),
         validate_postgres_allocations=lambda allocations: True,
         validate_litellm_config=lambda **_: False,
     )
@@ -427,6 +470,11 @@ def test_validate_preserved_phases_rejects_stale_litellm_shared_core_config() ->
                         resource_type="shared_core_litellm",
                         resource_id="litellm-1",
                         scope="stack:openmerge:shared-litellm",
+                    ),
+                    OwnedResource(
+                        resource_type="shared_core_casdoor",
+                        resource_id="casdoor-1",
+                        scope="stack:openmerge:shared-casdoor",
                     ),
                 ),
             ),
@@ -486,6 +534,16 @@ def test_validate_preserved_phases_rejects_stale_litellm_virtual_keys() -> None:
         create_litellm_service=lambda resource_name: SimpleNamespace(
             resource_id=resource_name, resource_name=resource_name
         ),
+        # ADR 0020: the shared-core probe lane now includes the IdP service.
+        get_casdoor_service=lambda resource_id: SimpleNamespace(
+            resource_id=resource_id, resource_name="openmerge-shared-casdoor"
+        ),
+        find_casdoor_service_by_name=lambda resource_name: SimpleNamespace(
+            resource_id=resource_name, resource_name=resource_name
+        ),
+        create_casdoor_service=lambda resource_name: SimpleNamespace(
+            resource_id=resource_name, resource_name=resource_name
+        ),
         validate_postgres_allocations=lambda allocations: True,
         validate_litellm_config=lambda **_: True,
         validate_litellm_virtual_keys=lambda: False,
@@ -521,6 +579,11 @@ def test_validate_preserved_phases_rejects_stale_litellm_virtual_keys() -> None:
                         resource_type="shared_core_litellm",
                         resource_id="litellm-1",
                         scope="stack:openmerge:shared-litellm",
+                    ),
+                    OwnedResource(
+                        resource_type="shared_core_casdoor",
+                        resource_id="casdoor-1",
+                        scope="stack:openmerge:shared-casdoor",
                     ),
                 ),
             ),
@@ -569,6 +632,8 @@ def test_validate_preserved_phases_rejects_stale_tunnel_ingress() -> None:
                 if kwargs["hostname"] == "dokploy.openmerge.me"
                 else "dns-3"
                 if kwargs["hostname"] == "litellm.openmerge.me"
+                else "dns-4"
+                if kwargs["hostname"] == "auth.openmerge.me"
                 else "dns-2"
             ),
                 name=kwargs["hostname"],
@@ -616,6 +681,14 @@ def test_validate_preserved_phases_rejects_stale_tunnel_ingress() -> None:
                         resource_id="dns-3",
                         scope="zone:zone-123:litellm.openmerge.me",
                     ),
+                    # ADR 0020: the IdP hostname is wizard-owned DNS too, so the
+                    # stale-record lane stays clean and the rejection below still
+                    # fires for its ORIGINAL reason: the stale tunnel ingress.
+                    OwnedResource(
+                        resource_type="cloudflare_dns_record",
+                        resource_id="dns-4",
+                        scope="zone:zone-123:auth.openmerge.me",
+                    ),
                 ),
             ),
             preserved_phases=("networking",),
@@ -653,10 +726,12 @@ def test_validate_preserved_phases_accepts_pushed_tunnel_ingress_including_admin
             raw_env=raw_env, desired_state=desired_state
         ),
     )
-    # Guard the premise: this env really does resolve the admin route.
+    # Guard the premise: this env really does resolve the admin route, and
+    # ADR 0020 added the Casdoor IdP hostname to the pushed route set too.
     assert any(
         rule.get("hostname") == "litellm.openmerge.me" for rule in pushed_ingress
     )
+    assert any(rule.get("hostname") == "auth.openmerge.me" for rule in pushed_ingress)
 
     networking_backend = SimpleNamespace(
         get_tunnel_configuration=lambda account_id, tunnel_id: pushed_ingress,
@@ -678,6 +753,8 @@ def test_validate_preserved_phases_accepts_pushed_tunnel_ingress_including_admin
                     if kwargs["hostname"] == "dokploy.openmerge.me"
                     else "dns-3"
                     if kwargs["hostname"] == "litellm.openmerge.me"
+                    else "dns-4"
+                    if kwargs["hostname"] == "auth.openmerge.me"
                     else "dns-2"
                 ),
                 name=kwargs["hostname"],
@@ -723,6 +800,13 @@ def test_validate_preserved_phases_accepts_pushed_tunnel_ingress_including_admin
                     resource_type="cloudflare_dns_record",
                     resource_id="dns-3",
                     scope="zone:zone-123:litellm.openmerge.me",
+                ),
+                # ADR 0020: the IdP record is wizard-owned DNS on this box, so
+                # the whole route set comes back as owned reuse.
+                OwnedResource(
+                    resource_type="cloudflare_dns_record",
+                    resource_id="dns-4",
+                    scope="zone:zone-123:auth.openmerge.me",
                 ),
             ),
         ),

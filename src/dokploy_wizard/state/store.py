@@ -20,6 +20,7 @@ from dokploy_wizard.state.models import (
     SEAWEEDFS_GENERATED_SECRET_PREFIXES,
     STATE_FORMAT_VERSION,
     AppliedStateCheckpoint,
+    CasdoorImagePin,
     DesiredState,
     FilexProvisionerState,
     GiteaIdentityLedger,
@@ -51,6 +52,7 @@ JOB_QUEUE_FILE = "job-queue.json"
 OUTBOUND_DELIVERIES_FILE = "outbound-deliveries.json"
 LITELLM_GENERATED_KEYS_FILE = "litellm-generated-keys.json"
 LITELLM_IMAGE_PIN_FILE = "litellm-image-pin.json"
+CASDOOR_IMAGE_PIN_FILE = "casdoor-image-pin.json"
 SEAWEEDFS_GENERATED_SECRETS_FILE = "seaweedfs-generated-secrets.json"
 FILEX_PROVISIONER_FILE = "filex-provisioner.json"
 FILEX_OFFICE_JWT_FILE = "filex-office-jwt.json"
@@ -529,6 +531,20 @@ def load_litellm_image_pin(state_dir: Path) -> LiteLLMImagePin | None:
 def write_litellm_image_pin(state_dir: Path, pin: LiteLLMImagePin) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / LITELLM_IMAGE_PIN_FILE
+    _write_document(path, pin.to_dict())
+    path.chmod(0o600)
+
+
+def load_casdoor_image_pin(state_dir: Path) -> CasdoorImagePin | None:
+    return _load_optional_document(
+        state_dir / CASDOOR_IMAGE_PIN_FILE,
+        CasdoorImagePin.from_dict,
+    )
+
+
+def write_casdoor_image_pin(state_dir: Path, pin: CasdoorImagePin) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / CASDOOR_IMAGE_PIN_FILE
     _write_document(path, pin.to_dict())
     path.chmod(0o600)
 

@@ -1,6 +1,6 @@
 # 0020. Casdoor is the identity provider, as a shared-core service
 
-- **Status:** Proposed → **Accepted with commit D**
+- **Status:** **Accepted** (ladder rung D, `feature/casdoor-idp`; the seed lane lands with rung E)
 - **Decided:** 2026-12-08 (owner decision; landscape measured same day)
 - **Implementing commit:** ladder **D** on `feature/casdoor-idp`
 - **Extends:** 0003, 0005; related: 0018, 0021, 0022
@@ -45,3 +45,32 @@ destroy-data drops the identity store — every session dies — documented loud
   the free default; claim-mapping caveats measured before the flip.
 - The old identity provider question is closed: the answer is not "Coder's
   users page" (a workspace tool wearing an IdP costume).
+
+## Implementation notes (rung D, 2026-12-09)
+
+Measured corrections and additions; the Decision text above stands, this
+section only annotates.
+
+- Beego's production runmode spelling is `pro`, not the `prod` the Decision
+  text assumed: the compose service renders `runmode: "pro"`.
+- The env contract is Casdoor's documented minimal trio `driverName` /
+  `dataSourceName` / `dbName`, with the DSN's `dbname` parameter duplicated in
+  `dbName` (DeepWiki/docker docs, Dec 2026). The camelCase env names are
+  literal — Casdoor reads them by exact name — and `httpport` is lowercase:
+  the image's own HEALTHCHECK reads `${httpport:-8000}`.
+- Pin baseline `v4.35.0`, measured live on the Docker Hub tag list 2026-12-09
+  (the v4 line has shipped since 2026-09-01).
+- The readiness probe reuses the image's built-in healthcheck endpoint
+  `/api/health` (alpine + curl, measured from the upstream Dockerfile).
+- The runtime volume mounts at `/files` because the standard image's WORKDIR
+  is `/`; first-measure item: whether Casdoor writes runtime artifacts
+  anywhere else.
+- `upgrade --casdoor` mirrors the `--litellm` gate: state pin
+  (`casdoor-image-pin.json`) > env > built-in default, and majors (bump or
+  downgrade) need `--allow-major`. The pre-apply snapshot's `pg_dumpall` is
+  cluster-wide, so the `casdoor` database is covered — the verification
+  checklist will assert it.
+- The auth hostname rides the shared publish lane: DNS record, edge HTTPS, and
+  tunnel ingress. On OTP boxes the console gets its own Cloudflare Access app
+  using Cloudflare's own email OTP — no chicken-and-egg with the IdP.
+- Dokploy stays local-auth exactly as decided.

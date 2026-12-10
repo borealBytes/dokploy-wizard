@@ -55,7 +55,7 @@ def test_cli_install_same_host_completed_state_returns_explicit_noop_without_mut
             "lifecycle-stack-tunnel",
         )
         + "\nCLOUDFLARE_MOCK_EXISTING_HOSTNAMES=dokploy.example.com,headscale.example.com,"
-        "litellm.example.com"
+        "litellm.example.com,auth.example.com"
         + "\nHEADSCALE_MOCK_EXISTING_SERVICE_ID=lifecycle-stack-headscale\n",
     )
     _seed_lifecycle_state(state_dir, env_path=rerun_env)
@@ -85,6 +85,11 @@ def test_cli_install_same_host_completed_state_returns_explicit_noop_without_mut
                     "zone:zone-123:litellm.example.com",
                 ),
                 OwnedResource(
+                    "cloudflare_dns_record",
+                    "auth-example-com",
+                    "zone:zone-123:auth.example.com",
+                ),
+                OwnedResource(
                     "shared_core_network",
                     "lifecycle-stack-shared",
                     "stack:lifecycle-stack:shared-network",
@@ -98,6 +103,11 @@ def test_cli_install_same_host_completed_state_returns_explicit_noop_without_mut
                     "shared_core_litellm",
                     "lifecycle-stack-shared-litellm",
                     "stack:lifecycle-stack:shared-litellm",
+                ),
+                OwnedResource(
+                    "shared_core_casdoor",
+                    "lifecycle-stack-shared-casdoor",
+                    "stack:lifecycle-stack:shared-casdoor",
                 ),
                 OwnedResource(
                     "headscale_service",

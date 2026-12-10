@@ -244,11 +244,13 @@ class FakeSharedCoreBackend:
     redis: SharedCoreResourceRecord | None = None
     mail_relay: SharedCoreResourceRecord | None = None
     litellm: SharedCoreResourceRecord | None = None
+    casdoor: SharedCoreResourceRecord | None = None
     create_network_calls: int = 0
     create_postgres_calls: int = 0
     create_redis_calls: int = 0
     create_mail_relay_calls: int = 0
     create_litellm_calls: int = 0
+    create_casdoor_calls: int = 0
     ensured_allocations: tuple[SharedPostgresAllocation, ...] = ()
     refresh_compose_calls: int = 0
     reconcile_litellm_runtime_calls: int = 0
@@ -348,6 +350,25 @@ class FakeSharedCoreBackend:
             resource_name=resource_name,
         )
         return self.litellm
+
+    def get_casdoor_service(self, resource_id: str) -> SharedCoreResourceRecord | None:
+        if self.casdoor is not None and self.casdoor.resource_id == resource_id:
+            return self.casdoor
+        return None
+
+    def find_casdoor_service_by_name(self, resource_name: str) -> SharedCoreResourceRecord | None:
+        if self.casdoor is not None and self.casdoor.resource_name == resource_name:
+            return self.casdoor
+        return None
+
+    def create_casdoor_service(self, resource_name: str) -> SharedCoreResourceRecord:
+        self.create_casdoor_calls += 1
+        self.call_order.append("create_casdoor_service")
+        self.casdoor = SharedCoreResourceRecord(
+            resource_id="casdoor-1",
+            resource_name=resource_name,
+        )
+        return self.casdoor
 
     def ensure_postgres_allocations(
         self, allocations: tuple[SharedPostgresAllocation, ...]
@@ -517,10 +538,12 @@ def test_install_plans_and_persists_shared_core_once_for_matrix(tmp_path: Path) 
         ("cloudflare_tunnel", "account:account-123"),
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:matrix.example.com"),
         ("headscale_service", "stack:nextcloud-stack:headscale"),
         ("shared_core_litellm", "stack:nextcloud-stack:shared-litellm"),
+        ("shared_core_casdoor", "stack:nextcloud-stack:shared-casdoor"),
         ("shared_core_network", "stack:nextcloud-stack:shared-network"),
         ("shared_core_postgres", "stack:nextcloud-stack:shared-postgres"),
         ("shared_core_redis", "stack:nextcloud-stack:shared-redis"),
@@ -591,6 +614,13 @@ def test_install_rerun_reuses_owned_shared_core_resources(tmp_path: Path) -> Non
                     content="nextcloud-tunnel.cfargotunnel.com",
                     proxied=True,
                 ),
+                "auth.example.com": CloudflareDnsRecord(
+                    record_id="dns-auth.example.com",
+                    name="auth.example.com",
+                    record_type="CNAME",
+                    content="nextcloud-tunnel.cfargotunnel.com",
+                    proxied=True,
+                ),
             },
         ),
         shared_core_backend=shared_backend,
@@ -600,10 +630,12 @@ def test_install_rerun_reuses_owned_shared_core_resources(tmp_path: Path) -> Non
 
     assert summary["shared_core"]["outcome"] == "already_present"
     assert summary["shared_core"]["litellm"]["action"] == "reuse_owned"
+    assert summary["shared_core"]["casdoor"]["action"] == "reuse_owned"
     assert summary["shared_core"]["network"]["action"] == "reuse_owned"
     assert summary["shared_core"]["postgres"]["action"] == "reuse_owned"
     assert summary["shared_core"]["redis"]["action"] == "reuse_owned"
     assert shared_backend.create_litellm_calls == 1
+    assert shared_backend.create_casdoor_calls == 1
     assert shared_backend.create_network_calls == 1
     assert shared_backend.create_postgres_calls == 1
     assert shared_backend.create_redis_calls == 1
@@ -617,6 +649,11 @@ def test_install_rerun_reuses_owned_shared_core_resources(tmp_path: Path) -> Non
             database_name="nextcloud_stack_litellm",
             user_name="nextcloud_stack_litellm",
             password_secret_ref="nextcloud-stack-litellm-postgres-password",
+        ),
+        SharedPostgresAllocation(
+            database_name="nextcloud_stack_casdoor",
+            user_name="nextcloud_stack_casdoor",
+            password_secret_ref="nextcloud-stack-casdoor-postgres-password",
         ),
     )
 
@@ -679,6 +716,13 @@ def test_install_fails_closed_when_shared_core_owned_resource_drifted(tmp_path: 
                     "matrix.example.com": CloudflareDnsRecord(
                         record_id="dns-matrix.example.com",
                         name="matrix.example.com",
+                        record_type="CNAME",
+                        content="nextcloud-tunnel.cfargotunnel.com",
+                        proxied=True,
+                    ),
+                    "auth.example.com": CloudflareDnsRecord(
+                        record_id="dns-auth.example.com",
+                        name="auth.example.com",
                         record_type="CNAME",
                         content="nextcloud-tunnel.cfargotunnel.com",
                         proxied=True,
@@ -746,6 +790,11 @@ def test_dokploy_shared_core_backend_creates_project_compose_and_reuses_owned_re
                 database_name="nextcloud_stack_litellm",
                 user_name="nextcloud_stack_litellm",
                 password_secret_ref="nextcloud-stack-litellm-postgres-password",
+            ),
+            SharedPostgresAllocation(
+                database_name="nextcloud_stack_casdoor",
+                user_name="nextcloud_stack_casdoor",
+                password_secret_ref="nextcloud-stack-casdoor-postgres-password",
             ),
         )
     ]
@@ -942,6 +991,11 @@ def test_dokploy_shared_core_backend_updates_existing_compose_when_mail_relay_co
                 database_name="docuseal_stack_litellm",
                 user_name="docuseal_stack_litellm",
                 password_secret_ref="docuseal-stack-litellm-postgres-password",
+            ),
+            SharedPostgresAllocation(
+                database_name="docuseal_stack_casdoor",
+                user_name="docuseal_stack_casdoor",
+                password_secret_ref="docuseal-stack-casdoor-postgres-password",
             ),
         )
     ]

@@ -93,6 +93,15 @@ class _RecordingSharedCoreBackend:
     def create_litellm_service(self, resource_name: str) -> SharedCoreResourceRecord:
         return self._record(resource_name)
 
+    def get_casdoor_service(self, resource_id: str) -> SharedCoreResourceRecord | None:
+        return self._get_existing(resource_id)
+
+    def find_casdoor_service_by_name(self, resource_name: str) -> SharedCoreResourceRecord | None:
+        return self._find_existing(resource_name)
+
+    def create_casdoor_service(self, resource_name: str) -> SharedCoreResourceRecord:
+        return self._record(resource_name)
+
     def ensure_postgres_allocations(
         self, allocations: tuple[SharedPostgresAllocation, ...]
     ) -> None:
@@ -227,7 +236,13 @@ def test_reconcile_repairs_litellm_postgres_allocation_without_pack_allocations(
 
     assert desired_state.shared_core.allocations == ()
     assert desired_state.shared_core.litellm is not None
-    assert backend.ensured_allocations == (desired_state.shared_core.litellm.postgres,)
+    assert desired_state.shared_core.casdoor is not None
+    # ADR 0020: the casdoor database rides the same provisioning lane, so the
+    # "no pack allocations" pass still provisions litellm + casdoor.
+    assert backend.ensured_allocations == (
+        desired_state.shared_core.litellm.postgres,
+        desired_state.shared_core.casdoor.postgres,
+    )
 
 
 def test_reconcile_repairs_pack_and_litellm_postgres_allocations() -> None:
@@ -251,9 +266,11 @@ def test_reconcile_repairs_pack_and_litellm_postgres_allocations() -> None:
     )
 
     assert desired_state.shared_core.litellm is not None
+    assert desired_state.shared_core.casdoor is not None
     assert backend.ensured_allocations == (
         *(allocation.postgres for allocation in desired_state.shared_core.allocations if allocation.postgres is not None),
         desired_state.shared_core.litellm.postgres,
+        desired_state.shared_core.casdoor.postgres,
     )
 
 

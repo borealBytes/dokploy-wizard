@@ -387,6 +387,21 @@ def _service_candidates(desired_state: DesiredState) -> tuple[dict[str, Any], ..
                 f"{desired_state.stack_name}-shared-"
             )
         candidates.append(litellm_candidate)
+    if desired_state.shared_core.casdoor is not None:
+        casdoor_plan = desired_state.shared_core.casdoor
+        candidates.append(
+            {
+                "aliases": ("shared-casdoor", "casdoor"),
+                "hostname": casdoor_plan.hostname,
+                "managed_container_labels": {
+                    "com.docker.compose.service": casdoor_plan.service_name
+                },
+                "port": str(8000),
+                "expected_service_name": casdoor_plan.service_name,
+                "pack": "shared-core",
+                "scope": f"stack:{desired_state.stack_name}:shared-casdoor",
+            }
+        )
     if "moodle" in desired_state.enabled_packs:
         candidates.append(
             {

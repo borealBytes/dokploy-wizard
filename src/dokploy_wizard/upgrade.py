@@ -1,18 +1,21 @@
-"""Stack upgrade drift reporting and gated LiteLLM image-pin application.
+"""Stack upgrade drift reporting and gated image-pin application (LiteLLM, Casdoor).
 
 The `upgrade` command answers two questions and takes one gated action:
 
 - ``--check`` compares every wizard-managed service's *running* image digest
   (from ``docker service``/``docker image`` inspection on the host) against the
   registry's current digest for the same tag, and reports the newest LiteLLM
-  stable tag. Floating ``:latest`` labels lie, so digests are the only truth.
+  stable and Casdoor release tags. Floating ``:latest`` labels lie, so digests
+  are the only truth.
 - Apply writes an operator-approved tag bump into the state-backed
-  ``litellm-image-pin.json`` document, clears the shared-core compose artifact
+  ``litellm-image-pin.json`` (``--litellm``) or ``casdoor-image-pin.json``
+  (``--casdoor``, ADR 0020) document, clears the shared-core compose artifact
   hash so the next pass is forced to redeploy, and reruns the modify flow.
 - Rollback is the inverse operator action: write the previous tag back (or
-  re-run ``upgrade --litellm <previous>``) and let modify redeploy. The
-  pre-apply snapshot (state copy + shared-core ``pg_dumpall``) bounds the blast
-  radius of either direction.
+  re-run ``upgrade --litellm/--casdoor <previous>``) and let modify redeploy.
+  The pre-apply snapshot (state copy + shared-core ``pg_dumpall``) bounds the
+  blast radius of either direction — the dump is cluster-wide, which is
+  exactly why the Casdoor database needs no dump lane of its own.
 """
 
 from __future__ import annotations
@@ -29,6 +32,8 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from urllib import error, parse, request
 
 from dokploy_wizard.dokploy.shared_core import (
+    DEFAULT_CASDOOR_IMAGE,
+    DEFAULT_CASDOOR_IMAGE_TAG,
     DEFAULT_LITELLM_IMAGE,
     DEFAULT_LITELLM_IMAGE_TAG,
     _shared_core_generated_secret,
@@ -36,18 +41,24 @@ from dokploy_wizard.dokploy.shared_core import (
 from dokploy_wizard.state.models import (
     STATE_FORMAT_VERSION,
     AppliedStateCheckpoint,
+    CasdoorImagePin,
     DesiredState,
     LiteLLMImagePin,
 )
 from dokploy_wizard.state.store import (
+    load_casdoor_image_pin,
     load_litellm_image_pin,
     load_state_dir,
     write_applied_checkpoint,
+    write_casdoor_image_pin,
     write_litellm_image_pin,
 )
 
 SNAPSHOTS_DIR_NAME = "snapshots"
 _LITELLM_STABLE_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:[.-](.+))?-stable$")
+# Casdoor release tags are plain semver (v4.35.0), measured from the registry
+# tag list; no -stable channel suffix exists on that image.
+_CASDOOR_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:[.-](.+))?$")
 _MANIFEST_ACCEPT = ", ".join(
     (
         "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -464,6 +475,64 @@ def litellm_effective_pin(*, litellm_env: Mapping[str, str], state_dir: Path) ->
     return {"image": image, "tag": tag, "source": source}
 
 
+def apply_casdoor_image_pin_to_env(
+    *, casdoor_env: dict[str, str], state_dir: Path
+) -> dict[str, str]:
+    """Casdoor twin of ``apply_litellm_image_pin_to_env`` (same chokepoint)."""
+
+    pin = load_casdoor_image_pin(state_dir)
+    if pin is None:
+        return casdoor_env
+    casdoor_env["CASDOOR_IMAGE"] = pin.image
+    casdoor_env["CASDOOR_IMAGE_TAG"] = pin.tag
+    return casdoor_env
+
+
+def casdoor_effective_pin(*, casdoor_env: Mapping[str, str], state_dir: Path) -> dict[str, str]:
+    """Resolution order for the Casdoor pair: state pin > env > built-in default."""
+
+    pin = load_casdoor_image_pin(state_dir)
+    if pin is not None:
+        return {
+            "image": pin.image,
+            "tag": pin.tag,
+            "source": "state-pin",
+            "updated_at": pin.updated_at,
+        }
+    image = (
+        casdoor_env.get("CASDOOR_IMAGE") or DEFAULT_CASDOOR_IMAGE
+    ).strip() or DEFAULT_CASDOOR_IMAGE
+    tag = (
+        casdoor_env.get("CASDOOR_IMAGE_TAG") or DEFAULT_CASDOOR_IMAGE_TAG
+    ).strip() or DEFAULT_CASDOOR_IMAGE_TAG
+    has_env_override = "CASDOOR_IMAGE_TAG" in casdoor_env or "CASDOOR_IMAGE" in casdoor_env
+    source = "env" if has_env_override else "default"
+    return {"image": image, "tag": tag, "source": source}
+
+
+def casdoor_tag_sort_key(
+    tag: str,
+) -> tuple[int, int, int, int, tuple[tuple[int, int, str], ...]] | None:
+    """Ascending sort key for Casdoor's plain ``vX.Y.Z`` release tags.
+
+    Same shape as ``stable_tag_sort_key`` minus the channel suffix: a plain
+    release outranks any qualifier of the same version, qualifier segments
+    compare numerically.
+    """
+
+    match = _CASDOOR_TAG_RE.match(tag)
+    if match is None:
+        return None
+    major, minor, patch, suffix = match.groups()
+    if suffix is None:
+        return (int(major), int(minor), int(patch), 1, ())
+    parts = tuple(
+        (1, int(part), "") if part.isdigit() else (0, 0, part)
+        for part in re.split(r"[.\-]", suffix)
+    )
+    return (int(major), int(minor), int(patch), 0, parts)
+
+
 def managed_service_candidates(desired_state: DesiredState) -> tuple[dict[str, str], ...]:
     """Service names the wizard owns, with the pack label each belongs to."""
 
@@ -508,6 +577,14 @@ def managed_service_candidates(desired_state: DesiredState) -> tuple[dict[str, s
                 "service_name": core.model_sync.service_name,
                 "pack": "shared-core",
                 "component": "model-sync",
+            }
+        )
+    if core.casdoor is not None:
+        candidates.append(
+            {
+                "service_name": core.casdoor.service_name,
+                "pack": "shared-core",
+                "component": "casdoor",
             }
         )
     candidates.append(
@@ -590,6 +667,13 @@ def build_upgrade_drift_report(
             registry=registry,
             probe=probe,
         ),
+        "casdoor": _build_casdoor_section(
+            desired_state=desired_state,
+            litellm_env=litellm_env,
+            state_dir=state_dir,
+            registry=registry,
+            probe=probe,
+        ),
         "workspaces": _build_workspace_section(probe=probe, desired_state=desired_state),
     }
 
@@ -642,6 +726,60 @@ def _build_litellm_section(
         "running_digest": _running_digest(
             probe=probe,
             service_name=desired_state.shared_core.litellm.service_name,
+        ),
+    }
+
+
+def _build_casdoor_section(
+    *,
+    desired_state: DesiredState,
+    litellm_env: Mapping[str, str],
+    state_dir: Path,
+    registry: ImageRegistry,
+    probe: RuntimeProbe,
+) -> dict[str, Any] | None:
+    if desired_state.shared_core.casdoor is None:
+        return None
+    # The same flat env map carries CASDOOR_IMAGE/_TAG; one dict, two key
+    # namespaces, mirroring how litellm_env is the whole env projection too.
+    effective = casdoor_effective_pin(casdoor_env=litellm_env, state_dir=state_dir)
+    ref = parse_image_ref(f"{effective['image']}:{effective['tag']}")
+    newest: str | None = None
+    if ref is not None:
+        tags = registry.list_tags(ref)
+        if tags is not None:
+            versions = [
+                (casdoor_tag_sort_key(tag), tag)
+                for tag in tags
+                if casdoor_tag_sort_key(tag) is not None
+            ]
+            if versions:
+                newest = max(versions)[1]
+    current_key = casdoor_tag_sort_key(effective["tag"])
+    newest_key = casdoor_tag_sort_key(newest) if newest is not None else None
+    bump_available = (
+        newest is not None
+        and current_key is not None
+        and newest_key is not None
+        and newest_key > current_key
+    )
+    major_bump = bool(
+        bump_available
+        and current_key is not None
+        and newest_key is not None
+        and newest_key[0] > current_key[0]
+    )
+    return {
+        "bump_available": bump_available,
+        "current_digest": registry.manifest_digest(ref) if ref is not None else None,
+        "current_image": effective["image"],
+        "current_tag": effective["tag"],
+        "major_bump": major_bump,
+        "newest_release_tag": newest,
+        "pin_source": effective["source"],
+        "running_digest": _running_digest(
+            probe=probe,
+            service_name=desired_state.shared_core.casdoor.service_name,
         ),
     }
 
@@ -897,6 +1035,75 @@ def apply_litellm_pin(
         updated_at=(now or datetime.now(UTC)).astimezone(UTC).isoformat(),
     )
     write_litellm_image_pin(state_dir, pin)
+    clear_compose_artifact_hash(state_dir, desired_state.shared_core.network_name)
+    return pin
+
+
+def resolve_casdoor_bump_plan(
+    *,
+    desired_state: DesiredState,
+    casdoor_env: Mapping[str, str],
+    state_dir: Path,
+    registry: ImageRegistry,
+    target_tag: str,
+    allow_major: bool,
+) -> dict[str, Any]:
+    """Validate an operator-approved Casdoor tag bump (ADR 0020 gate)."""
+
+    core = desired_state.shared_core
+    if core.casdoor is None:
+        raise UpgradeError(
+            "This stack has no Casdoor shared-core service to upgrade "
+            "(CASDOOR_ENABLED=0 boxes carry no identity provider)."
+        )
+    effective = casdoor_effective_pin(casdoor_env=casdoor_env, state_dir=state_dir)
+    target = parse_image_ref(f"{effective['image']}:{target_tag}")
+    if target is None:
+        raise UpgradeError(f"Target tag '{target_tag}' is not a valid image reference.")
+    current_key = casdoor_tag_sort_key(effective["tag"])
+    target_key = casdoor_tag_sort_key(target_tag)
+    if target_key is None:
+        raise UpgradeError(
+            f"Target tag '{target_tag}' is not a Casdoor release tag (vMAJOR.MINOR.PATCH)."
+        )
+    digest = registry.manifest_digest(target)
+    if digest is None:
+        raise UpgradeError(
+            f"Registry has no manifest for {effective['image']}:{target_tag}; "
+            "the Casdoor image supports no build for this tag."
+        )
+    if current_key is not None and target_key[0] != current_key[0] and not allow_major:
+        direction = "bump" if target_key > current_key else "downgrade"
+        raise UpgradeError(
+            f"Casdoor major {direction} {effective['tag']} -> {target_tag} requires --allow-major. "
+            "Majors change the schema that auto-migrates at boot and the admin console "
+            "contract; review the upstream release notes first."
+        )
+    return {
+        "image": effective["image"],
+        "previous_pin_source": effective["source"],
+        "previous_tag": effective["tag"],
+        "registry_digest": digest,
+        "target_tag": target_tag,
+    }
+
+
+def apply_casdoor_pin(
+    *,
+    state_dir: Path,
+    plan: Mapping[str, Any],
+    desired_state: DesiredState,
+    now: datetime | None = None,
+) -> CasdoorImagePin:
+    """Persist the Casdoor pin and force the next shared-core pass to redeploy."""
+
+    pin = CasdoorImagePin(
+        format_version=STATE_FORMAT_VERSION,
+        image=str(plan["image"]),
+        tag=str(plan["target_tag"]),
+        updated_at=(now or datetime.now(UTC)).astimezone(UTC).isoformat(),
+    )
+    write_casdoor_image_pin(state_dir, pin)
     clear_compose_artifact_hash(state_dir, desired_state.shared_core.network_name)
     return pin
 

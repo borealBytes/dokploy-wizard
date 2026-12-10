@@ -225,6 +225,7 @@ class FakeSharedCoreBackend:
     network: SharedCoreResourceRecord | None = None
     postgres: SharedCoreResourceRecord | None = None
     litellm: SharedCoreResourceRecord | None = None
+    casdoor: SharedCoreResourceRecord | None = None
 
     def get_network(self, resource_id: str) -> SharedCoreResourceRecord | None:
         if self.network is not None and self.network.resource_id == resource_id:
@@ -298,6 +299,23 @@ class FakeSharedCoreBackend:
             resource_name=resource_name,
         )
         return self.litellm
+
+    def get_casdoor_service(self, resource_id: str) -> SharedCoreResourceRecord | None:
+        if self.casdoor is not None and self.casdoor.resource_id == resource_id:
+            return self.casdoor
+        return None
+
+    def find_casdoor_service_by_name(self, resource_name: str) -> SharedCoreResourceRecord | None:
+        if self.casdoor is not None and self.casdoor.resource_name == resource_name:
+            return self.casdoor
+        return None
+
+    def create_casdoor_service(self, resource_name: str) -> SharedCoreResourceRecord:
+        self.casdoor = SharedCoreResourceRecord(
+            resource_id="shared-casdoor-1",
+            resource_name=resource_name,
+        )
+        return self.casdoor
 
 
 @dataclass
@@ -445,10 +463,12 @@ def test_install_reconciles_headscale_and_persists_runtime_ledger(tmp_path: Path
         ("cloudflare_tunnel", "account:account-123"),
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),
         ("shared_core_network", "stack:headscale-stack:shared-network"),
         ("shared_core_postgres", "stack:headscale-stack:shared-postgres"),
         ("shared_core_litellm", "stack:headscale-stack:shared-litellm"),
+        ("shared_core_casdoor", "stack:headscale-stack:shared-casdoor"),
         ("headscale_service", "stack:headscale-stack:headscale"),
     }
 
@@ -542,6 +562,13 @@ def test_install_rerun_reuses_owned_headscale_service(tmp_path: Path) -> None:
                 "headscale.example.com": CloudflareDnsRecord(
                     record_id="dns-headscale.example.com",
                     name="headscale.example.com",
+                    record_type="CNAME",
+                    content="headscale-tunnel.cfargotunnel.com",
+                    proxied=True,
+                ),
+                "auth.example.com": CloudflareDnsRecord(
+                    record_id="dns-auth.example.com",
+                    name="auth.example.com",
                     record_type="CNAME",
                     content="headscale-tunnel.cfargotunnel.com",
                     proxied=True,

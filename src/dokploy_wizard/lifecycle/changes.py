@@ -67,6 +67,8 @@ _SUPPORTED_HOSTNAME_KEYS = {
     # Derived from the catalog so every pack hostname stays whitelisted.
     *(hostname.env_key for pack in iter_pack_catalog() for hostname in pack.hostnames),
     "LITELLM_ADMIN_SUBDOMAIN",
+    # ADR 0020: the identity provider's hostname is derived the same way.
+    "CASDOOR_SUBDOMAIN",
 }
 # The LiteLLM admin hostname is derived from this key on demand instead of being
 # modeled as a desired hostname, so it never reaches the hostname-change phases.
@@ -207,10 +209,21 @@ _LITELLM_SHARED_CONFIG_ENV_KEYS = {
 }
 _LITELLM_CONSUMER_PHASES = {"coder"}
 
+# ADR 0020: the identity-provider service lane. The image pair re-renders the
+# compose service; ENABLED/SUBDOMAIN additionally move DNS records, tunnel
+# ingress, and the Access application derived from the plan projection.
+_CASDOOR_SHARED_CONFIG_ENV_KEYS = {
+    "CASDOOR_ENABLED",
+    "CASDOOR_IMAGE",
+    "CASDOOR_IMAGE_TAG",
+    "CASDOOR_SUBDOMAIN",
+}
+
 _SUPPORTED_MODIFY_KEYS |= (
     _OUTBOUND_MAIL_ENV_KEYS
     | _CODER_RUNTIME_ENV_KEYS
     | _LITELLM_SHARED_CONFIG_ENV_KEYS
+    | _CASDOOR_SHARED_CONFIG_ENV_KEYS
 )
 
 @dataclass(frozen=True)
@@ -426,6 +439,22 @@ def classify_modify_request(
         # with identical env input; the idempotent shared_core phase applies
         # or prunes the sidecar service inside the existing compose app.
         phases_to_run.add("shared_core")
+    elif _casdoor_projection_drift_only(
+        existing_desired.shared_core, requested_desired.shared_core
+    ):
+        # ADR 0020: the same story for the identity provider — a box installed
+        # before Casdoor became shared-core converges the service in on a
+        # plain modify with zero env changes, exactly like any other
+        # shared-core addition.
+        phases_to_run.add("shared_core")
+    if effective_changed_keys & _CASDOOR_SHARED_CONFIG_ENV_KEYS:
+        phases_to_run.add("shared_core")
+        if effective_changed_keys & {"CASDOOR_ENABLED", "CASDOOR_SUBDOMAIN"}:
+            # The hostname moves: networking owns the DNS record and the
+            # tunnel ingress; the Access app exists only on OTP boxes.
+            phases_to_run.add("networking")
+            if _access_enabled(requested_desired):
+                phases_to_run.add("cloudflare_access")
     if set(removed_packs) & _LITELLM_CONSUMER_PHASES:
         phases_to_run.add("shared_core")
     phases_to_run.update(_hostname_change_phases(existing_desired, requested_desired))
@@ -707,6 +736,12 @@ def _model_sync_projection_drift_only(
     if existing.model_sync == requested.model_sync:
         return False
     return replace(existing, model_sync=None) == replace(requested, model_sync=None)
+
+
+def _casdoor_projection_drift_only(existing: SharedCorePlan, requested: SharedCorePlan) -> bool:
+    if existing.casdoor == requested.casdoor:
+        return False
+    return replace(existing, casdoor=None) == replace(requested, casdoor=None)
 
 
 def _desired_diff_is_only_litellm_projection(

@@ -305,6 +305,7 @@ def _validate_phase(
                     shared_core.redis,
                     shared_core.mail_relay,
                     shared_core.litellm,
+                    shared_core.casdoor,
                 )
                 if resource is not None
             }
@@ -323,6 +324,11 @@ def _validate_phase(
                     for allocation in (
                         desired_state.shared_core.litellm.postgres
                         if desired_state.shared_core.litellm is not None
+                        else None,
+                        # ADR 0020: the IdP database is validated on the same
+                        # probe the apply lane provisions it with.
+                        desired_state.shared_core.casdoor.postgres
+                        if desired_state.shared_core.casdoor is not None
                         else None,
                     )
                     if allocation is not None

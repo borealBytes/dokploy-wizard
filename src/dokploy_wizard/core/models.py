@@ -141,6 +141,49 @@ class SharedLiteLLMServicePlan:
 
 
 @dataclass(frozen=True)
+class SharedCasdoorServicePlan:
+    """ADR 0020: the identity provider as shared-core infrastructure.
+
+    The plan carries only the stable identity facts (name, hostname, database
+    allocation); the image pair resolves at render time through the same
+    pin > env > default ladder as LiteLLM, so `upgrade --casdoor` never needs
+    to touch the plan.
+    """
+
+    service_name: str
+    hostname: str
+    postgres: SharedPostgresAllocation
+
+    def __post_init__(self) -> None:
+        _ensure_non_empty(self.service_name, "service_name")
+        _ensure_non_empty(self.hostname, "hostname")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "hostname": self.hostname,
+            "postgres": self.postgres.to_dict(),
+            "service_name": self.service_name,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> SharedCasdoorServicePlan:
+        service_name = payload.get("service_name")
+        hostname = payload.get("hostname")
+        postgres_payload = payload.get("postgres")
+        if not isinstance(service_name, str):
+            raise ValueError("SharedCasdoorServicePlan.service_name must be a string.")
+        if not isinstance(hostname, str):
+            raise ValueError("SharedCasdoorServicePlan.hostname must be a string.")
+        if not isinstance(postgres_payload, dict):
+            raise ValueError("SharedCasdoorServicePlan.postgres must be an object.")
+        return cls(
+            service_name=service_name,
+            hostname=hostname,
+            postgres=SharedPostgresAllocation.from_dict(postgres_payload),
+        )
+
+
+@dataclass(frozen=True)
 class SharedPostgresAllocation:
     database_name: str
     user_name: str
@@ -294,6 +337,7 @@ class SharedCorePlan:
     mail_relay: SharedMailRelayServicePlan | None = None
     litellm: SharedLiteLLMServicePlan | None = None
     model_sync: SharedModelSyncPlan | None = None
+    casdoor: SharedCasdoorServicePlan | None = None
 
     def __post_init__(self) -> None:
         _ensure_non_empty(self.network_name, "network_name")
@@ -302,11 +346,17 @@ class SharedCorePlan:
             raise ValueError("SharedCorePlan allocations must be sorted by pack_name.")
 
     def requires_reconciliation(self) -> bool:
-        return bool(self.allocations) or self.mail_relay is not None or self.litellm is not None
+        return (
+            bool(self.allocations)
+            or self.mail_relay is not None
+            or self.litellm is not None
+            or self.casdoor is not None
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "allocations": [allocation.to_dict() for allocation in self.allocations],
+            "casdoor": None if self.casdoor is None else self.casdoor.to_dict(),
             "litellm": None if self.litellm is None else self.litellm.to_dict(),
             "model_sync": None if self.model_sync is None else self.model_sync.to_dict(),
             "network_name": self.network_name,
@@ -327,6 +377,9 @@ class SharedCorePlan:
             raise ValueError("SharedCorePlan.network_name must be a string.")
         if litellm_payload is not None and not isinstance(litellm_payload, dict):
             raise ValueError("SharedCorePlan.litellm must be an object or null.")
+        casdoor_payload = payload.get("casdoor")
+        if casdoor_payload is not None and not isinstance(casdoor_payload, dict):
+            raise ValueError("SharedCorePlan.casdoor must be an object or null.")
         if mail_relay_payload is not None and not isinstance(mail_relay_payload, dict):
             raise ValueError("SharedCorePlan.mail_relay must be an object or null.")
         if postgres_payload is not None and not isinstance(postgres_payload, dict):
@@ -345,6 +398,9 @@ class SharedCorePlan:
             raise ValueError("SharedCorePlan.model_sync must be an object or null.")
         return cls(
             network_name=network_name,
+            casdoor=(
+                None if casdoor_payload is None else SharedCasdoorServicePlan.from_dict(casdoor_payload)
+            ),
             litellm=(
                 None if litellm_payload is None else SharedLiteLLMServicePlan.from_dict(litellm_payload)
             ),
@@ -394,10 +450,12 @@ class SharedCoreResult:
     notes: tuple[str, ...]
     mail_relay: SharedCoreManagedResource | None = None
     litellm: SharedCoreManagedResource | None = None
+    casdoor: SharedCoreManagedResource | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "allocations": [allocation.to_dict() for allocation in self.allocations],
+            "casdoor": None if self.casdoor is None else self.casdoor.to_dict(),
             "network": None if self.network is None else self.network.to_dict(),
             "notes": list(self.notes),
             "outcome": self.outcome,
@@ -416,6 +474,7 @@ class SharedCorePhase:
     redis_resource_id: str | None
     mail_relay_resource_id: str | None = None
     litellm_resource_id: str | None = None
+    casdoor_resource_id: str | None = None
 
 
 @dataclass(frozen=True)

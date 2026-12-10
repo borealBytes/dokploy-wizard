@@ -50,6 +50,9 @@ ACCESS_POLICY_RESOURCE_TYPE = "cloudflare_access_policy"
 # surfaces, e.g. a re-exposed SeaweedFS S3 endpoint behind identity config).
 _NON_PUBLIC_HOSTNAME_KEYS: frozenset[str] = frozenset()
 _LITELLM_ADMIN_ACCESS_KEY = "litellm-admin"
+# ADR 0020: the identity provider hostname rides the same publish lane as the
+# LiteLLM admin host (not a pack hostname), under this Access-app key.
+_CASDOOR_ACCESS_KEY = "casdoor"
 # Cloudflare ships each account with an unnamed One-time PIN provider, so this is only the
 # name the wizard gives the provider it creates and the label it shows operators.
 _ACCESS_OTP_PROVIDER_NAME = "One-time PIN login"
@@ -346,6 +349,14 @@ def reconcile_cloudflare_access(
     litellm_hostname = dict(target_hostnames).get(_LITELLM_ADMIN_ACCESS_KEY)
     if litellm_hostname is not None:
         notes.extend(_litellm_access_notes(desired_state=desired_state, hostname=litellm_hostname))
+    casdoor_hostname = dict(target_hostnames).get(_CASDOOR_ACCESS_KEY)
+    if casdoor_hostname is not None:
+        # ADR 0020: the OTP lane is Cloudflare's own, so gating the IdP never
+        # creates a chicken-and-egg lockout.
+        notes.append(
+            f"Casdoor console access is gated at 'https://{casdoor_hostname}' behind "
+            "Cloudflare Access OTP."
+        )
     return AccessPhase(
         result=AccessResult(
             outcome=outcome,
@@ -629,6 +640,8 @@ def _resolve_access_policy(
 def _access_display_name(pack_name: str) -> str:
     if pack_name == _LITELLM_ADMIN_ACCESS_KEY:
         return "LiteLLM Admin"
+    if pack_name == _CASDOOR_ACCESS_KEY:
+        return "Casdoor"
     return pack_name
 
 
@@ -642,6 +655,16 @@ def _access_target_hostnames(
             (
                 _LITELLM_ADMIN_ACCESS_KEY,
                 litellm_hostname,
+            )
+        )
+    if desired_state.shared_core.casdoor is not None:
+        # ADR 0020: the crown jewel's console sits behind Access too. The OTP
+        # lane is Cloudflare's own email one-time pin, independent of Casdoor,
+        # so an IdP outage can never lock the operator out of its own gate.
+        target_hostnames.append(
+            (
+                _CASDOOR_ACCESS_KEY,
+                desired_state.shared_core.casdoor.hostname,
             )
         )
     return tuple(target_hostnames)
@@ -1042,6 +1065,18 @@ def _public_hostnames(
     }
     if litellm_admin_hostname is not None:
         hostnames[_LITELLM_ADMIN_ACCESS_KEY] = litellm_admin_hostname
+    if desired_state.shared_core.casdoor is not None:
+        casdoor_hostname = desired_state.shared_core.casdoor.hostname
+        clash = next(
+            (key for key, value in hostnames.items() if value == casdoor_hostname), None
+        )
+        if clash is not None:
+            raise CloudflareError(
+                "Casdoor hostname "
+                f"'{casdoor_hostname}' collides with the '{clash}' hostname. "
+                "Choose a different CASDOOR_SUBDOMAIN."
+            )
+        hostnames[_CASDOOR_ACCESS_KEY] = casdoor_hostname
     return hostnames
 
 

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from dokploy_wizard.core.models import (
     PackSharedAllocation,
+    SharedCasdoorServicePlan,
     SharedCorePlan,
     SharedLiteLLMServicePlan,
     SharedMailRelayServicePlan,
@@ -85,6 +87,7 @@ def build_shared_core_plan(
     return SharedCorePlan(
         network_name=f"{stack_name}-shared",
         mail_relay=_build_shared_mail_relay_plan(stack_name, enabled_packs, values),
+        casdoor=_build_shared_casdoor_plan(stack_name, values),
         litellm=SharedLiteLLMServicePlan(
             service_name=f"{stack_name}-shared-litellm",
             postgres=litellm_postgres,
@@ -108,6 +111,48 @@ def build_shared_core_plan(
             else SharedRedisServicePlan(service_name=f"{stack_name}-shared-redis")
         ),
         allocations=tuple(allocations),
+    )
+
+
+_CASDOOR_DEFAULT_SUBDOMAIN = "auth"
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+
+
+def _build_shared_casdoor_plan(
+    stack_name: str, values: dict[str, str]
+) -> SharedCasdoorServicePlan | None:
+    """ADR 0020: the identity provider ships ON by default.
+
+    Casdoor is shared-core infrastructure, not an opt-in pack: fresh installs
+    are *born federated* because shared-core applies before every pack. The
+    opt-out (`CASDOOR_ENABLED=0`) exists for minimal boxes; the hostname is
+    `auth.<ROOT_DOMAIN>` (overridable subdomain, same shape as the LiteLLM
+    admin lane).
+    """
+
+    enabled = values.get("CASDOOR_ENABLED", "1").strip().lower()
+    if enabled in {"0", "false", "no", "off"}:
+        return None
+    root_domain = values.get("ROOT_DOMAIN", "").strip().lower()
+    if root_domain == "":
+        return None
+    subdomain = (
+        values.get("CASDOOR_SUBDOMAIN", _CASDOOR_DEFAULT_SUBDOMAIN).strip().lower()
+        or _CASDOOR_DEFAULT_SUBDOMAIN
+    )
+    if _DNS_LABEL_RE.fullmatch(subdomain) is None:
+        raise ValueError(
+            "CASDOOR_SUBDOMAIN must be a single DNS label containing only lowercase "
+            "letters, digits, or hyphens."
+        )
+    return SharedCasdoorServicePlan(
+        service_name=f"{stack_name}-shared-casdoor",
+        hostname=f"{subdomain}.{root_domain}",
+        postgres=SharedPostgresAllocation(
+            database_name=f"{stack_name}_casdoor".replace("-", "_"),
+            user_name=f"{stack_name}_casdoor".replace("-", "_")[:63],
+            password_secret_ref=f"{stack_name}-casdoor-postgres-password",
+        ),
     )
 
 

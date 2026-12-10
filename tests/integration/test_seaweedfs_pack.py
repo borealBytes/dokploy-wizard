@@ -228,6 +228,17 @@ class FakeSharedCoreBackend:
     def create_mail_relay_service(self, resource_name: str):
         raise AssertionError(f"SeaweedFS should not provision mail relay: {resource_name}")
 
+    def get_casdoor_service(self, resource_id: str):
+        del resource_id
+        return None
+
+    def find_casdoor_service_by_name(self, resource_name: str):
+        del resource_name
+        return None
+
+    def create_casdoor_service(self, resource_name: str):
+        raise AssertionError(f"SeaweedFS should not provision casdoor: {resource_name}")
+
     def get_litellm_service(self, resource_id: str):
         if self.litellm is not None and self.litellm.resource_id == resource_id:
             return self.litellm
@@ -365,6 +376,9 @@ def test_install_reconciles_seaweedfs_pack_via_dokploy_backend(
                 "STACK_NAME": "seaweedfs-stack",
                 "ROOT_DOMAIN": "example.com",
                 "ENABLE_SEAWEEDFS": "true",
+                # Casdoor is default-on shared core (ADR 0020); this test is
+                # about the SeaweedFS pack lane, so keep the IdP out of the box.
+                "CASDOOR_ENABLED": "0",
                 "SEAWEEDFS_ACCESS_KEY": "seaweed-access",
                 "SEAWEEDFS_SECRET_KEY": "seaweed-secret",
                 "DOKPLOY_API_URL": "https://dokploy.example.com",

@@ -331,6 +331,11 @@ def test_compute_remaining_completed_steps_still_completes_legacy_retired_pack_p
             OwnedResource("shared_core_network", "net-1", "stack:wizard-stack:shared-network"),
             OwnedResource("shared_core_postgres", "pg-1", "stack:wizard-stack:shared-postgres"),
             OwnedResource("shared_core_litellm", "lm-1", "stack:wizard-stack:shared-litellm"),
+            # ADR 0020: the IdP is a shared-core service, so its ledger row is
+            # part of what makes shared_core complete on a reconstructed box.
+            OwnedResource(
+                "shared_core_casdoor", "cas-1", "stack:wizard-stack:shared-casdoor"
+            ),
             OwnedResource("headscale_service", "hs-1", "stack:wizard-stack:headscale"),
             OwnedResource(
                 OPENCLAW_SERVICE_RESOURCE_TYPE, "oc-1", "stack:wizard-stack:openclaw"
@@ -421,7 +426,9 @@ def test_access_is_complete_only_when_the_admin_hostname_has_its_resources() -> 
     assert not _cloudflare_access_complete(
         desired, {**provider, **typed(ACCESS_APPLICATION_RESOURCE_TYPE, "access-app:litellm.example.com")}
     )
-    assert _cloudflare_access_complete(
+    # ADR 0020: on an OTP box the Casdoor console is a gated host of its own, so
+    # the admin pair alone is no longer a complete Access configuration.
+    assert not _cloudflare_access_complete(
         desired,
         {
             **provider,
@@ -438,6 +445,37 @@ def test_access_is_complete_only_when_the_admin_hostname_has_its_resources() -> 
                     "policy-1",
                     "account:one:access-policy:litellm.example.com",
                 )
+            ],
+        },
+    )
+    # Both gated hostnames carry their own application and policy: complete.
+    assert _cloudflare_access_complete(
+        desired,
+        {
+            **provider,
+            ACCESS_APPLICATION_RESOURCE_TYPE: [
+                OwnedResource(
+                    ACCESS_APPLICATION_RESOURCE_TYPE,
+                    "app-1",
+                    "account:one:access-app:litellm.example.com",
+                ),
+                OwnedResource(
+                    ACCESS_APPLICATION_RESOURCE_TYPE,
+                    "app-2",
+                    "account:one:access-app:auth.example.com",
+                ),
+            ],
+            ACCESS_POLICY_RESOURCE_TYPE: [
+                OwnedResource(
+                    ACCESS_POLICY_RESOURCE_TYPE,
+                    "policy-1",
+                    "account:one:access-policy:litellm.example.com",
+                ),
+                OwnedResource(
+                    ACCESS_POLICY_RESOURCE_TYPE,
+                    "policy-2",
+                    "account:one:access-policy:auth.example.com",
+                ),
             ],
         },
     )

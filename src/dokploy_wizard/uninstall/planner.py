@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dokploy_wizard.core import (
+    SHARED_CASDOOR_RESOURCE_TYPE,
     SHARED_LITELLM_RESOURCE_TYPE,
     SHARED_MAIL_RELAY_RESOURCE_TYPE,
     SHARED_NETWORK_RESOURCE_TYPE,
@@ -177,6 +178,13 @@ _RULES: dict[str, DeletionRule] = {
     MATRIX_DATA_RESOURCE_TYPE: DeletionRule(phase="matrix", retain_safe=False, priority=31),
     HEADSCALE_SERVICE_RESOURCE_TYPE: DeletionRule(phase="headscale", retain_safe=True, priority=40),
     SHARED_LITELLM_RESOURCE_TYPE: DeletionRule(phase="shared_core", retain_safe=True, priority=49),
+    # ADR 0020: the IdP service goes first in the shared_core teardown, ahead of
+    # the LiteLLM row (client before database); its database dies with the
+    # shared Postgres volume — destroy-data therefore drops the identity
+    # store and every session with it, which the flow says out loud.
+    SHARED_CASDOOR_RESOURCE_TYPE: DeletionRule(
+        phase="shared_core", retain_safe=True, priority=48
+    ),
     SHARED_MAIL_RELAY_RESOURCE_TYPE: DeletionRule(
         phase="shared_core", retain_safe=True, priority=50
     ),
@@ -557,7 +565,14 @@ def _networking_complete(
 ) -> bool:
     if not _has_resource_type(resources_by_type, TUNNEL_RESOURCE_TYPE):
         return False
-    return len(resources_by_type.get(DNS_RESOURCE_TYPE, ())) == len(desired_state.hostnames)
+    dns_scopes = [resource.scope for resource in resources_by_type.get(DNS_RESOURCE_TYPE, ())]
+    # Every desired hostname must own at least one DNS record; records beyond
+    # the pack map (the LiteLLM admin hostname, the Casdoor hostname) are
+    # additions the publish lane made on purpose, not evidence of incompleteness.
+    return all(
+        any(scope.endswith(f":{hostname}") for scope in dns_scopes)
+        for hostname in set(desired_state.hostnames.values())
+    )
 
 
 def _shared_core_complete(
@@ -579,6 +594,10 @@ def _shared_core_complete(
         resources_by_type, SHARED_LITELLM_RESOURCE_TYPE
     ):
         return False
+    if desired_state.shared_core.casdoor is not None and not _has_resource_type(
+        resources_by_type, SHARED_CASDOOR_RESOURCE_TYPE
+    ):
+        return False
     return True
 
 
@@ -598,6 +617,9 @@ def _cloudflare_access_complete(
         # The LiteLLM admin hostname is Access-gated even with no advisor pack
         # installed, and it accounts for one application and one policy of its own.
         gated_hosts.append("litellm-admin")
+    if desired_state.shared_core.casdoor is not None:
+        # ADR 0020: the IdP console is gated the same way and counts the same way.
+        gated_hosts.append("casdoor")
     return len(resources_by_type.get(ACCESS_APPLICATION_RESOURCE_TYPE, ())) >= len(
         gated_hosts
     ) and len(resources_by_type.get(ACCESS_POLICY_RESOURCE_TYPE, ())) >= len(gated_hosts)

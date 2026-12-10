@@ -54,6 +54,9 @@ def _base_install_values(**overrides: str) -> dict[str, str]:
     values = {
         "STACK_NAME": "wizard-stack",
         "ROOT_DOMAIN": "example.com",
+        # ADR 0020 makes Casdoor default-on shared core; this file's subject is
+        # the LiteLLM core lane, so keep the IdP out of these boxes.
+        "CASDOOR_ENABLED": "0",
         "HOST_OS_ID": "ubuntu",
         "HOST_OS_VERSION_ID": "24.04",
         "HOST_CPU_COUNT": "4",

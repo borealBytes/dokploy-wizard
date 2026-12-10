@@ -525,6 +525,9 @@ def test_networking_retargets_conflicting_stale_tunnel_coder_wildcard_dns() -> N
         # The LiteLLM admin hostname is wizard-owned too, so it gets a record of its
         # own instead of relying on whichever wildcard happens to exist.
         "litellm.example.com": "created-litellm.example.com",
+        # ADR 0020: the Casdoor IdP hostname rides the same publish lane, so the
+        # coder wildcard never stands in for its own wizard-owned record either.
+        "auth.example.com": "created-auth.example.com",
         "*.example.com": "dns-wildcard",
     }
     assert (
@@ -601,6 +604,9 @@ def test_networking_retargets_stale_coder_control_dns_and_wildcard_dns() -> None
         # The LiteLLM admin hostname is wizard-owned too, so it gets a record of its
         # own instead of relying on whichever wildcard happens to exist.
         "litellm.example.com": "created-litellm.example.com",
+        # ADR 0020: the Casdoor IdP hostname is wizard-owned DNS too; it is created
+        # here, not retargeted, so the update pins below stay unchanged.
+        "auth.example.com": "created-auth.example.com",
         "*.example.com": "dns-wildcard",
     }
     assert set(backend.dns_record_updates) == {
@@ -1052,7 +1058,16 @@ def test_access_only_targets_the_litellm_admin_hostname() -> None:
     )
 
     assert phase.result.outcome == "plan_only"
-    assert [item.hostname for item in phase.result.applications] == ["litellm.example.com"]
+    # ADR 0020: on an OTP box the Casdoor console gets its own Access app next to
+    # the admin lane; pack hostnames stay public-by-DNS-routing.
+    assert [item.hostname for item in phase.result.applications] == [
+        "litellm.example.com",
+        "auth.example.com",
+    ]
+    assert any(
+        "Casdoor console access is gated at 'https://auth.example.com'" in note
+        for note in phase.result.notes
+    )
     assert all(
         hostname
         not in {
@@ -1091,7 +1106,15 @@ def test_access_rerun_reuses_owned_resources() -> None:
                 domain="litellm.example.com",
                 app_type="self_hosted",
                 allowed_identity_provider_ids=("otp-provider-1",),
-            )
+            ),
+            # ADR 0020: a fully converged OTP box owns the IdP console app too.
+            "auth.example.com": CloudflareAccessApplication(
+                app_id="app-casdoor",
+                name="Casdoor protected",
+                domain="auth.example.com",
+                app_type="self_hosted",
+                allowed_identity_provider_ids=("otp-provider-1",),
+            ),
         },
         access_policies={
             "app-litellm": CloudflareAccessPolicy(
@@ -1100,7 +1123,14 @@ def test_access_rerun_reuses_owned_resources() -> None:
                 name="Allow LiteLLM Admin",
                 decision="allow",
                 emails=("owner@example.com",),
-            )
+            ),
+            "app-casdoor": CloudflareAccessPolicy(
+                policy_id="policy-casdoor",
+                app_id="app-casdoor",
+                name="Allow Casdoor",
+                decision="allow",
+                emails=("owner@example.com",),
+            ),
         },
     )
 
@@ -1126,6 +1156,16 @@ def test_access_rerun_reuses_owned_resources() -> None:
                     resource_id="policy-litellm",
                     scope="account:account-123:access-policy:litellm.example.com",
                 ),
+                OwnedResource(
+                    resource_type="cloudflare_access_application",
+                    resource_id="app-casdoor",
+                    scope="account:account-123:access-app:auth.example.com",
+                ),
+                OwnedResource(
+                    resource_type="cloudflare_access_policy",
+                    resource_id="policy-casdoor",
+                    scope="account:account-123:access-policy:auth.example.com",
+                ),
             ),
         ),
         backend=backend,
@@ -1135,6 +1175,15 @@ def test_access_rerun_reuses_owned_resources() -> None:
     assert phase.result.otp_provider.action == "reuse_owned"
     assert {item.action for item in phase.result.applications} == {"reuse_owned"}
     assert {item.action for item in phase.result.policies} == {"reuse_owned"}
+    # Both gated hostnames — admin and IdP — come back as owned reuse, nothing else.
+    assert [item.hostname for item in phase.result.applications] == [
+        "litellm.example.com",
+        "auth.example.com",
+    ]
+    assert [item.hostname for item in phase.result.policies] == [
+        "litellm.example.com",
+        "auth.example.com",
+    ]
 
 
 def test_cloudflare_policy_list_parsing_uses_caller_app_id_when_missing(

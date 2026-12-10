@@ -163,11 +163,14 @@ from dokploy_wizard.upgrade import (
     ImageRegistry,
     RuntimeProbe,
     UpgradeError,
+    apply_casdoor_image_pin_to_env,
+    apply_casdoor_pin,
     apply_litellm_image_pin_to_env,
     apply_litellm_pin,
     build_upgrade_drift_report,
     capture_upgrade_snapshot,
     confirm_upgrade_apply,
+    resolve_casdoor_bump_plan,
     resolve_litellm_bump_plan,
 )
 from dokploy_wizard.verification import (
@@ -391,9 +394,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="report image drift and apply operator-approved stack upgrades",
         description=(
             "Compare running wizard-managed images against registry digests, and apply "
-            "an operator-approved LiteLLM image-pin bump. Apply snapshots wizard state "
-            "and dumps the shared-core database first; majors are refused without "
-            "--allow-major. Non-interactive apply requires --confirm-file."
+            "an operator-approved LiteLLM or Casdoor image-pin bump. Apply snapshots "
+            "wizard state and dumps the shared-core database first (pg_dumpall is "
+            "cluster-wide, so the bump-before-dump already covers the casdoor "
+            "database); majors are refused without --allow-major. Non-interactive "
+            "apply requires --confirm-file."
         ),
     )
     upgrade_parser.add_argument(
@@ -419,9 +424,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="apply this LiteLLM image tag as the new state-backed pin",
     )
     upgrade_parser.add_argument(
+        "--casdoor",
+        metavar="TAG",
+        help="apply this Casdoor image tag as the new state-backed pin (ADR 0020)",
+    )
+    upgrade_parser.add_argument(
         "--allow-major",
         action="store_true",
-        help="permit a LiteLLM major-version change (bump or downgrade)",
+        help="permit a major-version change for the pinned image (bump or downgrade)",
     )
     upgrade_parser.add_argument(
         "--dry-run",
@@ -774,6 +784,7 @@ def _handle_upgrade(args: argparse.Namespace) -> int:
             state_dir=args.state_dir,
             check=args.check,
             litellm_tag=args.litellm,
+            casdoor_tag=args.casdoor,
             allow_major=args.allow_major,
             dry_run=args.dry_run,
             non_interactive=args.non_interactive,
@@ -1123,6 +1134,7 @@ def run_upgrade_flow(
     state_dir: Path,
     check: bool = False,
     litellm_tag: str | None = None,
+    casdoor_tag: str | None = None,
     allow_major: bool = False,
     dry_run: bool = False,
     non_interactive: bool = False,
@@ -1153,24 +1165,42 @@ def run_upgrade_flow(
         ),
         "mode": "check",
     }
-    if check or litellm_tag is None:
-        if litellm_tag is not None:
-            report["detail"] = "--litellm ignored because --check was requested."
+    if litellm_tag is not None and casdoor_tag is not None:
+        raise UpgradeError(
+            "One upgrade per invocation: pass either --litellm or --casdoor, not both."
+        )
+    if check or (litellm_tag is None and casdoor_tag is None):
+        if litellm_tag is not None or casdoor_tag is not None:
+            report["detail"] = "Tag bump ignored because --check was requested."
         return report
 
-    plan = resolve_litellm_bump_plan(
-        desired_state=desired_state,
-        litellm_env=dict(raw_env_input.values),
-        state_dir=state_dir,
-        registry=registry_client,
-        target_tag=litellm_tag,
-        allow_major=allow_major,
-    )
+    bumped = "litellm" if litellm_tag is not None else "casdoor"
+    flag = f"--{bumped}"
+    target_tag = litellm_tag if litellm_tag is not None else casdoor_tag
+    assert target_tag is not None
+    if bumped == "litellm":
+        plan = resolve_litellm_bump_plan(
+            desired_state=desired_state,
+            litellm_env=dict(raw_env_input.values),
+            state_dir=state_dir,
+            registry=registry_client,
+            target_tag=target_tag,
+            allow_major=allow_major,
+        )
+    else:
+        plan = resolve_casdoor_bump_plan(
+            desired_state=desired_state,
+            casdoor_env=dict(raw_env_input.values),
+            state_dir=state_dir,
+            registry=registry_client,
+            target_tag=target_tag,
+            allow_major=allow_major,
+        )
     report["plan"] = plan
     if dry_run:
         report["mode"] = "dry-run"
         report["detail"] = (
-            "Dry run: validated the LiteLLM tag bump; nothing was snapshotted or applied."
+            f"Dry run: validated the {bumped.title()} tag bump; nothing was snapshotted or applied."
         )
         return report
 
@@ -1180,11 +1210,14 @@ def run_upgrade_flow(
         desired_state=desired_state,
         probe=runtime_probe,
     )
-    apply_litellm_pin(state_dir=state_dir, plan=plan, desired_state=desired_state)
+    if bumped == "litellm":
+        apply_litellm_pin(state_dir=state_dir, plan=plan, desired_state=desired_state)
+    else:
+        apply_casdoor_pin(state_dir=state_dir, plan=plan, desired_state=desired_state)
     report["mode"] = "applied"
     report["snapshot"] = snapshot
     report["rollback"] = {
-        "command": f"upgrade --env-file <file> --state-dir <dir> --litellm {plan['previous_tag']}",
+        "command": f"upgrade --env-file <file> --state-dir <dir> {flag} {plan['previous_tag']}",
         "detail": (
             "Re-running upgrade with the previous tag restores the pin and forces the "
             "same redeploy path; the snapshot keeps the pre-upgrade state copy and the "
@@ -2065,6 +2098,11 @@ def _build_shared_core_backend(
             # env value here so every later pass renders the operator-approved tag.
             litellm_env=apply_litellm_image_pin_to_env(
                 litellm_env=dict(raw_env.values), state_dir=state_dir
+            ),
+            # ADR 0020: same ladder for the identity provider pin
+            # (`upgrade --casdoor`).
+            casdoor_env=apply_casdoor_image_pin_to_env(
+                casdoor_env=dict(raw_env.values), state_dir=state_dir
             ),
             litellm_generated_keys=litellm_generated_keys,
             litellm_consumer_model_allowlists=build_litellm_consumer_model_allowlists(

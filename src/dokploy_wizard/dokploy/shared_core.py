@@ -83,6 +83,18 @@ _DOKPLOY_AI_PROVIDER_NAME_PREFIX = _DOKPLOY_AI_PROVIDER_NAME + " \u00b7 "
 _DEFAULT_REMOTE_MODEL_ALIAS = "opencode-go/deepseek-v4.1-flash"
 DEFAULT_LITELLM_IMAGE = "ghcr.io/berriai/litellm"
 DEFAULT_LITELLM_IMAGE_TAG = "v1.83.14-stable"
+# ADR 0020. Measured at pin time (Dec 9): casbin/casdoor v4.35.0 was the newest
+# release tag on Docker Hub; the v4 line is Apache-2.0, the image is ~56 MB,
+# schema self-migrates at boot, and the standard image ships its own
+# healthcheck (curl on /api/health, WORKDIR /), so the exact env names below
+# follow its documented contract (driverName/dataSourceName/dbName minimal set;
+# `httpport` is lowercase — the image's own HEALTHCHECK reads ${httpport:-8000}).
+DEFAULT_CASDOOR_IMAGE = "casbin/casdoor"
+DEFAULT_CASDOOR_IMAGE_TAG = "v4.35.0"
+_CASDOOR_HTTP_PORT = 8000
+# beego convention: the production value is "pro", not "prod" (the shipped
+# conf/app.conf and the upstream release notes both use "pro").
+_CASDOOR_RUNMODE = "pro"
 
 
 class DokploySharedCoreApi(Protocol):
@@ -148,6 +160,7 @@ class DokploySharedCoreBackend:
         plan: SharedCorePlan,
         mail_relay_config: dict[str, str] | None = None,
         litellm_env: dict[str, str] | None = None,
+        casdoor_env: dict[str, str] | None = None,
         client: DokploySharedCoreApi | None = None,
         allocation_provisioner: Callable[[tuple[SharedPostgresAllocation, ...]], None]
         | None = None,
@@ -164,6 +177,9 @@ class DokploySharedCoreBackend:
         self._compose_name = plan.network_name
         self._mail_relay_config = mail_relay_config or {}
         self._litellm_env = litellm_env or {}
+        # Pin > env > default was resolved by the caller's chokepoint (same
+        # ladder as LITELLM_IMAGE/_TAG); the renderer just reads the pair.
+        self._casdoor_env = casdoor_env or {}
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
@@ -359,6 +375,34 @@ class DokploySharedCoreBackend:
             resource_name=resource_name,
         )
 
+    def get_casdoor_service(self, resource_id: str) -> SharedCoreResourceRecord | None:
+        if self._plan.casdoor is None or self._lookup_locator(resource_id, "casdoor") is None:
+            return None
+        return SharedCoreResourceRecord(
+            resource_id=resource_id,
+            resource_name=self._plan.casdoor.service_name,
+        )
+
+    def find_casdoor_service_by_name(self, resource_name: str) -> SharedCoreResourceRecord | None:
+        if self._plan.casdoor is None or resource_name != self._plan.casdoor.service_name:
+            return None
+        locator = self._find_compose_locator()
+        if locator is None:
+            return None
+        return SharedCoreResourceRecord(
+            resource_id=_resource_id(locator.compose_id, "casdoor"),
+            resource_name=resource_name,
+        )
+
+    def create_casdoor_service(self, resource_name: str) -> SharedCoreResourceRecord:
+        if self._plan.casdoor is None or resource_name != self._plan.casdoor.service_name:
+            raise SharedCoreError("Shared-core Casdoor name does not match the active plan.")
+        locator = self._ensure_compose_applied()
+        return SharedCoreResourceRecord(
+            resource_id=_resource_id(locator.compose_id, "casdoor"),
+            resource_name=resource_name,
+        )
+
     def refresh_compose(self) -> None:
         self._ensure_compose_applied()
         self._wait_for_shared_core_containers()
@@ -376,6 +420,8 @@ class DokploySharedCoreBackend:
             services_to_wait.append(self._plan.redis.service_name)
         if self._plan.litellm is not None:
             services_to_wait.append(self._plan.litellm.service_name)
+        if self._plan.casdoor is not None:
+            services_to_wait.append(self._plan.casdoor.service_name)
         if self._plan.mail_relay is not None:
             services_to_wait.append(self._plan.mail_relay.service_name)
         for service_name in services_to_wait:
@@ -423,6 +469,7 @@ class DokploySharedCoreBackend:
             self._litellm_env,
             self._litellm_generated_keys,
             litellm_admin_hostname=self._litellm_admin_hostname,
+            casdoor_env=self._casdoor_env,
         )
         reconcile_title = "dokploy-wizard shared core reconcile"
         try:
@@ -642,6 +689,8 @@ class DokploySharedCoreBackend:
         ]
         if self._plan.litellm is not None:
             postgres_allocations.append(self._plan.litellm.postgres)
+        if self._plan.casdoor is not None:
+            postgres_allocations.append(self._plan.casdoor.postgres)
         if self._plan.postgres is not None and not self.validate_postgres_allocations(
             tuple(postgres_allocations)
         ):
@@ -649,6 +698,10 @@ class DokploySharedCoreBackend:
         if self._plan.redis is not None:
             container_name = _find_container_name(self._plan.redis.service_name)
             if container_name is None or not _redis_is_ready(container_name):
+                return False
+        if self._plan.casdoor is not None:
+            container_name = _find_container_name(self._plan.casdoor.service_name)
+            if container_name is None or not _casdoor_is_ready(container_name):
                 return False
         return self._litellm_runtime_ready_for_noop()
 
@@ -1234,8 +1287,10 @@ def _render_compose_file(
     litellm_generated_keys: LiteLLMGeneratedKeys | None = None,
     *,
     litellm_admin_hostname: str | None = None,
+    casdoor_env: dict[str, str] | None = None,
 ) -> RenderedCompose:
     litellm_env = litellm_env or {}
+    casdoor_env = casdoor_env or {}
     env_specs: list[DokployEnvSpec] = []
     postgres_block = ""
     volume_block = ""
@@ -1249,6 +1304,8 @@ def _render_compose_file(
         ]
         if plan.litellm is not None:
             postgres_allocations.append(plan.litellm.postgres)
+        if plan.casdoor is not None:
+            postgres_allocations.append(plan.casdoor.postgres)
         postgres_config_mount_block = ""
         postgres_password_env = "POSTGRES_PASSWORD"
         env_specs.append(
@@ -1265,6 +1322,8 @@ def _render_compose_file(
             targets = [plan.postgres.service_name]
             if plan.litellm is not None and allocation == plan.litellm.postgres:
                 targets.append(plan.litellm.service_name)
+            if plan.casdoor is not None and allocation == plan.casdoor.postgres:
+                targets.append(plan.casdoor.service_name)
             env_specs.append(
                 _shared_core_env_spec(
                     name=allocation_password_env,
@@ -1537,6 +1596,100 @@ def _render_compose_file(
                     f"{_indent_block(sync_sources, 6)}",
                 )
             )
+    casdoor_block = ""
+    if plan.casdoor is not None:
+        casdoor_image = (
+            casdoor_env.get("CASDOOR_IMAGE", DEFAULT_CASDOOR_IMAGE).strip()
+            or DEFAULT_CASDOOR_IMAGE
+        )
+        casdoor_tag = (
+            casdoor_env.get("CASDOOR_IMAGE_TAG", DEFAULT_CASDOOR_IMAGE_TAG).strip()
+            or DEFAULT_CASDOOR_IMAGE_TAG
+        )
+        casdoor_service = plan.casdoor.service_name
+        casdoor_password_env = _compose_env_var_name(plan.casdoor.postgres.password_secret_ref)
+        casdoor_admin_env = "CASDOOR_INIT_ADMIN_PASSWORD"
+        casdoor_volume = f"{casdoor_service}-data"
+        env_specs.append(
+            _shared_core_env_spec(
+                name=casdoor_admin_env,
+                value=_shared_core_generated_secret(f"{casdoor_service}-admin-password"),
+                owner="shared-core-casdoor",
+                target_services=(casdoor_service,),
+                source="generated-shared-core",
+            )
+        )
+        # The first boot seeds built-in/admin with this password and the
+        # welcome page is skipped (initAdminPassword is Casdoor's documented
+        # switch for both). Deterministic like the Postgres root secret, so a
+        # rebuilt box re-presents the same credential instead of a new random
+        # one; the ADR-0020 seed lane (rung E) rotates it to the stack admin.
+        # The DSN is Casdoor's documented minimal postgres trio: driverName +
+        # dataSourceName + dbName (the dbname parameter must be duplicated in
+        # dbName). beego's production spelling is "pro", and the camelCase env
+        # names are literal here — Casdoor reads them by exact name, and the
+        # image's own HEALTHCHECK proves the lowercase `httpport` convention.
+        casdoor_pg_host = (
+            plan.postgres.service_name if plan.postgres is not None else "shared-postgres"
+        )
+        casdoor_dsn = (
+            f"host={casdoor_pg_host}"
+            f" port=5432"
+            f" user={plan.casdoor.postgres.user_name}"
+            f" password={_required_placeholder(casdoor_password_env)}"
+            f" dbname={plan.casdoor.postgres.database_name}"
+            " sslmode=disable"
+        )
+        casdoor_route_lines = (
+            "    labels:\n"
+            '      traefik.enable: "true"\n'
+            f'      traefik.http.routers.{casdoor_service}.entrypoints: "websecure"\n'
+            f'      traefik.http.routers.{casdoor_service}.rule: "Host(`{plan.casdoor.hostname}`)"\n'
+            f'      traefik.http.routers.{casdoor_service}.tls: "true"\n'
+            f'      traefik.http.routers.{casdoor_service}.middlewares: "{casdoor_service}-forwarded-https"\n'
+            f'      traefik.http.middlewares.{casdoor_service}-forwarded-https.headers.customrequestheaders.X-Forwarded-Proto: "https"\n'
+            f'      traefik.http.middlewares.{casdoor_service}-forwarded-https.headers.customrequestheaders.X-Forwarded-Port: "443"\n'
+            f'      traefik.http.services.{casdoor_service}.loadbalancer.server.port: "{_CASDOOR_HTTP_PORT}"\n'
+        )
+        depends_on_block = (
+            "    depends_on:\n"
+            f"      {plan.postgres.service_name}:\n"
+            "        condition: service_started\n"
+            if plan.postgres is not None
+            else ""
+        )
+        casdoor_block = (
+            f"  {casdoor_service}:\n"
+            f"    image: {casdoor_image}:{casdoor_tag}\n"
+            "    restart: unless-stopped\n"
+            f"{depends_on_block}"
+            "    environment:\n"
+            '      RUNNING_IN_DOCKER: "true"\n'
+            '      driverName: "postgres"\n'
+            f'      dbName: "{plan.casdoor.postgres.database_name}"\n'
+            f'      httpport: "{_CASDOOR_HTTP_PORT}"\n'
+            f'      runmode: "{_CASDOOR_RUNMODE}"\n'
+            f'      origin: "https://{plan.casdoor.hostname}"\n'
+            f'      dataSourceName: "{casdoor_dsn}"\n'
+            f'      initAdminPassword: "{_required_placeholder(casdoor_admin_env)}"\n'
+            f"{casdoor_route_lines}"
+            "    ports:\n"
+            f'      - "127.0.0.1:{_CASDOOR_HTTP_PORT}:{_CASDOOR_HTTP_PORT}"\n'
+            # The standard image runs with WORKDIR /, so Casdoor's local file
+            # provider and any runtime artifacts land under /files; a named
+            # volume keeps them across recreate (the ADR's cert-persistence
+            # assertion: losing the volume would silently mint a new keypair).
+            "    volumes:\n"
+            f"      - {casdoor_volume}:/files\n"
+            "    networks:\n"
+            "      shared:\n"
+            "        aliases:\n"
+            f"          - {casdoor_service}\n"
+            "      dokploy-network:\n"
+            "        aliases:\n"
+            f"          - {casdoor_service}\n"
+        )
+        volume_block += f"  {casdoor_volume}:\n"
     config_block = f"configs:\n{''.join(config_entries)}" if config_entries else ""
     compose_file = (
         "services:\n"
@@ -1544,6 +1697,7 @@ def _render_compose_file(
         f"{redis_block}"
         f"{mail_block}"
         f"{litellm_block}"
+        f"{casdoor_block}"
         "networks:\n"
         "  shared:\n"
         f"    name: {plan.network_name}\n"
@@ -2219,6 +2373,19 @@ def _wait_for_postgres_ready(
         "Shared-core Postgres did not become ready for allocation provisioning: "
         f"{detail or 'unknown error'}"
     )
+
+
+def _casdoor_is_ready(container_name: str) -> bool:
+    # The standard image is alpine + curl and ships this exact endpoint in its
+    # own HEALTHCHECK (measured from the upstream Dockerfile), so readiness
+    # needs no new dependency inside the container.
+    result = subprocess.run(
+        ["docker", "exec", container_name, "curl", "-fsS", "http://127.0.0.1:8000/api/health"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
 
 
 def _redis_is_ready(container_name: str) -> bool:

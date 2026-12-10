@@ -91,6 +91,10 @@ class FakeSharedCoreBackend:
             resource_id="moodle-docuseal-stack-litellm",
             resource_name="moodle-docuseal-stack-shared-litellm",
         )
+        self.casdoor = SharedCoreResourceRecord(
+            resource_id="moodle-docuseal-stack-casdoor",
+            resource_name="moodle-docuseal-stack-shared-casdoor",
+        )
 
     def get_network(self, resource_id: str) -> SharedCoreResourceRecord | None:
         if self.network.resource_id == resource_id:
@@ -168,6 +172,23 @@ class FakeSharedCoreBackend:
         )
         return self.litellm
 
+    def get_casdoor_service(self, resource_id: str) -> SharedCoreResourceRecord | None:
+        if self.casdoor.resource_id == resource_id:
+            return self.casdoor
+        return None
+
+    def find_casdoor_service_by_name(self, resource_name: str) -> SharedCoreResourceRecord | None:
+        if self.casdoor.resource_name == resource_name:
+            return self.casdoor
+        return None
+
+    def create_casdoor_service(self, resource_name: str) -> SharedCoreResourceRecord:
+        self.casdoor = SharedCoreResourceRecord(
+            resource_id="moodle-docuseal-stack-casdoor",
+            resource_name=resource_name,
+        )
+        return self.casdoor
+
     def validate_postgres_allocations(self, allocations: tuple[object, ...]) -> bool:
         assert allocations
         return self.allocations_ready
@@ -223,6 +244,11 @@ def _seed_moodle_docuseal_state(state_dir: Path) -> Path:
                     "stack:moodle-docuseal-stack:shared-litellm",
                 ),
                 OwnedResource(
+                    "shared_core_casdoor",
+                    "moodle-docuseal-stack-casdoor",
+                    "stack:moodle-docuseal-stack:shared-casdoor",
+                ),
+                OwnedResource(
                     "moodle_service",
                     "moodle-docuseal-stack-moodle",
                     "stack:moodle-docuseal-stack:moodle:service",
@@ -256,7 +282,7 @@ def test_cli_install_then_rerun_surfaces_explicit_noop(tmp_path: Path) -> None:
             "CLOUDFLARE_MOCK_EXISTING_TUNNEL_ID",
             "lifecycle-stack-tunnel",
         )
-        + "\nCLOUDFLARE_MOCK_EXISTING_HOSTNAMES=dokploy.example.com,headscale.example.com,litellm.example.com"
+        + "\nCLOUDFLARE_MOCK_EXISTING_HOSTNAMES=dokploy.example.com,headscale.example.com,litellm.example.com,auth.example.com"
         + "\nHEADSCALE_MOCK_EXISTING_SERVICE_ID=lifecycle-stack-headscale\n"
     )
     rerun_env = _write_env(tmp_path / "rerun.env", base_env)
@@ -287,6 +313,11 @@ def test_cli_install_then_rerun_surfaces_explicit_noop(tmp_path: Path) -> None:
                     "zone:zone-123:litellm.example.com",
                 ),
                 OwnedResource(
+                    "cloudflare_dns_record",
+                    "auth-example-com",
+                    "zone:zone-123:auth.example.com",
+                ),
+                OwnedResource(
                     "shared_core_network",
                     "lifecycle-stack-shared",
                     "stack:lifecycle-stack:shared-network",
@@ -300,6 +331,11 @@ def test_cli_install_then_rerun_surfaces_explicit_noop(tmp_path: Path) -> None:
                     "shared_core_litellm",
                     "lifecycle-stack-shared-litellm",
                     "stack:lifecycle-stack:shared-litellm",
+                ),
+                OwnedResource(
+                    "shared_core_casdoor",
+                    "lifecycle-stack-shared-casdoor",
+                    "stack:lifecycle-stack:shared-casdoor",
                 ),
                 OwnedResource(
                     "headscale_service",
