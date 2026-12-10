@@ -27,6 +27,7 @@ from dokploy_wizard.bootstrap import (
 )
 from dokploy_wizard.casdoor import CasdoorClient, build_casdoor_seed_config
 from dokploy_wizard.casdoor.clients import federated_surface_values
+from dokploy_wizard.casdoor.seed import CasdoorRuntimeApi, CasdoorSeedConfig
 from dokploy_wizard.core import (
     SharedCoreBackend,
     SharedCoreError,
@@ -739,6 +740,9 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
         except (OSError, StateValidationError) as error:
             # Gateway rows are one lane; the command keeps going without them.
             notes = [f"LiteLLM identity sync skipped: {error}"]
+        casdoor_identity_inputs = _casdoor_identity_inputs(
+            raw_env=raw_env, desired_state=desired_state, state_dir=args.state_dir
+        )
         try:
             notes.extend(
                 sync_stack_identities(
@@ -750,6 +754,8 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
                     gitea_hostname=desired_state.hostnames.get("gitea") or "",
                     filex_hostname=desired_state.hostnames.get("filex") or "",
                     state_dir=args.state_dir,
+                    casdoor_seed=casdoor_identity_inputs[0],
+                    casdoor_api=casdoor_identity_inputs[1],
                     litellm_admin_api=(
                         None
                         if litellm_keys is None
@@ -2562,6 +2568,24 @@ def _build_seaweedfs_backend(
     )
 
 
+def _casdoor_identity_inputs(
+    *, raw_env: RawEnvInput, desired_state: DesiredState, state_dir: Path
+) -> tuple[CasdoorSeedConfig | None, CasdoorRuntimeApi | None]:
+    """Seed config + client for the identity-lane roster pivot (ADR 0020 F).
+
+    None pair on non-federated boxes (or pre-seed fresh installs, where the
+    provisioner document's absence keeps the Coder roster anyway)."""
+
+    if desired_state.shared_core.casdoor is None:
+        return None, None
+    seed = build_casdoor_seed_config(
+        raw_env=raw_env, desired_state=desired_state, state_dir=state_dir
+    )
+    if seed is None:
+        return None, None
+    return seed, CasdoorClient()
+
+
 def _build_coder_backend(
     *,
     raw_env: RawEnvInput,
@@ -2601,6 +2625,9 @@ def _build_coder_backend(
         if "gitea" in desired_state.enabled_packs
         else None
     )
+    casdoor_identity = _casdoor_identity_inputs(
+        raw_env=raw_env, desired_state=desired_state, state_dir=state_dir
+    )
     ai_default_provider = _shared_ai_default_provider(raw_env)
     ai_default_model = _shared_ai_default_model(raw_env)
     hermes_model = raw_env.values.get("HERMES_MODEL", "").strip() or f"{ai_default_provider}/{ai_default_model}"
@@ -2624,6 +2651,10 @@ def _build_coder_backend(
             else ""
         ),
         root_domain=desired_state.root_domain,
+        # ADR 0020 F roster pivot: the identity block reads the Casdoor org
+        # when this box is seeded (provisioner doc gates it regardless).
+        casdoor_seed=casdoor_identity[0],
+        casdoor_api=casdoor_identity[1],
         admin_email=raw_env.values.get("DOKPLOY_ADMIN_EMAIL", "admin@example.com"),
         admin_password=raw_env.values.get("DOKPLOY_ADMIN_PASSWORD", _DEFAULT_DOKPLOY_ADMIN_PASSWORD),
         postgres_service_name=desired_state.shared_core.postgres.service_name,

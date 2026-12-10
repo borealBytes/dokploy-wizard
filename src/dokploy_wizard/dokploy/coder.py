@@ -20,7 +20,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib import error as urlerror
 from urllib import parse
 from urllib import request as urlrequest
@@ -66,6 +66,12 @@ from dokploy_wizard.state.models import (
     OwnedResource,
 )
 from dokploy_wizard.verification import make_verification_result, redact_text
+
+if TYPE_CHECKING:
+    # The seed-lane types ride the identity-pivot seams as forward refs only:
+    # dokploy_wizard.casdoor imports this module (via seed_config), so a
+    # top-level runtime import here would be a cycle.
+    from dokploy_wizard.casdoor.seed import CasdoorRuntimeApi, CasdoorSeedConfig
 
 
 class DokployCoderApi(Protocol):
@@ -157,6 +163,12 @@ class DokployCoderBackend:
         # stack root domain — the inputs the render-time re-read needs.
         casdoor_hostname: str = "",
         root_domain: str = "",
+        # ADR 0020 rung F roster pivot: the seed-lane input + an Api to run
+        # it with. Present = the identity lanes read the ROSTER from the IdP
+        # org (carrying declared people in first); absent = today's behavior
+        # (Coder is the roster authority).
+        casdoor_seed: "CasdoorSeedConfig | None" = None,
+        casdoor_api: "CasdoorRuntimeApi | None" = None,
         litellm_admin_api: LiteLLMAdminApi | None = None,
         state_dir: Path = Path(".dokploy-wizard-state"),
         client: DokployCoderApi | None = None,
@@ -224,6 +236,8 @@ class DokployCoderBackend:
         self._root_domain = root_domain
         self._litellm_admin_api = litellm_admin_api
         self._state_dir = state_dir
+        self._casdoor_seed = casdoor_seed
+        self._casdoor_api = casdoor_api
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
@@ -683,12 +697,22 @@ class DokployCoderBackend:
         # else can attribute to them), the typo catcher fires once per pass,
         # and the seed/align rides into the per-surface lanes below.
         roster: dict[str, str] = {}
-        try:
-            roster = _coder_roster(coder_hostname=self._hostname, session_token=session_token)
-        except Exception as exc:  # noqa: BLE001 - see above
-            note = f"Skipped identity sync: Coder roster unreadable ({_safe_progress_reason(str(exc))})"
-            _emit_coder_progress(note)
-            notes.append(note)
+        casdoor_roster, casdoor_notes = _casdoor_identity_pass(
+            state_dir=self._state_dir,
+            api=self._casdoor_api,
+            seed=self._casdoor_seed,
+        )
+        notes.extend(casdoor_notes)
+        if casdoor_roster is not None:
+            # ADR 0020 F: the IdP org is the roster for this pass.
+            roster = casdoor_roster
+        else:
+            try:
+                roster = _coder_roster(coder_hostname=self._hostname, session_token=session_token)
+            except Exception as exc:  # noqa: BLE001 - see above
+                note = f"Skipped identity sync: Coder roster unreadable ({_safe_progress_reason(str(exc))})"
+                _emit_coder_progress(note)
+                notes.append(note)
         if roster:
             notes.extend(_collaborator_warning_notes(self._collaborator_passwords, roster))
             declared = self._collaborator_passwords_for(roster)
@@ -1524,6 +1548,62 @@ def _gitea_admin_user_rows(*, hostname: str, token: str) -> list[dict[str, objec
     return rows
 
 
+def _casdoor_identity_pass(
+    *,
+    state_dir: Path,
+    api: object,
+    seed: object,
+) -> tuple[dict[str, str] | None, list[str]]:
+    """Carry the roster into the IdP and read it back as the authority.
+
+    ADR 0020 rung F: once the box is federated, the Casdoor organization —
+    not Coder — is where people exist. The pass first converges the seed
+    (declaring a person in the env file must reach the IdP within the timer
+    cadence, and password carryover is the rung-E contract), then returns
+    the org's login -> email map for the surface lanes to consume. Presence
+    in the org IS the deprovision signal: removing a person from Casdoor is
+    what disables their surface accounts downstream (the claim-ledger
+    doctrine unchanged, only its source moved).
+
+    Returns (None, notes) when the pass could not run at all — callers keep
+    the Coder roster and the honest note; an identity convenience never
+    takes the pass down.
+    """
+
+    from dokploy_wizard.casdoor.seed import CasdoorRuntimeApi, CasdoorSeedConfig, seed_casdoor
+    from dokploy_wizard.state.store import load_casdoor_provisioner
+
+    if not isinstance(api, CasdoorRuntimeApi) or not isinstance(seed, CasdoorSeedConfig):
+        # Non-federated box (CASDOOR_ENABLED=0): local auth is the doctrine
+        # here, not a failure — stay silent so the notes tuple keeps its
+        # pre-rung-F shape on every pass. The branches below DO note, because
+        # there the box WAS federated and something went wrong.
+        return None, []
+    notes: list[str] = []
+    provisioner = load_casdoor_provisioner(state_dir)
+    if provisioner is None:
+        return None, [
+            "Casdoor identity pass skipped: no provisioner document yet (shared-core "
+            "has not seeded this box?)."
+        ]
+    if not api.sign_in(
+        organization=provisioner.organization,
+        username=provisioner.username,
+        password=provisioner.init_password,
+    ):
+        return None, ["Casdoor identity pass skipped: built-in admin sign-in rejected."]
+    result = seed_casdoor(api, seed)
+    notes.extend(result.notes)
+    roster = {
+        str(user["name"]): str(user.get("email") or f"{user['name']}@{seed.display_name}")
+        for user in api.list_users(seed.organization)
+        if isinstance(user, dict) and user.get("name")
+    }
+    if not roster:
+        return None, [*notes, "Casdoor identity pass: org is empty; keeping the Coder roster."]
+    return roster, notes
+
+
 def _coder_roster(*, coder_hostname: str, session_token: str) -> dict[str, str]:
     """Current (non-deleted) Coder users as ``login -> real email``.
 
@@ -2352,8 +2432,15 @@ def sync_stack_identities(
     state_dir: Path,
     litellm_admin_api: LiteLLMAdminApi | None = None,
     collaborator_passwords: Mapping[str, str] | None = None,
+    casdoor_seed: "CasdoorSeedConfig | None" = None,
+    casdoor_api: "CasdoorRuntimeApi | None" = None,
 ) -> list[str]:
-    """Reconcile every identity surface against the live Coder roster.
+    """Reconcile every identity surface against the live roster.
+
+    ADR 0020 rung F: on federated boxes the roster authority is the Casdoor
+    organization (the pass below seeds carryover first, then reads the org
+    back); ``casdoor_*`` unset — or any Casdoor failure — falls back to the
+    Coder roster, which stays the authority on CASDOOR_ENABLED=0 boxes.
 
     The standalone twin of the coder phase's identity block — the exact body
     the host timer runs, and what `sync-identities` exposes for operators.
@@ -2373,13 +2460,22 @@ def sync_stack_identities(
     session_token = _coder_login(hostname=coder_hostname, email=admin_email, password=admin_password)
     notes: list[str] = []
     try:
-        try:
-            roster = _coder_roster(coder_hostname=coder_hostname, session_token=session_token)
-        except Exception as exc:  # noqa: BLE001 - lane doctrine
-            notes.append(f"Skipped identity sync: Coder roster unreadable ({_safe_progress_reason(str(exc))})")
-            return notes
+        casdoor_roster, casdoor_notes = _casdoor_identity_pass(
+            state_dir=state_dir, api=casdoor_api, seed=casdoor_seed
+        )
+        notes.extend(casdoor_notes)
+        if casdoor_roster is not None:
+            roster = casdoor_roster
+        else:
+            try:
+                roster = _coder_roster(coder_hostname=coder_hostname, session_token=session_token)
+            except Exception as exc:  # noqa: BLE001 - lane doctrine
+                notes.append(
+                    f"Skipped identity sync: Coder roster unreadable ({_safe_progress_reason(str(exc))})"
+                )
+                return notes
         if not roster:
-            notes.append("Skipped identity sync: Coder roster is empty.")
+            notes.append("Skipped identity sync: roster is empty (Casdoor org and Coder alike).")
             return notes
         declared = {
             login: value

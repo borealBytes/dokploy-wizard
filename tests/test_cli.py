@@ -3179,7 +3179,10 @@ def test_handle_sync_identities_forwards_state_and_prints_notes(
                     "coder-wildcard": "*.coder.example.com",
                     "gitea": "gitea.example.com",
                     "filex": "files.example.com",
-                }
+                },
+                # Non-federated box: the identity pass rides the (None, None)
+                # casdoor pair (ADR 0020 F roster pivot).
+                shared_core=SimpleNamespace(casdoor=None),
             )
         ),
     )
@@ -3210,6 +3213,10 @@ def test_handle_sync_identities_forwards_state_and_prints_notes(
     assert captured_kwargs["filex_hostname"] == "files.example.com"
     assert captured_kwargs["state_dir"] == tmp_path / "state"
     assert captured_kwargs["collaborator_passwords"] == {"demo": "PropPw"}
+    # The roster pivot forwards the casdoor pair; a non-federated box sends
+    # the None pair and the Coder roster stays the authority.
+    assert captured_kwargs["casdoor_seed"] is None
+    assert captured_kwargs["casdoor_api"] is None
     # The gateway door is built from the state master key, not a fresh guess.
     assert isinstance(captured_kwargs["litellm_admin_api"], cli.LiteLLMAdminClient)
 
