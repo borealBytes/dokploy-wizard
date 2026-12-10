@@ -165,3 +165,26 @@ pkill -9 -f terraform` clears it (terraform runs server-side only; live
 workspace agents are unaffected). And a canceled import permanently burns
 its version name — same-name re-push returns "already exists … must be
 unique" — so the recovery bump must actually change template content.
+
+### Browser-vision proof (2026-12-10, later): camoufox pass + stale-document fix
+
+A real headless browser (camoufox via Playwright) drove the public lane —
+Cloudflare edge, tunnel, Coder login form, tile board, tile clicks — and
+confirmed: five tiles (VS Code Desktop, code-server, OpenCode, Hermes
+Desktop (Web), Terminal), the Community tile absent, workspace Running;
+the OpenCode tile renders the full web app over the wildcard origin with
+the session list populated (all app APIs 200 browser-side, SSE included);
+the Hermes Desktop (Web) tile renders the connected webapp with the
+default model alias. Two corrections this pass forced:
+
+- The reported "can't reach server backend" was a stale cached DOCUMENT,
+  not a service worker — the app never requests /sw.js. The auth shim now
+  rewrites the response head on `/`, `/index.html`, `/sw.js`,
+  `/manifest.webmanifest` to `Cache-Control: no-cache` (browser-verified
+  on reload: `/` carries no-cache; hashed `/_assets/*` chunks pass
+  through), so redeploys go live on the next navigation instead of
+  requiring a per-device hard refresh.
+- Earlier wording in this ADR counted "4 tiles"; the built-in VS Code
+  Desktop and code-server tiles both ship from the agent extensions,
+  making five. The removed tile is the community WebUI app; the board
+  matches the measured list above.
