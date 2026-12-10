@@ -107,8 +107,12 @@ def test_consolidated_template_apps_are_desktop_server_opencode_hermes_terminal(
     # Measured on the box: the agent starts the script via one bash argv, so
     # Linux MAX_ARG_STRLEN (128KiB per argument) caps the raw size — a boot
     # that exceeds it dies at fork/exec ("argument list too long") before any
-    # line runs. The script therefore rides base64gzip-compressed via stdin.
-    assert 'startup_script = "echo ${base64gzip(trimspace(<<-STARTUP' in template
+    # line runs. The script therefore rides base64gzip-compressed via stdin,
+    # with the body in a statement-level local (terraform 1.17.2 rejects a
+    # heredoc nested inside string interpolation — box-measured parse failure).
+    assert 'startup_script = "echo ${local.startup_script_b64gz} | base64 -d | gzip -d | bash"' in template
+    assert "startup_body = <<-STARTUP" in template
+    assert "base64gzip(trimspace(local.startup_body))" in template
     assert '} | base64 -d | gzip -d | bash"' in template
     # ADR 0019 addendum 2026-12-10: the community WebUI tile is deleted, the
     # Desktop webapp tile is the browser door. The 8787/8788 runtime lane

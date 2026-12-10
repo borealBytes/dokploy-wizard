@@ -64,7 +64,133 @@ resource "coder_agent" "main" {
   os   = "linux"
   dir  = "/home/coder"
 
-  startup_script = "echo ${base64gzip(trimspace(<<-STARTUP
+  # Box-measured (ADR 0019): the agent execs startup_script as ONE argv (Linux
+  # MAX_ARG_STRLEN = 128KiB), so the ~150KiB boot script rides in gzip-compressed
+  # behind this one-line wrapper; the body lives in local.startup_body at the end
+  # of this file — terraform 1.17.2 (the coder image's pin) parses heredocs only
+  # at statement level, so it cannot live inline inside the interpolation.
+  startup_script = "echo ${local.startup_script_b64gz} | base64 -d | gzip -d | bash"
+}
+
+module "code-server" {
+  count    = data.coder_workspace.me.start_count
+  source   = "registry.coder.com/coder/code-server/coder"
+  version  = "~> 1.0"
+  agent_id = coder_agent.main.id
+  folder   = "/home/coder"
+  order    = 1
+}
+
+resource "coder_app" "opencode" {
+  agent_id     = coder_agent.main.id
+  slug         = "opencode"
+  display_name = "OpenCode"
+  icon         = "https://raw.githubusercontent.com/anomalyco/opencode/refs/heads/dev/packages/ui/src/assets/favicon/favicon-v3.svg"
+  # Subdomain app: opencode serve v2 has no base-path support, so it must be
+  # served at an origin root (via the coder wildcard host) rather than behind
+  # a mounted-path proxy.
+  url          = "http://localhost:4096"
+  share        = "owner"
+  subdomain    = true
+  order        = 2
+
+  healthcheck {
+    url       = "http://localhost:4096"
+    interval  = 5
+    threshold = 12
+  }
+}
+
+resource "coder_app" "hermes_desktop" {
+  agent_id     = coder_agent.main.id
+  slug         = local.hermes_desktop_slug
+  display_name = "Hermes Desktop (Web)"
+  icon         = "https://raw.githubusercontent.com/NousResearch/hermes-agent/refs/heads/main/apps/desktop/assets/icon.png"
+  # Subdomain app: the Desktop renderer is a root-path SPA with no base-path support,
+  # so it rides the Coder wildcard route rather than a /apps/<slug> mount. The port
+  # named here is the loopback front, never the webapp listener itself.
+  url          = "http://localhost:9120"
+  share        = "owner"
+  subdomain    = true
+  # "tab" is one of the three words the provider accepts (window, tab, slim-window);
+  # anything else fails the whole plan. Opening in Coder's frame would nest a sign-in
+  # form inside a frame that redirects, so the tile hands the browser a real tab.
+  open_in      = "tab"
+  order        = 3
+
+  healthcheck {
+    # /api/health is the endpoint the webapp answers without a session; the request
+    # reaches it through the loopback front, so a dead front or a dead listener both
+    # read unhealthy here, and only a live chain reads healthy.
+    url       = "http://localhost:9120/api/health"
+    interval  = 5
+    threshold = 60
+  }
+}
+
+resource "docker_volume" "home_volume" {
+  name = "coder-${data.coder_workspace.me.id}-home"
+  lifecycle {
+    ignore_changes = all
+  }
+}
+
+resource "docker_container" "workspace" {
+  count    = data.coder_workspace.me.start_count
+  image    = "codercom/enterprise-base:ubuntu"
+  name     = "coder-${data.coder_workspace_owner.me.name}-${lower(data.coder_workspace.me.name)}"
+  hostname = data.coder_workspace.me.name
+
+  entrypoint = [
+    "sh",
+    "-c",
+    replace(coder_agent.main.init_script, "/localhost|127\\.0\\.0\\.1/", "host.docker.internal"),
+  ]
+
+  env = [
+    "CODER_AGENT_TOKEN=${coder_agent.main.token}",
+    "DOKPLOY_WIZARD_CODER_CONTROL_PLANE_DATABASE_BACKEND=shared_core_postgres",
+    "DOKPLOY_WIZARD_CODER_WORKSPACE_HOME_BACKEND=local_docker_volume",
+    "DOKPLOY_WIZARD_CODER_WORKSPACE_HOME_STATUS=seaweedfs_deferred",
+  ]
+
+  host {
+    host = "host.docker.internal"
+    ip   = "host-gateway"
+  }
+
+  networks_advanced {
+    name = data.docker_network.shared.name
+  }
+
+  # ~/shared rides an rclone FUSE mount. The workspace's own supervisor needs
+  # /dev/fuse plus CAP_SYS_ADMIN and an AppArmor profile that lets the mount()
+  # syscall through (the docker-default profile denies it: "mount failed:
+  # Permission denied", measured live). The docker provider Coder ships
+  # (kreuzwerker v4.7.0) cannot express capabilities — no cap_add, no
+  # capability block — so the container goes privileged. This is a
+  # single-tenant box and the container is already the user's own machine with
+  # their own secrets on it; privileged widens what that machine may do, not
+  # who may reach it.
+  privileged = true
+
+  devices {
+    container_path = "/dev/fuse"
+    host_path      = "/dev/fuse"
+    permissions    = "rwm"
+  }
+
+  volumes {
+    container_path = "/home/coder"
+    volume_name    = docker_volume.home_volume.name
+    read_only      = false
+  }
+}
+
+
+locals {
+  # The workspace boot script body (moved here from the agent resource, ADR 0019).
+  startup_body = <<-STARTUP
     set -e
 
     _SUDO=""
@@ -3009,120 +3135,6 @@ SH
     nohup sh "$HERMES_BOOTSTRAP_SCRIPT" >/tmp/hermes-bootstrap.log 2>&1 &
     printf '%s\n' "$!" > "$HERMES_BOOTSTRAP_PID_FILE"
   STARTUP
-  )} | base64 -d | gzip -d | bash"
-}
 
-module "code-server" {
-  count    = data.coder_workspace.me.start_count
-  source   = "registry.coder.com/coder/code-server/coder"
-  version  = "~> 1.0"
-  agent_id = coder_agent.main.id
-  folder   = "/home/coder"
-  order    = 1
-}
-
-resource "coder_app" "opencode" {
-  agent_id     = coder_agent.main.id
-  slug         = "opencode"
-  display_name = "OpenCode"
-  icon         = "https://raw.githubusercontent.com/anomalyco/opencode/refs/heads/dev/packages/ui/src/assets/favicon/favicon-v3.svg"
-  # Subdomain app: opencode serve v2 has no base-path support, so it must be
-  # served at an origin root (via the coder wildcard host) rather than behind
-  # a mounted-path proxy.
-  url          = "http://localhost:4096"
-  share        = "owner"
-  subdomain    = true
-  order        = 2
-
-  healthcheck {
-    url       = "http://localhost:4096"
-    interval  = 5
-    threshold = 12
-  }
-}
-
-resource "coder_app" "hermes_desktop" {
-  agent_id     = coder_agent.main.id
-  slug         = local.hermes_desktop_slug
-  display_name = "Hermes Desktop (Web)"
-  icon         = "https://raw.githubusercontent.com/NousResearch/hermes-agent/refs/heads/main/apps/desktop/assets/icon.png"
-  # Subdomain app: the Desktop renderer is a root-path SPA with no base-path support,
-  # so it rides the Coder wildcard route rather than a /apps/<slug> mount. The port
-  # named here is the loopback front, never the webapp listener itself.
-  url          = "http://localhost:9120"
-  share        = "owner"
-  subdomain    = true
-  # "tab" is one of the three words the provider accepts (window, tab, slim-window);
-  # anything else fails the whole plan. Opening in Coder's frame would nest a sign-in
-  # form inside a frame that redirects, so the tile hands the browser a real tab.
-  open_in      = "tab"
-  order        = 3
-
-  healthcheck {
-    # /api/health is the endpoint the webapp answers without a session; the request
-    # reaches it through the loopback front, so a dead front or a dead listener both
-    # read unhealthy here, and only a live chain reads healthy.
-    url       = "http://localhost:9120/api/health"
-    interval  = 5
-    threshold = 60
-  }
-}
-
-resource "docker_volume" "home_volume" {
-  name = "coder-${data.coder_workspace.me.id}-home"
-  lifecycle {
-    ignore_changes = all
-  }
-}
-
-resource "docker_container" "workspace" {
-  count    = data.coder_workspace.me.start_count
-  image    = "codercom/enterprise-base:ubuntu"
-  name     = "coder-${data.coder_workspace_owner.me.name}-${lower(data.coder_workspace.me.name)}"
-  hostname = data.coder_workspace.me.name
-
-  entrypoint = [
-    "sh",
-    "-c",
-    replace(coder_agent.main.init_script, "/localhost|127\\.0\\.0\\.1/", "host.docker.internal"),
-  ]
-
-  env = [
-    "CODER_AGENT_TOKEN=${coder_agent.main.token}",
-    "DOKPLOY_WIZARD_CODER_CONTROL_PLANE_DATABASE_BACKEND=shared_core_postgres",
-    "DOKPLOY_WIZARD_CODER_WORKSPACE_HOME_BACKEND=local_docker_volume",
-    "DOKPLOY_WIZARD_CODER_WORKSPACE_HOME_STATUS=seaweedfs_deferred",
-  ]
-
-  host {
-    host = "host.docker.internal"
-    ip   = "host-gateway"
-  }
-
-  networks_advanced {
-    name = data.docker_network.shared.name
-  }
-
-  # ~/shared rides an rclone FUSE mount. The workspace's own supervisor needs
-  # /dev/fuse plus CAP_SYS_ADMIN and an AppArmor profile that lets the mount()
-  # syscall through (the docker-default profile denies it: "mount failed:
-  # Permission denied", measured live). The docker provider Coder ships
-  # (kreuzwerker v4.7.0) cannot express capabilities — no cap_add, no
-  # capability block — so the container goes privileged. This is a
-  # single-tenant box and the container is already the user's own machine with
-  # their own secrets on it; privileged widens what that machine may do, not
-  # who may reach it.
-  privileged = true
-
-  devices {
-    container_path = "/dev/fuse"
-    host_path      = "/dev/fuse"
-    permissions    = "rwm"
-  }
-
-  volumes {
-    container_path = "/home/coder"
-    volume_name    = docker_volume.home_volume.name
-    read_only      = false
-  }
+  startup_script_b64gz = base64gzip(trimspace(local.startup_body))
 }
