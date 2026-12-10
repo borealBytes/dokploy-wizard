@@ -352,7 +352,10 @@ posture is one operator env line and reversible.
    (201, box), `/pattern` 404s at the pin, the lifetime gate is 168h by
    default in 2.40 (400 message recorded), and the one-time owner
    login-type conversion at the OIDC callback is a REQUIRED browser step
-   before the disable flag may ship (the wizard gate waits for it).
+   before the disable flag may ship (the wizard gate waits for it). The
+   ceiling race is also measured (correction 5): Dokploy's deploy is async,
+   so the mint waits on `GET /api/v2/users/me/keys/tokens/tokenconfig` until
+   the RUNNING server can hold the 30-day ask.
    STILL OWED: 403-under-flag confirmation, PAT-reuse as session for the
    lane's verbs (template push, secrets), logout-on-PAT.
 2. Coder OIDC with the CURRENT lowercase `tokenFields`: capture

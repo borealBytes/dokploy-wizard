@@ -375,3 +375,14 @@ pass while it still says `password`), and the disable flag renders only for
 an `oidc` owner. The conversion is the operator's one browser step of this
 feature line — JIT-created people (the door's own roster) never carry the
 legacy type and never see the trap.
+
+### Box-measured correction 5 (second flip, third attempt): the redeploy is async — wait on the oracle
+
+The re-mint still 400'd after the ceiling shipped in the compose, because
+Dokploy deploys ASYNCHRONOUSLY: the coder phase applied the new compose,
+handed Dokploy the deploy, and minted against the OLD container still
+enforcing the 168h default. The lane now blocks on the server's own oracle —
+`GET /api/v2/users/me/keys/tokens/tokenconfig` — until the RUNNING server's
+`max_token_lifetime` can hold the ask (transport hiccups during the roll are
+transient; a ceiling that never lifts fails loud with the number actually
+enforced). Same-pass convergence restored: apply, wait, mint, re-apply.

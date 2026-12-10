@@ -1608,6 +1608,53 @@ def _delete_wizard_named_tokens(
         )
 
 
+def _wait_for_pat_ceiling(
+    *,
+    hostname: str,
+    session_token: str,
+    required_ns: int,
+    attempts: int = 36,
+    delay_seconds: float = 5.0,
+) -> None:
+    """Block until the RUNNING server's token ceiling can hold `required_ns`.
+
+    Box-taught on the second flip: the compose re-apply hands Dokploy an
+    ASYNC deploy, so a mint issued in the same breath races the old container
+    — and 2.40's 168h default ceiling answers the wizard's 30-day request
+    with a 400. `GET /api/v2/users/me/keys/tokens/tokenconfig` is the exact
+    oracle (self-scoped, rides this same session); transport hiccups while
+    the service rolls are transient, so the poll keeps knocking, and a
+    ceiling that never lifts fails LOUD with the number actually enforced.
+    """
+    last = "no answer"
+    for attempt in range(attempts):
+        try:
+            response = _coder_request(
+                hostname=hostname,
+                method="GET",
+                path="/api/v2/users/me/keys/tokens/tokenconfig",
+                session_token=session_token,
+            )
+            if isinstance(response, dict):
+                try:
+                    max_ns = int(response.get("max_token_lifetime") or 0)
+                except (TypeError, ValueError):
+                    max_ns = 0
+                if max_ns >= required_ns:
+                    return
+                last = f"max_token_lifetime={max_ns}ns"
+        except (_CoderHTTPError, urlerror.URLError, OSError, ValueError):
+            last = "transient error during service roll"
+        if attempt < attempts - 1:
+            time.sleep(delay_seconds)
+    raise CoderError(
+        "The Coder server's token ceiling cannot hold the wizard's "
+        f"{CODER_WIZARD_TOKEN_LIFETIME_SECONDS // 86400}-day API token "
+        f"(tokenconfig reported {last} after {attempts} attempts; the coder "
+        "compose ships CODER_MAX_TOKEN_LIFETIME=2160h — check for an override)."
+    )
+
+
 def _mint_coder_wizard_token(
     *,
     hostname: str,
@@ -1626,9 +1673,16 @@ def _mint_coder_wizard_token(
     user (409 on collision). Lifetime against the gates: 2.39's owner max was
     8760h, but 2.40 cut the default ceiling to 168h and 400s the 30-day mint
     ("lifetime must be less than 168h0m0s", box-measured) — the compose
-    render ships CODER_MAX_TOKEN_LIFETIME 2160h for that; on a box that has
-    not re-deployed yet this mint is the pass that fails, not the design.
+    render ships CODER_MAX_TOKEN_LIFETIME 2160h for that, and the flip's
+    re-apply restarts the server ASYNCHRONOUSLY (Dokploy queues the deploy),
+    so the mint first waits for the running server to actually carry the
+    ceiling (box-taught: the second flip 400'd racing its own redeploy).
     """
+    _wait_for_pat_ceiling(
+        hostname=hostname,
+        session_token=session_token,
+        required_ns=CODER_WIZARD_TOKEN_LIFETIME_SECONDS * 1_000_000_000,
+    )
     _delete_wizard_named_tokens(hostname=hostname, session_token=session_token, login=login)
     from dokploy_wizard.state.models import STATE_FORMAT_VERSION, CoderWizardTokenDocument
 

@@ -5672,6 +5672,8 @@ def test_session_token_mints_the_wizard_pat_under_front_door(
 
     def fake_request(**kwargs: Any) -> Any:
         calls.append(dict(kwargs))
+        if str(kwargs["path"]).endswith("/tokenconfig"):
+            return {"max_token_lifetime": 2160 * 3600 * 10**9}
         if kwargs["method"] == "GET":
             return []  # token list: no same-name leftover
         return {"key": "pat-minted-token"}
@@ -5679,16 +5681,19 @@ def test_session_token_mints_the_wizard_pat_under_front_door(
     monkeypatch.setattr(coder_module, "_coder_request", fake_request)
 
     assert backend._coder_session_token() == "pat-minted-token"
-    # The mint rides the still-live password session at the PINNED lane:
-    # list (retire leftovers) then POST keys/tokens, under the label that
-    # makes it findable in the UI. `/pattern` is newer Coder and 404s here
+    # The mint first waits for the RUNNING server to carry the 30-day
+    # ceiling (the flip's re-apply restarts Coder asynchronously), then
+    # rides the still-live password session at the PINNED lane: list
+    # (retire leftovers) then POST keys/tokens, under the label that makes
+    # it findable in the UI. `/pattern` is newer Coder and 404s here
     # (measured on the first flip).
-    assert calls[0]["method"] == "GET"
-    assert calls[0]["path"] == "/api/v2/users/me/keys/tokens"
-    assert calls[1]["method"] == "POST"
+    assert calls[0]["path"] == "/api/v2/users/me/keys/tokens/tokenconfig"
+    assert calls[1]["method"] == "GET"
     assert calls[1]["path"] == "/api/v2/users/me/keys/tokens"
-    assert calls[1]["session_token"] == "session-password"
-    assert calls[1]["payload"] == {
+    assert calls[2]["method"] == "POST"
+    assert calls[2]["path"] == "/api/v2/users/me/keys/tokens"
+    assert calls[2]["session_token"] == "session-password"
+    assert calls[2]["payload"] == {
         "token_name": "dokploy-wizard",
         "lifetime": coder_module.CODER_WIZARD_TOKEN_LIFETIME_SECONDS * 1_000_000_000,
     }
@@ -5770,6 +5775,8 @@ def test_session_token_rotates_an_expiring_document_over_its_own_session(
 
     def fake_request(**kwargs: Any) -> Any:
         seen.append(dict(kwargs))
+        if str(kwargs["path"]).endswith("/tokenconfig"):
+            return {"max_token_lifetime": 2160 * 3600 * 10**9}
         if kwargs["method"] == "GET":
             return [{"id": "key-old", "token_name": "dokploy-wizard"}]
         if kwargs["method"] == "DELETE":
@@ -5780,16 +5787,20 @@ def test_session_token_rotates_an_expiring_document_over_its_own_session(
 
     assert backend._coder_session_token() == "pat-rotated-token"
     # Token names are unique per user at the pin (409 on collision), so the
-    # rotation must be delete-then-create over the old token's own session.
-    assert seen[0]["method"] == "GET"
-    assert seen[1] == {
+    # rotation must be delete-then-create over the old token's own session —
+    # after the ceiling probe, which is what makes the same-pass re-apply
+    # race (box-taught on the second flip) safe.
+    assert seen[0]["path"] == "/api/v2/users/me/keys/tokens/tokenconfig"
+    assert seen[1]["method"] == "GET"
+    assert seen[1]["path"] == "/api/v2/users/me/keys/tokens"
+    assert seen[2] == {
         "hostname": "coder.example.com",
         "method": "DELETE",
         "path": "/api/v2/users/me/keys/key-old",
         "expected_statuses": {200, 204},
         "session_token": "pat-expiring-soon",
     }
-    assert seen[2]["method"] == "POST"
+    assert seen[3]["method"] == "POST"
     # The document existed before this pass: this is a rotation, not the
     # first mint, so the compose re-apply flag stays down.
     assert backend._wizard_token_minted is False
@@ -5805,6 +5816,8 @@ def test_mint_only_retires_its_own_name_and_leaves_foreign_tokens(
 
     def fake_request(**kwargs: Any) -> Any:
         seen.append(dict(kwargs))
+        if str(kwargs["path"]).endswith("/tokenconfig"):
+            return {"max_token_lifetime": 2160 * 3600 * 10**9}
         if kwargs["method"] == "GET":
             return [
                 {"id": "key-ci", "token_name": "ci-token"},
@@ -5902,3 +5915,53 @@ def test_watchdog_rewrites_the_owner_type_once_the_conversion_lands(
     document = load_coder_wizard_token(tmp_path)
     assert document is not None
     assert document.owner_login_type == "oidc"
+
+
+def test_ceiling_wait_tolerates_a_roll_then_accepts_the_raised_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Dokploy's deploy is async: the oracle answers 502 while the service
+    # rolls and only then reports the compose-shipped 2160h ceiling.
+    answers: list[Any] = [
+        coder_module._CoderHTTPError(status=502),
+        {"max_token_lifetime": 168 * 3600 * 10**9},  # old container still up
+        {"max_token_lifetime": 2160 * 3600 * 10**9},
+    ]
+
+    def fake_request(**kwargs: Any) -> Any:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    coder_module._wait_for_pat_ceiling(
+        hostname="coder.example.com",
+        session_token="pat-live",
+        required_ns=30 * 86400 * 1_000_000_000,
+        attempts=5,
+        delay_seconds=0.0,
+    )
+    assert answers == []
+
+
+def test_ceiling_wait_fails_loud_with_the_enforced_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A deliberate override below the mint's ask must surface the actual
+    # ceiling, not a bare timeout.
+    monkeypatch.setattr(
+        coder_module,
+        "_coder_request",
+        lambda **kwargs: {"max_token_lifetime": 24 * 3600 * 10**9},
+    )
+
+    with pytest.raises(coder_module.CoderError, match="max_token_lifetime=86400000000000"):
+        coder_module._wait_for_pat_ceiling(
+            hostname="coder.example.com",
+            session_token="pat-live",
+            required_ns=30 * 86400 * 1_000_000_000,
+            attempts=2,
+            delay_seconds=0.0,
+        )
