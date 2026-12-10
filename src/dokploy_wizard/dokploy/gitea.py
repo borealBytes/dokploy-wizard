@@ -18,6 +18,7 @@ responsibilities live here:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from collections.abc import Mapping
@@ -301,6 +302,7 @@ class DokployGiteaBackend:
                 notes.append(provisioner_note)
             if provisioner_ready:
                 notes.extend(self._migrate_identity_visibility())
+                notes.extend(self._ensure_casdoor_login_source())
         return (
             GiteaBootstrapState(
                 initialized=initialized,
@@ -610,6 +612,92 @@ class DokployGiteaBackend:
     def _api_token_valid(self, token: str, *, username: str) -> bool:
         status, payload = self._gitea_api("GET", "/api/v1/user", token=token)
         return status == 200 and isinstance(payload, dict) and payload.get("username") == username
+
+    def _ensure_casdoor_login_source(self) -> list[str]:
+        """Materialize the federated Casdoor login source in Gitea's own DB.
+
+        ADR 0020 rung F, measured on the box (Gitea 28.4): the compose
+        env block is NOT the mechanism — the env-to-ini transform turns
+        ``GITEA__openid-connect__casdoor__KEY`` into literal ``casdoor__KEY``
+        keys inside an unknown ``[openid-connect]`` ini section, and the login
+        page stayed bare. The version-stable door is the admin CLI — the same
+        one the account seed rides — and auth sources live in Gitea's DB, so
+        the lane converges through list + add/update. Credentials read from
+        the seed lane's ``casdoor-clients.json`` (server-adopted values).
+        """
+
+        if self._casdoor_hostname == "":
+            return []
+        from dokploy_wizard.state.store import load_casdoor_clients
+
+        document = load_casdoor_clients(self._state_dir)
+        record = (
+            None
+            if document is None
+            else next((item for item in document.clients if item.surface == "gitea"), None)
+        )
+        if record is None:
+            # Not seeded yet (pre-shared-core pass): the next apply converges.
+            return []
+        credentials = [
+            "--key",
+            record.client_id,
+            "--secret",
+            record.client_secret,
+            "--auto-discover-url",
+            f"https://{self._casdoor_hostname}/.well-known/openid-configuration",
+            "--scopes",
+            "openid",
+            "--scopes",
+            "profile",
+            "--scopes",
+            "email",
+        ]
+        listing = _gitea_cli_exec(self._compose_name, ["admin", "auth", "list"])
+        if not listing.ok:
+            return [f"Skipped Gitea federated login source: {listing.output[:160]}"]
+        source_id = _auth_source_id(listing.output, name="casdoor")
+        if source_id is None:
+            created = _gitea_cli_exec(
+                self._compose_name,
+                [
+                    "admin",
+                    "auth",
+                    "add-oauth",
+                    "--name",
+                    "casdoor",
+                    "--provider",
+                    "openidConnect",
+                    *credentials,
+                ],
+            )
+            if created.ok:
+                return ["Gitea federated login source 'casdoor' created (OpenID Connect via Casdoor)"]
+            if _cli_reports_existing(created.output):
+                return []  # racing pass created it; the update below catches up
+            return [f"Gitea federated login source could not be created: {created.output[:160]}"]
+        # Refresh rides every apply pass (silent, like the provisioner
+        # password pin): credential rotation upstream converges without a
+        # new mechanism, and --id (not --name alone) is what the update CLI
+        # demands (measured: '--id flag is missing').
+        updated = _gitea_cli_exec(
+            self._compose_name,
+            [
+                "admin",
+                "auth",
+                "update-oauth",
+                "--id",
+                str(source_id),
+                "--name",
+                "casdoor",
+                "--provider",
+                "openidConnect",
+                *credentials,
+            ],
+        )
+        if not updated.ok:
+            return [f"Gitea federated login source refresh failed: {updated.output[:160]}"]
+        return []
 
     def _migrate_identity_visibility(self) -> list[str]:
         """Flip wizard-owned accounts to private visibility (privacy default).
@@ -954,6 +1042,16 @@ def _gitea_cli_exec(service_name: str, args: list[str]) -> _CliResult:
         return _CliResult(ok=False, output=str(error))
     output = (result.stdout + result.stderr).strip()
     return _CliResult(ok=result.returncode == 0, output=output)
+
+
+def _auth_source_id(list_output: str, *, name: str) -> int | None:
+    """Row id from `gitea admin auth list` (tab-separated ID/Name/Type/Enabled)."""
+
+    for line in list_output.splitlines():
+        fields = [field.strip() for field in re.split(r"\t+", line) if field.strip()]
+        if len(fields) >= 3 and fields[0].isdigit() and fields[1].lower() == name.lower():
+            return int(fields[0])
+    return None
 
 
 def _cli_reports_existing(output: str) -> bool:

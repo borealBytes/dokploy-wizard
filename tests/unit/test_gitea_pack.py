@@ -549,7 +549,7 @@ def test_gitea_backend_rereads_the_seed_document_mid_pass(tmp_path: Path) -> Non
 
 
 def _gitea_backend(
-    tmp_path: Path, s3: object, client: object | None = None
+    tmp_path: Path, s3: object, client: object | None = None, **extra: object
 ) -> DokployGiteaBackend:
     return DokployGiteaBackend(
         api_url="https://127.0.0.1:3000",
@@ -569,6 +569,7 @@ def _gitea_backend(
         state_dir=tmp_path,
         client=client if client is not None else _ProjectsClient(),
         s3_client=s3,  # type: ignore[arg-type]
+        **extra,  # type: ignore[arg-type]
     )
 
 
@@ -1111,3 +1112,145 @@ def test_gitea_backend_rejects_off_plan_values(tmp_path: Path) -> None:
         )
     with pytest.raises(GiteaError, match="SECRET_KEY secret ref"):
         backend.ensure_application_ready(secret_key_secret_ref="wizard-stack-other-secret-key")
+
+
+# -- Dokploy backend: federated login source (ADR 0020 F) ----------------------
+
+
+def _write_gitea_client_document(tmp_path: Path) -> None:
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-09T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="gitea",
+                    app_name="app-gitea",
+                    client_id="gid",
+                    client_secret="gsecret",
+                    redirect_uris=("https://gitea.example.com/user/oauth2/casdoor/callback",),
+                ),
+            ),
+        ),
+    )
+
+
+_AUTH_HEADER = "ID\tName\tType\tEnabled"
+
+
+def _federated_cli(listing_body: str) -> ScriptedCli:
+    # The seed pass runs two CLI calls before the auth lane: the account
+    # create and the provisioner password pin (change-password). Then the
+    # auth list, then the mutation (ScriptedCli repeats the final result).
+    return ScriptedCli(
+        [
+            _CliResult(ok=True, output="admin user created"),
+            _CliResult(ok=True, output="password updated"),
+            _CliResult(ok=True, output=f"{_AUTH_HEADER}\n{listing_body}".rstrip()),
+            _CliResult(ok=True, output=""),
+        ]
+    )
+
+
+def _run_federated_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli: ScriptedCli,
+    **extra: object,
+) -> tuple[Any, list[str], _ScriptedGiteaHttp]:
+    monkeypatch.setattr(gitea_module, "_wait_for_local_https_health", lambda *a, **k: True)
+    monkeypatch.setattr(gitea_module, "_gitea_cli_exec", cli)
+    http = _ScriptedGiteaHttp()
+    http.queue(
+        "POST",
+        "/api/v1/users/clayton/tokens",
+        201,
+        {"name": "wizard-provisioner", "sha1": "prov-token-1"},
+    )
+    monkeypatch.setattr(gitea_module.urlrequest, "urlopen", http)
+    backend = _gitea_backend(tmp_path, ScriptedS3(head_script=[200]), **extra)
+    state, notes = backend.ensure_application_ready(
+        secret_key_secret_ref="wizard-stack-gitea-secret-key"
+    )
+    return state, list(notes), http
+
+
+def test_federated_login_source_is_created_when_gitea_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The compose env block alone is INERT on the deployed Gitea 28.4 (the
+    env-to-ini transform lands the keys in an unknown section — measured on
+    the box); the login source must be materialized through the admin CLI."""
+    _write_gitea_client_document(tmp_path)
+    cli = _federated_cli("2\tforgejo-oauth\tOAuth2\ttrue")
+
+    state, notes, _http = _run_federated_pass(
+        tmp_path,
+        monkeypatch,
+        cli,
+        casdoor_hostname="auth.example.com",
+        oidc_env={"GITEA__openid-connect__casdoor__CLIENT_ID": "gid"},
+    )
+    assert state.provisioner_ready is True
+    add = next(call for call in cli.calls if call[:3] == ["admin", "auth", "add-oauth"])
+    assert add[add.index("--name") + 1] == "casdoor"
+    assert add[add.index("--provider") + 1] == "openidConnect"
+    assert add[add.index("--key") + 1] == "gid"
+    assert add[add.index("--secret") + 1] == "gsecret"
+    assert (
+        add[add.index("--auto-discover-url") + 1]
+        == "https://auth.example.com/.well-known/openid-configuration"
+    )
+    assert any("federated login source 'casdoor' created" in note for note in notes)
+
+
+def test_federated_login_source_refreshes_in_place_silently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing casdoor row converges through update-oauth --id (the CLI
+    refuses --name-only updates — measured '--id flag is missing') and the
+    refresh is silent, like the provisioner password pin."""
+    _write_gitea_client_document(tmp_path)
+    cli = _federated_cli("1\tcasdoor\tOAuth2\ttrue")
+
+    _state, notes, _http = _run_federated_pass(
+        tmp_path,
+        monkeypatch,
+        cli,
+        casdoor_hostname="auth.example.com",
+        oidc_env={"GITEA__openid-connect__casdoor__CLIENT_ID": "gid"},
+    )
+    update = next(call for call in cli.calls if call[:3] == ["admin", "auth", "update-oauth"])
+    assert update[update.index("--id") + 1] == "1"
+    assert update[update.index("--key") + 1] == "gid"
+    assert not any("login source" in note for note in notes)
+    assert not any(call[:3] == ["admin", "auth", "add-oauth"] for call in cli.calls)
+
+
+def test_federated_login_source_lane_skips_on_local_only_boxes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CASDOOR_ENABLED=0 boxes must not see an auth-source CLI call."""
+    _write_gitea_client_document(tmp_path)
+    cli = ScriptedCli([_CliResult(ok=True, output="admin user created")])
+
+    _run_federated_pass(tmp_path, monkeypatch, cli)
+    assert not any(call[1:2] == ["auth"] for call in cli.calls)
+
+
+def test_federated_login_source_waits_for_the_seed_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Federated plan but no document yet (pre-seed pass): no CLI auth calls,
+    no notes — the next apply converges."""
+    cli = _federated_cli("")
+    _state, notes, _http = _run_federated_pass(
+        tmp_path,
+        monkeypatch,
+        cli,
+        casdoor_hostname="auth.example.com",
+        oidc_env={"GITEA__openid-connect__casdoor__CLIENT_ID": "gid"},
+    )
+    assert not any(call[:3] == ["admin", "auth", "add-oauth"] for call in cli.calls)
+    assert not any("login source" in note for note in notes)
