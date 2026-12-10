@@ -1522,6 +1522,43 @@ def _wizard_token_expiring(document: object) -> bool:
     return remaining < _CODER_WIZARD_TOKEN_REMINT_WINDOW_SECONDS
 
 
+def _delete_wizard_named_tokens(
+    *,
+    hostname: str,
+    session_token: str,
+    login: str,
+) -> None:
+    """Retire any existing token named `dokploy-wizard` before re-minting.
+
+    Measured at the v2.39.4 router: token names are unique per user
+    (`UniqueIndexAPIKeyName` answers 409 on collision), so rotation is
+    delete-then-create. `DELETE /api/v2/users/{user}/keys/{keyid}` answers
+    204 with no body; the list route rides the same subtree.
+    """
+    listed = _coder_request(
+        hostname=hostname,
+        method="GET",
+        path=f"/api/v2/users/{parse.quote(login, safe='')}/keys/tokens",
+        session_token=session_token,
+    )
+    rows = listed if isinstance(listed, list) else []
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("token_name") or "") != (
+            CODER_WIZARD_TOKEN_LABEL
+        ):
+            continue
+        key_id = str(row.get("id") or "")
+        if key_id == "":
+            continue
+        _coder_request(
+            hostname=hostname,
+            method="DELETE",
+            path=f"/api/v2/users/{parse.quote(login, safe='')}/keys/{key_id}",
+            expected_statuses={200, 204},
+            session_token=session_token,
+        )
+
+
 def _mint_coder_wizard_token(
     *,
     hostname: str,
@@ -1530,20 +1567,26 @@ def _mint_coder_wizard_token(
 ) -> CoderWizardTokenDocument:
     """Create the wizard's personal API token over a live admin session.
 
-    `POST /api/v2/users/{user}/pattern` is Coder's mint verb at v2.39.4
-    (the same one `coder tokens create` rides); the response carries the key
-    under `key`. Lifetime stays under the server's default
-    CODER_MAX_TOKEN_LIFETIME (8640h), so the deploy never needs to raise it.
+    `POST /api/v2/users/{user}/keys/tokens` is Coder's PAT mint at v2.39.4
+    (coderd/apikey.go — the verb `coder tokens create` rides; the `/pattern`
+    route is NEWER Coder and 404s here, box-measured on the first flip).
+    Request spelling at the tag (codersdk/apikey.go): `token_name` for the
+    label, `lifetime` as a Go duration — i.e. whole nanoseconds (30d =
+    2.592e15, exact in float64 JSON). The response carries the key under
+    `key`. Lifetime stays under the owner max-token gate (default 8760h), so
+    the deploy never needs a flag bump; a same-name leftover is retired
+    first because names are unique per user (409 on collision).
     """
+    _delete_wizard_named_tokens(hostname=hostname, session_token=session_token, login=login)
     from dokploy_wizard.state.models import STATE_FORMAT_VERSION, CoderWizardTokenDocument
 
     response = _coder_request(
         hostname=hostname,
         method="POST",
-        path=f"/api/v2/users/{parse.quote(login, safe='')}/pattern",
+        path=f"/api/v2/users/{parse.quote(login, safe='')}/keys/tokens",
         payload={
-            "name": CODER_WIZARD_TOKEN_LABEL,
-            "lifetime_seconds": CODER_WIZARD_TOKEN_LIFETIME_SECONDS,
+            "token_name": CODER_WIZARD_TOKEN_LABEL,
+            "lifetime": CODER_WIZARD_TOKEN_LIFETIME_SECONDS * 1_000_000_000,
         },
         expected_statuses={200, 201},
         session_token=session_token,
@@ -1566,19 +1609,24 @@ def _mint_coder_wizard_token(
 def _coder_password_auth_enabled(*, hostname: str) -> bool:
     """True unless the server itself reports password login switched off.
 
-    `GET /api/v2/users/login-type` is Coder's unauthenticated capability
-    door (userauth.go at v2.39.4 answers enabled = !DisablePasswordAuth).
-    Anything other than a clean `enabled: false` — including a request miss
-    — keeps the historical behavior: skipping the align lane on an unknowable
-    oracle is as much a guess as aligning on one.
+    `GET /api/v2/users/auth` is Coder's UNAUTHENTICATED capability door
+    (userauth.go at v2.39.4:814 answers password.enabled = !DisablePasswordAuth
+    — the /users/{user}/login-type route nearby is per-user and needs a
+    session, so it cannot serve a lane that may have lost the password door).
+    Anything other than a clean `password.enabled: false` — including a
+    request miss — keeps the historical behavior: skipping the align lane on
+    an unknowable oracle is as much a guess as aligning on one.
     """
     try:
         response = _coder_request(
-            hostname=hostname, method="GET", path="/api/v2/users/login-type"
+            hostname=hostname, method="GET", path="/api/v2/users/auth"
         )
     except Exception:  # noqa: BLE001 - capability probes default to old behavior
         return True
-    return bool(response.get("enabled", True))
+    password = response.get("password")
+    if not isinstance(password, dict):
+        return True
+    return bool(password.get("enabled", True))
 
 
 def _coder_login(*, hostname: str, email: str, password: str) -> str:

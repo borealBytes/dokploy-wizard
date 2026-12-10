@@ -293,3 +293,21 @@ Dokploy itself stays local-auth: the door needs an anchor that is not the
 door.
 
 Pending box measurements live as the ledger in the work spec's §H.
+
+### Box-measured correction (same day, first flip attempt)
+
+The first `CASDOOR_FRONT_DOOR=1` modify crashed exactly where doctrine says
+crashes are cheap: before any Coder render, phase-fenced, flag still deferred
+(nothing locked). Two endpoint claims above were WRONG at the pin and are now
+code-verified at the tag:
+
+- The PAT mint is `POST /api/v2/users/{user}/keys/tokens` (coderd/apikey.go +
+  the router's `/keys` subtree); `/pattern` is NEWER Coder and answered the
+  404 that failed the pass. Request spelling per codersdk/apikey.go:
+  `token_name` and `lifetime` as Go-duration **nanoseconds**. Token names are
+  unique per user (409 on collision), so rotation is list→DELETE→POST.
+- The unauthenticated capability door is `GET /api/v2/users/auth`
+  (userauth.go:814: `password.enabled = !DisablePasswordAuth`). The nearby
+  `/users/{user}/login-type` is per-user, needs a session, and answers
+  a different question — a lane that may have lost the password door cannot
+  interrogate it. Align-lane semantics are unchanged.

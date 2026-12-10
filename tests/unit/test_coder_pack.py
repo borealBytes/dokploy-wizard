@@ -5640,21 +5640,27 @@ def test_session_token_mints_the_wizard_pat_under_front_door(
 
     calls: list[dict[str, object]] = []
 
-    def fake_request(**kwargs: object) -> dict[str, object]:
+    def fake_request(**kwargs: Any) -> Any:
         calls.append(dict(kwargs))
+        if kwargs["method"] == "GET":
+            return []  # token list: no same-name leftover
         return {"key": "pat-minted-token"}
 
     monkeypatch.setattr(coder_module, "_coder_request", fake_request)
 
     assert backend._coder_session_token() == "pat-minted-token"
-    # The mint rides the still-live password session, at Coder's pattern
-    # endpoint, under the label that makes it findable in the UI.
-    assert calls[0]["method"] == "POST"
-    assert calls[0]["path"] == "/api/v2/users/admin/pattern"
-    assert calls[0]["session_token"] == "session-password"
-    assert calls[0]["payload"] == {
-        "name": "dokploy-wizard",
-        "lifetime_seconds": coder_module.CODER_WIZARD_TOKEN_LIFETIME_SECONDS,
+    # The mint rides the still-live password session at the PINNED lane:
+    # list (retire leftovers) then POST keys/tokens, under the label that
+    # makes it findable in the UI. `/pattern` is newer Coder and 404s here
+    # (measured on the first flip).
+    assert calls[0]["method"] == "GET"
+    assert calls[0]["path"] == "/api/v2/users/admin/keys/tokens"
+    assert calls[1]["method"] == "POST"
+    assert calls[1]["path"] == "/api/v2/users/admin/keys/tokens"
+    assert calls[1]["session_token"] == "session-password"
+    assert calls[1]["payload"] == {
+        "token_name": "dokploy-wizard",
+        "lifetime": coder_module.CODER_WIZARD_TOKEN_LIFETIME_SECONDS * 1_000_000_000,
     }
     # The fresh flag tells `ensure_application_ready` to re-apply the compose
     # in THIS pass — the front-door posture converges in one modify.
@@ -5729,14 +5735,28 @@ def test_session_token_rotates_an_expiring_document_over_its_own_session(
     monkeypatch.setattr(coder_module, "_coder_login", login_never)
     seen: list[dict[str, object]] = []
 
-    def fake_request(**kwargs: object) -> dict[str, object]:
+    def fake_request(**kwargs: Any) -> Any:
         seen.append(dict(kwargs))
+        if kwargs["method"] == "GET":
+            return [{"id": "key-old", "token_name": "dokploy-wizard"}]
+        if kwargs["method"] == "DELETE":
+            return {}
         return {"key": "pat-rotated-token"}
 
     monkeypatch.setattr(coder_module, "_coder_request", fake_request)
 
     assert backend._coder_session_token() == "pat-rotated-token"
-    assert seen[0]["session_token"] == "pat-expiring-soon"
+    # Token names are unique per user at the pin (409 on collision), so the
+    # rotation must be delete-then-create over the old token's own session.
+    assert seen[0]["method"] == "GET"
+    assert seen[1] == {
+        "hostname": "coder.example.com",
+        "method": "DELETE",
+        "path": "/api/v2/users/admin/keys/key-old",
+        "expected_statuses": {200, 204},
+        "session_token": "pat-expiring-soon",
+    }
+    assert seen[2]["method"] == "POST"
     # The document existed before this pass: this is a rotation, not the
     # first mint, so the compose re-apply flag stays down.
     assert backend._wizard_token_minted is False

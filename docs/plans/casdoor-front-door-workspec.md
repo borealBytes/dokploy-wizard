@@ -428,3 +428,9 @@ posture is one operator env line and reversible.
   `gitea admin auth update-oauth --id <id> --source-link casdoor …`.
 - Still owed live after the flag deploys: #1 (Coder no-`code` 302), #4–#6,
   #12–#14.
+
+- First-flip correction (box, same day): §A/§G's `POST /users/{me}/pattern`
+  is newer-Coder; at the pin the mint is `POST /users/{user}/keys/tokens`
+  with `token_name` + nanosecond `lifetime`, and the capability door is
+  `GET /users/auth` (password.enabled), not the per-user `login-type`.
+  Implemented exactly so; see the ADR 0020 correction note.
