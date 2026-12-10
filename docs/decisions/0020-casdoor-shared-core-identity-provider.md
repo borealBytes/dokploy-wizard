@@ -619,3 +619,22 @@ single-phase resume every pass. Fixed by threading `state_dir` through
 `validate_preserved_phases` → `_validate_phase` → the probe (and the engine's
 preserved-phase mirror); test-pinned that the probe now receives it. Box
 answer owed: the next modify must finally read `"mode": "noop"`.
+
+### Correction 11: the workspace tea lane minted at the wrong door — CLI auto-auth never landed
+
+The directive that a person's workspace be born signed in to `tea` shipped in
+the template's identity lane, but the box proved the last step dead: the
+workspace's `/tmp/gitea-identity.log` records `gitea token mint refused
+(HTTP 405); cli auto-auth skipped`, the binary is absent, and
+`~/.config/tea/` never appears. Cause: the lane POSTs `/api/v1/users/tokens`
+— the *app-token* family, 405 for this shape at Gitea 28.4 — while the
+proven gitea-phase minter (and every working token in the stack) uses the
+*username-scoped* route `POST /api/v1/users/{login}/tokens`, which 201s with
+the raw secret in `sha1`. Fixed: the lane now mints through the username
+door with **admin basic** (the deployer's login, whose password the gitea
+phase pins every pass), so a person's personal-password drift can never
+starve it; a 409 stale row is replaced **by name** (the route's delete key is
+the name, and a raw token shows exactly once at creation). Box answer owed:
+after a coder-phase push + workspace rebuild, `tea repos list` must work
+with zero setup, and the operator's private-repo + team-collaborator battery
+must go all green.

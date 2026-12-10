@@ -1520,17 +1520,26 @@ if host and isinstance(repo, dict) and repo.get("empty"):
 #    on its own either way.
 if host:
     token_name = "wizard-" + title
-    status, tokens = call("GET", "/api/v1/users/tokens", owner_basic)
-    for row in (tokens if isinstance(tokens, list) else []):
-        if isinstance(row, dict) and row.get("name") == token_name:
-            call("DELETE", "/api/v1/users/tokens/%s" % row.get("id"), owner_basic)
-    status, minted = call(
-        "POST", "/api/v1/users/tokens", owner_basic,
-        {"name": token_name, "scopes": ["write:repository", "read:user"]},
-    )
+    # Box-measured (Gitea 28.4, workspace /tmp/gitea-identity.log): the
+    # unscoped /users/tokens family is app-token territory and answers 405
+    # to this POST; the legacy-token door is the username-scoped route,
+    # which 201s with the raw secret in `sha1` — the exact shape the gitea
+    # phase uses for its own provisioner key. Admin basic (deployer login,
+    # password pinned every pass) mints for anyone, so a person's
+    # personal-password drift can never starve the CLI lane. A 409 is a
+    # stale row from a lost config (rebuilt home volume): the raw value
+    # showed exactly once at creation, so replace by name, don't trust.
+    admin_login = os.environ.get("DOKPLOY_GT_ADMIN_LOGIN", "").strip() or login
+    admin_basic = "Basic " + base64.b64encode((admin_login + ":" + password).encode()).decode()
+    mint_body = {"name": token_name, "scopes": ["write:repository", "read:user"]}
+    token_path = "/api/v1/users/" + user_path + "/tokens"
+    status, minted = call("POST", token_path, admin_basic, mint_body)
+    if status == 409:
+        call("DELETE", token_path + "/" + urllib.parse.quote(token_name, safe=""), admin_basic)
+        status, minted = call("POST", token_path, admin_basic, mint_body)
     secret = ""
     if isinstance(minted, dict):
-        secret = str(minted.get("sha1Token") or minted.get("token") or "")
+        secret = str(minted.get("sha1") or "")
     if status in (200, 201) and secret:
         tea_dir = os.path.expanduser("~/.config/tea")
         os.makedirs(tea_dir, exist_ok=True)
