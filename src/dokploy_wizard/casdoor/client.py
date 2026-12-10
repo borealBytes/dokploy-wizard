@@ -121,8 +121,11 @@ class CasdoorClient:
         return self._get_optional("/api/get-organization", name=name)
 
     def get_application(self, name: str) -> dict[str, Any] | None:
-        # Application names carry the literal `app-` prefix (the built-in is
-        # `app-built-in`), so the id is the name as given.
+        # Box-measured (v4.35.0): the server normalizes EVERY application
+        # row's owner to "admin" on add — the body's owner is ignored — so
+        # consumer apps read back at admin/<name> exactly like the built-in.
+        # The login/signup scope is the row's `organization` field, not the
+        # owner; that is what the add-user gate checks.
         return self._get_optional("/api/get-application", name=name)
 
     def get_user(self, organization: str, name: str) -> dict[str, Any] | None:
@@ -148,42 +151,79 @@ class CasdoorClient:
     def add_organization(self, organization: Mapping[str, Any]) -> None:
         self._write("/api/add-organization", organization)
 
-    def update_organization(self, organization: Mapping[str, Any]) -> None:
-        self._write("/api/update-organization", organization)
+    def update_organization(self, name: str, organization: Mapping[str, Any]) -> None:
+        # Keyed by the QUERY id (measured: a full-row body without it still
+        # answers 'the ID: "" is invalid' — org rows have no id FIELD, the id
+        # is owner/name and only the query carries it), and the body must
+        # echo the LIVE row: sparse bodies drop omitted relations (the
+        # applications list). Callers pass the merged row.
+        self._write_update("/api/update-organization", f"admin/{name}", organization)
 
     def add_application(self, application: Mapping[str, Any]) -> None:
         self._write("/api/add-application", application)
 
-    def update_application(self, application: Mapping[str, Any]) -> None:
-        self._write("/api/update-application", application)
+    def update_application(self, name: str, application: Mapping[str, Any]) -> None:
+        # Query-id-keyed (admin/<name> — the server-stamped owner), live-row-
+        # echoed: sparse bodies drop omitted relations (measured on the box).
+        self._write_update("/api/update-application", f"admin/{name}", application)
 
     def add_user(self, user: Mapping[str, Any]) -> None:
         self._write("/api/add-user", user)
 
     def update_user(self, user: Mapping[str, Any]) -> None:
-        # Casdoor's UpdateUser is a partial-update route: it applies exactly
-        # the fields listed in an `columns` query parameter (measured shape:
-        # /api/update-user/<field>?id=<org>/<user>; to confirm at checklist 6,
-        # where a wrong field list would silently drop the update).
-        self._write("/api/update-user", user)
-
-    def set_user_field(self, *, organization: str, name: str, field: str, value: Any) -> None:
-        """One-field partial update against the documented ``/api/update-user/<field>`` lane."""
-
+        # Full-row update, query-id-keyed like every other update at the pin.
+        # Box-measured trap: WITHOUT a `columns` query the route answers "ok"
+        # and applies NOTHING; the columns list names the body fields to
+        # write (password edits also need passwordType to land with them).
+        owner = str(user.get("owner", ""))
+        name = str(user.get("name", ""))
+        columns = ",".join(
+            key
+            for key in user
+            if key not in {"owner", "name", "id", "createdTime", "updatedTime"}
+        )
         self._call(
             "POST",
-            f"/api/update-user/{parse.quote(field, safe='')}",
-            payload={
-                "id": f"{organization}/{name}",
-                field: value,
-            },
+            "/api/update-user",
+            query={"id": f"{owner}/{name}", "columns": columns},
+            payload=dict(user),
+        )
+
+    def delete_application(self, row: Mapping[str, Any]) -> None:
+        # Delete routes read the body row (measured: a query-keyed POST with
+        # no body answers 'invalid JSON: unexpected end of JSON input').
+        self._write("/api/delete-application", row)
+
+    def set_user_field(self, *, organization: str, name: str, field: str, value: Any) -> None:
+        """One-field partial update against the ``columns`` lane of update-user.
+
+        Box-measured (v4.35.0): the field-suffixed route ``/api/update-user/<field>``
+        does NOT exist at the pin ("the API ... does not exist, see /swagger"), and a
+        full-row update WITHOUT the ``columns`` query answers "ok" while applying
+        NOTHING (measured twice: the seeded password never moved). The real lane is
+        ``POST /api/update-user?id=<owner>/<name>&columns=<a,b>`` with those fields on
+        the body row; "Affected"/"Unaffected" is the honest signal.
+        """
+
+        columns = f"{field},passwordType" if field == "password" else field
+        body: dict[str, Any] = {"owner": organization, "name": name, field: value}
+        if field == "password":
+            body["passwordType"] = "bcrypt"
+        self._call(
+            "POST",
+            "/api/update-user",
+            query={"id": f"{organization}/{name}", "columns": columns},
+            payload=body,
         )
 
     def add_provider(self, provider: Mapping[str, Any]) -> None:
         self._write("/api/add-provider", provider)
 
     def update_provider(self, provider: Mapping[str, Any]) -> None:
-        self._write("/api/update-provider", provider)
+        # Query-id-keyed like every update at the pin.
+        owner = str(provider.get("owner", ""))
+        name = str(provider.get("name", ""))
+        self._write_update("/api/update-provider", f"{owner}/{name}", provider)
 
     # -- plumbing ------------------------------------------------------------
 
@@ -203,6 +243,11 @@ class CasdoorClient:
 
     def _write(self, path: str, body: Mapping[str, Any]) -> None:
         self._call("POST", path, payload=dict(body))
+
+    def _write_update(self, path: str, row_id: str, body: Mapping[str, Any]) -> None:
+        # Update routes read the target id from the query (measured: an update
+        # POST without it answers 'the ID: "" is invalid').
+        self._call("POST", path, query={"id": row_id}, payload=dict(body))
 
     def _call(
         self,
@@ -253,11 +298,14 @@ class CasdoorClient:
 
 
 def _id_query(parts: Mapping[str, str]) -> dict[str, str]:
-    # Organizations and applications are addressed by bare name; users,
-    # providers, and certs by owner/name (Casdoor's id convention).
+    # Box-measured (v4.35.0, openmerge.me 2026-12-09): every id is
+    # "owner/name". Organizations and applications live under the literal
+    # owner "admin" (the built-in rows read back as admin/built-in and
+    # admin/app-built-in; server-stamped owner on create too); users,
+    # providers, and certs carry their explicit owner.
     if "owner" in parts:
         return {"id": f"{parts['owner']}/{parts['name']}"}
-    return {"id": parts["name"]}
+    return {"id": f"admin/{parts['name']}"}
 
 
 def _is_not_found(error_value: CasdoorResponseError) -> bool:

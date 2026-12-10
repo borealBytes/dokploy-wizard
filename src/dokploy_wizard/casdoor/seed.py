@@ -14,16 +14,21 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
+
+import bcrypt
 
 BUILTIN_ORG = "built-in"
 
 
+# runtime_checkable: the identity lanes duck-check an injected object
+# (isinstance on a member-presence protocol) before driving it.
+@runtime_checkable
 class CasdoorApi(Protocol):
     """The subset of :class:`CasdoorClient` the seed lane drives."""
 
     def get_organization(self, name: str) -> dict[str, Any] | None: ...
-    def update_organization(self, organization: Mapping[str, Any]) -> None: ...
+    def update_organization(self, name: str, organization: Mapping[str, Any]) -> None: ...
     def add_organization(self, organization: Mapping[str, Any]) -> None: ...
     def get_user(self, organization: str, name: str) -> dict[str, Any] | None: ...
     def add_user(self, user: Mapping[str, Any]) -> None: ...
@@ -31,13 +36,14 @@ class CasdoorApi(Protocol):
     def list_users(self, organization: str) -> tuple[dict[str, Any], ...]: ...
     def get_application(self, name: str) -> dict[str, Any] | None: ...
     def add_application(self, application: Mapping[str, Any]) -> None: ...
-    def update_application(self, application: Mapping[str, Any]) -> None: ...
+    def update_application(self, name: str, application: Mapping[str, Any]) -> None: ...
     def get_provider(self, owner: str, name: str) -> dict[str, Any] | None: ...
     def add_provider(self, provider: Mapping[str, Any]) -> None: ...
     def update_provider(self, provider: Mapping[str, Any]) -> None: ...
     def get_cert(self, owner: str, name: str = ...) -> dict[str, Any] | None: ...
 
 
+@runtime_checkable
 class CasdoorRuntimeApi(CasdoorApi, Protocol):
     """:class:`CasdoorApi` plus the auth surface the shared-core lane drives."""
 
@@ -128,22 +134,28 @@ def login_from_email(email: str) -> str:
 
 
 def desired_organization(config: CasdoorSeedConfig) -> dict[str, Any]:
+    # Box-measured at the pin (openmerge.me, v4.35.0, 2026-12-09): the org row
+    # carries NO signup switch — v4 moved signup to the application
+    # (enableSignUp / disableSelfSignup below) — and no verified-email
+    # toggle; verification lives on the user row (emailVerified, honored at
+    # every surface's adoption doctrine). passwordOptions is the measured
+    # complexity policy field; the ADR's policy lands as ["AtLeast6"].
     return {
+        "owner": "admin",
         "name": config.organization,
         "displayName": config.display_name,
         "websiteUrl": config.origin,
-        # S-5: self-signup stays OFF — accounts arrive through the wizard's
-        # lanes, not the open door. Field spelling (enableSignup) is the
-        # PENDING-VPS item at checklist 5: the console labels it "Sign up",
-        # and if the API field differs this is the one-line fix.
-        "enableSignup": False,
-        # Admin-created accounts must carry verified emails (the verified-email
-        # adoption doctrine at every surface).
-        "enableVerifiedEmail": True,
         "passwordType": "bcrypt",
+        "passwordOptions": ["AtLeast6"],
         "countryCodes": ["1"],
         "initScore": 2000,
     }
+
+
+def _bcrypt_digest(password: str) -> str:
+    """Real bcrypt digest for seeded user rows (v4.35.0 verbatim-store)."""
+
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
 
 
 def desired_admin_user(config: CasdoorSeedConfig) -> dict[str, Any]:
@@ -166,12 +178,17 @@ def _desired_person(
         "displayName": login,
         "email": email,
         "emailVerified": True,
-        "type": "admin" if admin else "normal",
+        # Measured: every user row is type "normal-user"; the console role is
+        # the isAdmin flag, not the type field.
+        "type": "normal-user",
         "passwordType": "bcrypt",
-        # Casdoor hashes a password it receives as plaintext when passwordType
-        # is bcrypt (measured shape at checklist 6); an already-hashed value is
-        # stored as-is, so reseeding never double-hashes.
-        "password": password,
+        # Measured (openmerge.me, v4.35.0, 2026-12-09): with passwordType
+        # "bcrypt" Casdoor stores the `password` field VERBATIM as the hash —
+        # a plaintext seed answers every later login with `wrong-password`
+        # (the console error the operator hit on clayton). The lane hashes
+        # here, so the stored digest is real bcrypt, matching the org's
+        # declared type.
+        "password": _bcrypt_digest(password),
         "isAdmin": admin,
         "properties": {"managed-by": "dokploy-wizard"},
     }
@@ -186,33 +203,66 @@ def desired_application(
 ) -> dict[str, Any]:
     social_rows = [
         # The per-app provider rows are what renders the social buttons on the
-        # sign-in page (rule "Last" = after password login, never replacing it).
-        {"name": social.provider_name, "rule": "Last", "provider": social.provider_name}
+        # sign-in page (rule "Last" = after password login, never replacing
+        # it). Shape measured from the live built-in app: the row carries the
+        # provider object, not a bare name.
+        {
+            "owner": config.organization,
+            "name": social.provider_name,
+            "canSignUp": False,
+            "canSignIn": True,
+            "canUnlink": True,
+            "bindingRule": None,
+            "countryCodes": None,
+            "prompted": False,
+            "signupGroup": "",
+            "rule": "Last",
+            "skipMfa": False,
+            "provider": {"owner": config.organization, "name": social.provider_name},
+        }
         for social in config.social
     ]
     return {
+        # Live-measured: consumer apps are OWNED by their organization — the
+        # owner doubles as the signup gate's lookup ("users can only be added
+        # after an application is created in it"), and the built-in app shows
+        # the same owner==organization convention (admin/app-built-in). The
+        # email provider row alone stays admin-owned (shared infrastructure).
+        "owner": config.organization,
         "name": f"app-{client.surface}",
-        "organization": "admin",
+        "organization": config.organization,
         "displayName": f"{client.surface.title()} (dokploy-wizard)",
         "logo": "",
         "homepageUrl": config.origin,
+        "category": "Login",
         # PKCE + code flow only: the exact posture every consumer surface
-        # (Coder, Gitea, FileX, LiteLLM) speaks natively.
-        "clientID": client_id,
+        # (Coder, Gitea, FileX, LiteLLM) speaks natively. Key spelling
+        # measured from the live built-in row: clientId (lowercase d).
+        "clientId": client_id,
         "clientSecret": client_secret,
         "redirectUris": list(client.redirect_uris),
         "grantTypes": ["authorization_code", "refresh_token"],
         "responseTypes": ["code"],
         "tokenFormat": "JWT",
         "tokenFields": ["name", "email", "groups"],
+        # S-5 at its measured home: signup lives on the application in v4 —
+        # self-signup OFF, the wizard's lanes are the only door.
+        "enableSignUp": False,
+        "disableSelfSignup": True,
         # Affiliate apps share the single-sign-on state across surfaces: one
         # login at auth.<root>, every surface adopts the session.
-        "affiliates": [f"app-{other.surface}" for other in config.clients if other.surface != client.surface],
+        "affiliates": [
+            f"app-{other.surface}" for other in config.clients if other.surface != client.surface
+        ],
         "enableAutoSignin": bool(social_rows),
         "providers": social_rows,
-        "orgTypes": ["None", "Organization"],
-        "organizationTypes": ["All"],
-        "signinMethods": ["Password", "Email", "Code"],
+        # signinMethods is a list of {name, displayName, rule} objects at the
+        # pin (measured), and the email-OTP method is spelled exactly
+        # "Verification code" — the old flat-string list answered shape errors.
+        "signinMethods": [
+            {"name": "Password", "displayName": "Password", "rule": "All"},
+            {"name": "Verification code", "displayName": "Verification code", "rule": "All"},
+        ],
     }
 
 
@@ -225,15 +275,15 @@ def desired_email_provider(smtp: CasdoorSmtp) -> dict[str, Any]:
         "type": "Self",
         "method": "SMTP",
         "clientSecret": smtp.password,
-        "host": smtp.host_port,
-        "title": smtp.from_address.split("@", 1)[0],
+        "host": smtp.host,
         "port": smtp.port,
+        "title": smtp.from_address.split("@", 1)[0],
         "disableSsl": False,
-        "enable": True,
-        # `user` spells the SMTP username on Casdoor's Email provider rows
-        # (PENDING-VPS checklist 7: confirm the field name against the pinned
-        # image before trusting an invite email).
-        "user": smtp.username,
+        # Measured: there is no `user` field on the provider row — the SMTP
+        # username rides clientId (Casdoor's Email provider convention) — and
+        # v4 replaced the enable bool with `state`.
+        "clientId": smtp.username,
+        "state": "Active",
     }
 
 
@@ -248,7 +298,7 @@ def desired_social_provider(social: CasdoorSocial, config: CasdoorSeedConfig) ->
         "type": social.kind,
         "clientId": social.client_id,
         "clientSecret": social.client_secret,
-        "enable": True,
+        "state": "Active",
     }
 
 
@@ -272,29 +322,79 @@ def seed_casdoor(api: CasdoorApi, config: CasdoorSeedConfig) -> CasdoorSeedResul
         # Post-Contabo doctrine (S-6): the crown jewel gets 2FA first. The
         # org-level enrollment prompt covers admins; the console itself stays
         # behind Access OTP regardless (checklist 8 records the enrollment UX).
-        organization["enableMfa"] = True
+        # Measured: the org row has no enableMfa toggle — Required-rule items
+        # ARE the enforcement.
         organization["mfaItems"] = [
             {"name": "Email", "rule": "Required"},
             {"name": "TOTP", "rule": "Required"},
         ]
     existing_org = api.get_organization(config.organization)
-    if existing_org is None:
+    org_created = existing_org is None
+    if org_created:
         api.add_organization(organization)
         notes.append(f"organization '{config.organization}' created")
         created = True
-    else:
-        changed = {
-            key: value
-            for key, value in organization.items()
-            if key in {"displayName", "websiteUrl", "enableSignup", "enableVerifiedEmail", "enableMfa", "mfaItems"}
-            and existing_org.get(key) != value
-        }
-        if changed:
-            api.update_organization({"name": config.organization, "id": config.organization, **changed})
-            notes.append(
-                "organization corrected: " + ", ".join(sorted(str(key) for key in changed))
-            )
+        existing_org = organization
+
+    credentials: list[CasdoorClientCredentials] = []
+    # Applications BEFORE people, live-measured: Casdoor refuses add-user into
+    # an organization whose name no application carries yet ("users can only
+    # be added after an application is created in it"). The org<->app link is
+    # the app row's `organization` field, NOT the org row's `applications`
+    # list — that field is computed and drops client writes (measured). App
+    # rows live in the admin owner namespace like the built-in (the server
+    # normalizes the body owner to "admin" on add, also measured); the
+    # wizard's rows are still named app-<surface> and carry
+    # organization=<stack org>, which is the gate the signup check reads.
+    for client in config.clients:
+        client_id = derived_secret(f"casdoor-client-id-{client.surface}")
+        client_secret = derived_secret(f"casdoor-client-secret-{client.surface}")
+        application = desired_application(
+            client, config, client_id=client_id, client_secret=client_secret
+        )
+        existing = api.get_application(application["name"])
+        if existing is None:
+            api.add_application(application)
+            notes.append(f"client '{client.surface}' created ({len(client.redirect_uris)} redirect uri/s)")
             created = True
+            credentials.append(
+                CasdoorClientCredentials(
+                    surface=client.surface,
+                    app_name=application["name"],
+                    client_id=client_id,
+                    client_secret=client_secret,
+                    redirect_uris=tuple(client.redirect_uris),
+                )
+            )
+            continue
+        # Server-wins adoption (rung-B doctrine): the values Casdoor carries
+        # are the values consumers must use, recorded in state. Only redirect
+        # URIs converge toward the wizard's desired list — they are config,
+        # not credentials.
+        server_id = str(existing.get("clientId") or client_id)
+        server_secret = str(existing.get("clientSecret") or client_secret)
+        current_uris = [str(uri) for uri in (existing.get("redirectUris") or [])]
+        wanted = [str(uri) for uri in application["redirectUris"]]
+        if sorted(set(wanted) - set(current_uris)) or any(
+            existing.get(key) != application[key]
+            for key in ("grantTypes", "responseTypes", "tokenFormat")
+            if key in existing
+        ):
+            api.update_application(
+                application["name"],
+                {**existing, **application, "clientId": server_id, "clientSecret": server_secret},
+            )
+            notes.append(f"client '{client.surface}' redirects/signin corrected")
+            created = True
+        credentials.append(
+            CasdoorClientCredentials(
+                surface=client.surface,
+                app_name=application["name"],
+                client_id=server_id,
+                client_secret=server_secret,
+                redirect_uris=tuple(wanted),
+            )
+        )
 
     admin = desired_admin_user(config)
     if api.get_user(config.organization, config.admin_login) is None:
@@ -324,54 +424,6 @@ def seed_casdoor(api: CasdoorApi, config: CasdoorSeedConfig) -> CasdoorSeedResul
         notes.append(f"{people_added} declared collaborator(s) carried into the roster")
         created = True
 
-    credentials: list[CasdoorClientCredentials] = []
-    for client in config.clients:
-        client_id = derived_secret(f"casdoor-client-id-{client.surface}")
-        client_secret = derived_secret(f"casdoor-client-secret-{client.surface}")
-        application = desired_application(
-            client, config, client_id=client_id, client_secret=client_secret
-        )
-        existing = api.get_application(application["name"])
-        if existing is None:
-            api.add_application(application)
-            notes.append(f"client '{client.surface}' created ({len(client.redirect_uris)} redirect uri/s)")
-            created = True
-            credentials.append(
-                CasdoorClientCredentials(
-                    surface=client.surface,
-                    app_name=application["name"],
-                    client_id=client_id,
-                    client_secret=client_secret,
-                    redirect_uris=tuple(client.redirect_uris),
-                )
-            )
-            continue
-        # Server-wins adoption (rung-B doctrine): the values Casdoor carries
-        # are the values consumers must use, recorded in state. Only redirect
-        # URIs converge toward the wizard's desired list — they are config,
-        # not credentials.
-        server_id = str(existing.get("clientID") or client_id)
-        server_secret = str(existing.get("clientSecret") or client_secret)
-        current_uris = [str(uri) for uri in (existing.get("redirectUris") or [])]
-        wanted = [str(uri) for uri in application["redirectUris"]]
-        if sorted(set(wanted) - set(current_uris)) or any(
-            existing.get(key) != application[key]
-            for key in ("grantTypes", "responseTypes", "tokenFormat")
-            if key in existing
-        ):
-            api.update_application({**application, "clientID": server_id, "clientSecret": server_secret})
-            notes.append(f"client '{client.surface}' redirects/signin corrected")
-            created = True
-        credentials.append(
-            CasdoorClientCredentials(
-                surface=client.surface,
-                app_name=application["name"],
-                client_id=server_id,
-                client_secret=server_secret,
-                redirect_uris=tuple(wanted),
-            )
-        )
-
     if config.smtp is not None:
         provider = desired_email_provider(config.smtp)
         existing = api.get_provider(provider["owner"], provider["name"])
@@ -379,7 +431,7 @@ def seed_casdoor(api: CasdoorApi, config: CasdoorSeedConfig) -> CasdoorSeedResul
             api.add_provider(provider)
             notes.append("SMTP provider created (invites and resets go out this door)")
             created = True
-        elif _provider_drift(existing, provider, sensitive=("clientSecret",)):
+        elif _provider_drift(existing, provider, sensitive=("clientId", "clientSecret")):
             api.update_provider(provider)
             notes.append("SMTP provider refreshed from env")
             created = True
@@ -433,7 +485,7 @@ def _provider_drift(
     # A rotated env password must re-enter the provider row, so sensitive
     # fields compare desired-over-server here (unlike app credentials, which
     # the server owns once issued).
-    for key in ("host", "port", "user", "enable", *sensitive):
+    for key in ("host", "port", "state", *sensitive):
         if key in desired and existing.get(key) != desired[key]:
             return True
     return False

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import bcrypt
 import pytest
 
 from dokploy_wizard.casdoor.client import CasdoorClient, CasdoorError, CasdoorResponseError
@@ -102,7 +103,9 @@ def test_sign_in_captures_the_session_cookie_and_later_calls_carry_it() -> None:
 
     client.get_organization("acme")
     _method, url, headers, _body = spy.requests[1]
-    assert url == f"{CLIENT_BASE}/api/get-organization?id=acme"
+    # Box-measured (v4.35.0): every row id is "owner/name" — orgs live under the
+    # literal owner "admin", so the read addresses admin/acme.
+    assert url == f"{CLIENT_BASE}/api/get-organization?id=admin%2Facme"
     assert headers["Cookie"] == "casdoor_session_id=session-42"
 
 
@@ -231,23 +234,46 @@ def test_get_user_addresses_the_owner_name_id_convention() -> None:
     assert spy.requests[1][1] == f"{CLIENT_BASE}/api/get-provider?id=admin%2Fsmtp-dokploy-wizard"
 
 
-def test_get_application_is_addressed_by_the_bare_app_name() -> None:
+def test_get_application_takes_the_bare_name_and_keys_the_admin_id() -> None:
     client, spy = _client((200, {}, _ok_body({"name": "app-coder"})))
 
+    # Box-measured: the server normalizes every app row's owner to "admin" on
+    # add, so the call takes ONLY the name and addresses admin/<name>.
     assert client.get_application("app-coder") == {"name": "app-coder"}
-    assert spy.requests[0][1] == f"{CLIENT_BASE}/api/get-application?id=app-coder"
+    assert spy.requests[0][1] == f"{CLIENT_BASE}/api/get-application?id=admin%2Fapp-coder"
 
 
-def test_set_user_field_posts_the_partial_update_route_with_the_org_name_id() -> None:
-    client, spy = _client((200, {}, _ok_body(True)))
+def test_set_user_field_posts_the_columns_lane_with_the_org_name_id() -> None:
+    client, spy = _client(
+        (200, {}, _ok_body(True)),
+        (200, {}, _ok_body(True)),
+    )
 
     client.set_user_field(organization="acme", name="admin", field="password", value="new-pw")
 
     method, url, _headers, body = spy.requests[0]
     assert method == "POST"
-    assert url == f"{CLIENT_BASE}/api/update-user/password"
+    # Box-measured (v4.35.0): the field-suffixed /api/update-user/<field> route
+    # does NOT exist at the pin, and an update-user WITHOUT a `columns` query
+    # answers "ok" while applying NOTHING (the seeded password never moved).
+    # The real lane is POST /api/update-user?id=<org>/<name>&columns=<fields>
+    # with those fields on the body row — and a password edit must carry
+    # passwordType along so the verbatim-stored digest is honored.
+    assert url == f"{CLIENT_BASE}/api/update-user?columns=password%2CpasswordType&id=acme%2Fadmin"
     assert body is not None
-    assert json.loads(body) == {"id": "acme/admin", "password": "new-pw"}
+    assert json.loads(body) == {
+        "owner": "acme",
+        "name": "admin",
+        "password": "new-pw",
+        "passwordType": "bcrypt",
+    }
+
+    # A non-password field rides the same lane with just its own column.
+    client.set_user_field(organization="acme", name="admin", field="properties", value={})
+    _method, url, _headers, body = spy.requests[1]
+    assert url == f"{CLIENT_BASE}/api/update-user?columns=properties&id=acme%2Fadmin"
+    assert body is not None
+    assert json.loads(body) == {"owner": "acme", "name": "admin", "properties": {}}
 
 
 # --- seed_casdoor over the in-memory fake API -----------------------------------
@@ -264,9 +290,13 @@ def _expected_fingerprint(material: str) -> str:
 class _FakeCasdoorApi:
     """Dict-backed CasdoorRuntimeApi double: an in-memory store plus call log.
 
-    Writes mirror the server's behavior closely enough to exercise the seed
-    lane's get-or-create and drift logic: adds store the payload, updates
-    merge into the stored row (Casdoor's partial-update semantics)."""
+    Writes mirror the box-measured v4.35.0 server closely enough to exercise
+    the seed lane's get-or-create and drift logic: adds store the payload,
+    updates key on the row-name argument (the client carries owner/name in the
+    QUERY id) and merge into the stored row, and application rows come back
+    with the owner normalized to literal "admin" — the body's owner is silently
+    rewritten (measured), while the login/signup scope stays the row's
+    `organization` field."""
 
     organizations: dict[str, dict[str, Any]] = field(default_factory=dict)
     # org -> login -> stored user row
@@ -311,9 +341,11 @@ class _FakeCasdoorApi:
         self._record("add_organization", dict(organization))
         self.organizations[organization["name"]] = dict(organization)
 
-    def update_organization(self, organization: Mapping[str, Any]) -> None:
-        self._record("update_organization", dict(organization))
-        self.organizations[organization["name"]].update(organization)
+    def update_organization(self, name: str, organization: Mapping[str, Any]) -> None:
+        # The update keys on the row name (client: ?id=admin/<name>); the body
+        # must be the full merged row, so the fake records it whole.
+        self._record("update_organization", {"name": name, "body": dict(organization)})
+        self.organizations[name].update(organization)
 
     def get_user(self, organization: str, name: str) -> dict[str, Any] | None:
         self._record("get_user", f"{organization}/{name}")
@@ -336,11 +368,14 @@ class _FakeCasdoorApi:
 
     def add_application(self, application: Mapping[str, Any]) -> None:
         self._record("add_application", dict(application))
-        self.applications[application["name"]] = dict(application)
+        # Box-measured: the server rewrites the body's owner to the literal
+        # "admin"; the wizard-sent owner (<org>) only survives in the call log.
+        self.applications[application["name"]] = {**application, "owner": "admin"}
 
-    def update_application(self, application: Mapping[str, Any]) -> None:
-        self._record("update_application", dict(application))
-        self.applications[application["name"]].update(application)
+    def update_application(self, name: str, application: Mapping[str, Any]) -> None:
+        # Query-id-keyed, full-row body (sparse bodies drop relations — measured).
+        self._record("update_application", {"name": name, "body": dict(application)})
+        self.applications[name].update({**application, "owner": "admin"})
 
     def get_provider(self, owner: str, name: str) -> dict[str, Any] | None:
         self._record("get_provider", f"{owner}/{name}")
@@ -394,8 +429,11 @@ def _existing_box(api: _FakeCasdoorApi, config: CasdoorSeedConfig) -> None:
     }
     for client in config.clients:
         api.applications[f"app-{client.surface}"] = {
+            "owner": "admin",  # server-stamped on add (measured)
             "name": f"app-{client.surface}",
-            "clientID": derived_secret(f"casdoor-client-id-{client.surface}"),
+            "organization": config.organization,
+            # Measured key spelling: clientId with a lowercase d.
+            "clientId": derived_secret(f"casdoor-client-id-{client.surface}"),
             "clientSecret": derived_secret(f"casdoor-client-secret-{client.surface}"),
             "redirectUris": list(client.redirect_uris),
             "grantTypes": ["authorization_code", "refresh_token"],
@@ -421,38 +459,93 @@ def test_first_seed_pass_creates_organization_admin_clients_and_providers() -> N
     result = seed_casdoor(api, config)
 
     assert result.outcome == "applied"
+    # Box-measured ordering: organization -> applications -> USERS -> providers.
+    # Casdoor refuses add-user into an org that carries no application, so the
+    # app rows must precede the people rows.
+    assert [name for name, _payload in api.calls if name.startswith("add_")] == [
+        "add_organization",
+        "add_application",
+        "add_user",
+        "add_provider",
+        "add_provider",
+    ]
+
     org = api.organizations["acme"]
+    assert org["owner"] == "admin"  # orgs live under the literal admin owner
     assert org["displayName"] == "example.com"
     assert org["websiteUrl"] == "https://auth.example.com"
-    assert org["enableSignup"] is False
-    assert org["enableVerifiedEmail"] is True
     assert org["passwordType"] == "bcrypt"
+    # Measured: the org row carries NO signup or verified-email toggle — v4
+    # moved signup to the application (pinned below) and verification rides the
+    # user row (emailVerified).
+    assert "enableSignup" not in org
+    assert "enableVerifiedEmail" not in org
+    assert org["passwordOptions"] == ["AtLeast6"]
     assert org["countryCodes"] == ["1"]
     assert org["initScore"] == 2000
 
     admin = api.users["acme"]["ops"]
+    assert admin["id"] == "acme/ops"
     assert admin["email"] == "ops@example.com"
     assert admin["emailVerified"] is True
     assert admin["isAdmin"] is True
-    assert admin["type"] == "admin"
+    # Measured: every user row is type "normal-user" — the console role is the
+    # isAdmin flag, not the type field.
+    assert admin["type"] == "normal-user"
     assert admin["passwordType"] == "bcrypt"
-    assert admin["password"] == "admin-pw"
+    # Measured (verbatim-store): with passwordType "bcrypt" Casdoor stores the
+    # password field AS the hash — the lane ships a real bcrypt digest, never
+    # plaintext (a plaintext seed answered wrong-password on every login).
+    assert admin["password"] != "admin-pw"
+    assert admin["password"].startswith("$2b$")
+    assert bcrypt.checkpw(b"admin-pw", admin["password"].encode("utf-8"))
     assert admin["properties"] == {"managed-by": "dokploy-wizard"}
 
-    app = api.applications["app-coder"]
-    assert app["clientID"] == derived_secret("casdoor-client-id-coder")
+    app = [payload for name, payload in api.calls if name == "add_application"][0]
+    assert app["owner"] == "acme"  # the wizard sends the org-owned body...
+    # ...and the row's `organization` field — not the owner — is the login/signup
+    # scope the add-user gate reads.
+    assert app["organization"] == "acme"
+    assert app["category"] == "Login"
+    # Measured key spelling: clientId/clientSecret with a lowercase d.
+    assert app["clientId"] == derived_secret("casdoor-client-id-coder")
     assert app["clientSecret"] == derived_secret("casdoor-client-secret-coder")
     assert app["redirectUris"] == [CODER_CALLBACK]
     assert app["grantTypes"] == ["authorization_code", "refresh_token"]
     assert app["responseTypes"] == ["code"]
     assert app["tokenFormat"] == "JWT"
     assert app["tokenFields"] == ["name", "email", "groups"]
-    assert app["orgTypes"] == ["None", "Organization"]
-    assert app["organizationTypes"] == ["All"]
-    assert app["signinMethods"] == ["Password", "Email", "Code"]
-    # Social rows ride the app (rule "Last") and auto-signin follows them.
-    assert app["providers"] == [{"name": "oauth-google", "rule": "Last", "provider": "oauth-google"}]
+    # S-5 at its measured home: self-signup OFF on the application row.
+    assert app["enableSignUp"] is False
+    assert app["disableSelfSignup"] is True
+    # signinMethods is a list of objects at the pin, and the email-OTP method is
+    # spelled exactly "Verification code".
+    assert app["signinMethods"] == [
+        {"name": "Password", "displayName": "Password", "rule": "All"},
+        {"name": "Verification code", "displayName": "Verification code", "rule": "All"},
+    ]
+    # Social rows ride the app as FULL provider objects (rule "Last" = after
+    # password login, never replacing it) and auto-signin follows them.
+    assert app["providers"] == [
+        {
+            "owner": "acme",
+            "name": "oauth-google",
+            "canSignUp": False,
+            "canSignIn": True,
+            "canUnlink": True,
+            "bindingRule": None,
+            "countryCodes": None,
+            "prompted": False,
+            "signupGroup": "",
+            "rule": "Last",
+            "skipMfa": False,
+            "provider": {"owner": "acme", "name": "oauth-google"},
+        }
+    ]
     assert app["enableAutoSignin"] is True
+    # The server rewrites the body owner to the literal "admin" (measured on
+    # add; mirrored by the fake) — only the query id moves the row.
+    assert api.applications["app-coder"]["owner"] == "admin"
     assert result.clients[0].client_id == derived_secret("casdoor-client-id-coder")
     assert result.clients[0].app_name == "app-coder"
     assert result.clients[0].redirect_uris == (CODER_CALLBACK,)
@@ -461,12 +554,16 @@ def test_first_seed_pass_creates_organization_admin_clients_and_providers() -> N
     assert smtp_provider["category"] == "Email"
     assert smtp_provider["type"] == "Self"
     assert smtp_provider["method"] == "SMTP"
-    # CasdoorSmtp.host_port feeds the provider's host, port stays an int.
-    assert smtp_provider["host"] == "mail.example.com:587"
+    # Measured: host and port are SEPARATE fields (no host:port concat), there
+    # is no `user` field — the SMTP username rides clientId (Casdoor's Email
+    # provider convention) — and `state` replaced the enable bool at v4.
+    assert smtp_provider["host"] == "mail.example.com"
     assert smtp_provider["port"] == 587
-    assert smtp_provider["user"] == "bot"
+    assert "user" not in smtp_provider
+    assert smtp_provider["clientId"] == "bot"
     assert smtp_provider["clientSecret"] == "smtp-pw"
-    assert smtp_provider["enable"] is True
+    assert "enable" not in smtp_provider
+    assert smtp_provider["state"] == "Active"
 
     google = api.providers["acme/oauth-google"]
     assert google["owner"] == "acme"
@@ -474,7 +571,7 @@ def test_first_seed_pass_creates_organization_admin_clients_and_providers() -> N
     assert google["type"] == "Google"
     assert google["clientId"] == "gid"
     assert google["clientSecret"] == "gsecret"
-    assert google["enable"] is True
+    assert google["state"] == "Active"
 
     assert result.cert_fingerprint == _expected_fingerprint(CERT_PEM_A)
     assert any("organization 'acme' created" in note for note in result.notes)
@@ -497,7 +594,13 @@ def test_second_seed_pass_converges_with_zero_mutations() -> None:
 
     assert second.outcome == "already_present"
     assert api.mutations == []
-    assert any("already" in note for note in second.notes)
+    # Box-measured no-op shape: the admin-present line, the in-place provider
+    # line, and the fingerprint line — nothing else.
+    assert second.notes == (
+        "admin 'ops' already present; password left as-is",
+        "SMTP provider already in place",
+        f"casdoor certificate fingerprint recorded ({_expected_fingerprint(CERT_PEM_A)})",
+    )
     assert second.user_count == first.user_count
 
 
@@ -507,22 +610,32 @@ def test_redirect_uri_growth_updates_the_app_and_honors_the_server_credentials()
     api.organizations["acme"] = desired_organization(config)
     api.users["acme"] = {"ops": {"owner": "acme", "name": "ops", "password": "server-hash"}}
     api.applications["app-coder"] = {
+        "owner": "admin",  # server-stamped on add (measured)
         "name": "app-coder",
-        "clientID": "server-id",
+        "organization": "acme",
+        # Measured key spelling: clientId with a lowercase d.
+        "clientId": "server-id",
         "clientSecret": "server-secret",
         "redirectUris": ["https://coder.example.com/legacy"],
         "grantTypes": ["authorization_code", "refresh_token"],
         "responseTypes": ["code"],
         "tokenFormat": "JWT",
+        # A live-row field the wizard never sends: the update body must ECHO the
+        # existing row (sparse bodies drop relations — measured).
+        "cert": "cert-built-in",
     }
 
     result = seed_casdoor(api, config)
 
     updates = [payload for name, payload in api.calls if name == "update_application"]
     assert len(updates) == 1
-    assert updates[0]["clientID"] == "server-id"
-    assert updates[0]["clientSecret"] == "server-secret"
-    assert updates[0]["redirectUris"] == [CODER_CALLBACK]
+    # The update keys on the row name (the client sends ?id=admin/<name>).
+    assert updates[0]["name"] == "app-coder"
+    body = updates[0]["body"]
+    assert body["clientId"] == "server-id"
+    assert body["clientSecret"] == "server-secret"
+    assert body["redirectUris"] == [CODER_CALLBACK]
+    assert body["cert"] == "cert-built-in"
     # Server-wins adoption: the returned credentials are Casdoor's, not ours.
     assert result.clients[0].client_id == "server-id"
     assert result.clients[0].client_secret == "server-secret"
@@ -537,8 +650,10 @@ def test_signin_contract_drift_alone_triggers_an_application_update() -> None:
     api.organizations["acme"] = desired_organization(config)
     api.users["acme"] = {"ops": {"owner": "acme", "name": "ops", "password": "server-hash"}}
     api.applications["app-coder"] = {
+        "owner": "admin",
         "name": "app-coder",
-        "clientID": "server-id",
+        "organization": "acme",
+        "clientId": "server-id",
         "clientSecret": "server-secret",
         # Redirects already converge; only the grant list drifted.
         "redirectUris": [CODER_CALLBACK],
@@ -551,7 +666,11 @@ def test_signin_contract_drift_alone_triggers_an_application_update() -> None:
 
     updates = [payload for name, payload in api.calls if name == "update_application"]
     assert len(updates) == 1
-    assert updates[0]["grantTypes"] == ["authorization_code", "refresh_token"]
+    assert updates[0]["name"] == "app-coder"
+    assert updates[0]["body"]["grantTypes"] == ["authorization_code", "refresh_token"]
+    # Server-wins for the credentials even on a grants-only correction.
+    assert updates[0]["body"]["clientId"] == "server-id"
+    assert updates[0]["body"]["clientSecret"] == "server-secret"
 
 
 def test_rotated_smtp_password_refreshes_the_email_provider() -> None:
@@ -580,8 +699,24 @@ def test_social_provider_is_owned_by_the_seeded_organization() -> None:
     # CasdoorSocial.provider_name folds the kind to oauth-<lower>.
     assert "acme/oauth-github" in api.providers
     assert api.providers["acme/oauth-github"]["type"] == "GitHub"
+    assert api.providers["acme/oauth-github"]["state"] == "Active"
+    # The per-app row is the full provider object measured off the live
+    # built-in app — sign-in yes, sign-up no, password login never displaced.
     assert api.applications["app-coder"]["providers"] == [
-        {"name": "oauth-github", "rule": "Last", "provider": "oauth-github"}
+        {
+            "owner": "acme",
+            "name": "oauth-github",
+            "canSignUp": False,
+            "canSignIn": True,
+            "canUnlink": True,
+            "bindingRule": None,
+            "countryCodes": None,
+            "prompted": False,
+            "signupGroup": "",
+            "rule": "Last",
+            "skipMfa": False,
+            "provider": {"owner": "acme", "name": "oauth-github"},
+        }
     ]
 
 
@@ -591,21 +726,25 @@ def test_require_mfa_enrolls_the_organization_at_creation() -> None:
     seed_casdoor(api, _seed_config(require_mfa=True))
 
     org = api.organizations["acme"]
-    assert org["enableMfa"] is True
+    # Measured: the org row has NO enableMfa toggle — the Required-rule items
+    # ARE the enforcement.
+    assert "enableMfa" not in org
     assert org["mfaItems"] == [
         {"name": "Email", "rule": "Required"},
         {"name": "TOTP", "rule": "Required"},
     ]
 
 
-def test_require_mfa_on_an_existing_org_lands_in_the_corrected_keys() -> None:
+def test_require_mfa_on_an_existing_org_never_rewrites_the_org_row() -> None:
     config = _seed_config(require_mfa=True)
     api = _FakeCasdoorApi()
     api.organizations["acme"] = desired_organization(_seed_config())
     api.users["acme"] = {"ops": {"owner": "acme", "name": "ops", "password": "server-hash"}}
     api.applications["app-coder"] = {
+        "owner": "admin",
         "name": "app-coder",
-        "clientID": derived_secret("casdoor-client-id-coder"),
+        "organization": "acme",
+        "clientId": derived_secret("casdoor-client-id-coder"),
         "clientSecret": derived_secret("casdoor-client-secret-coder"),
         "redirectUris": [CODER_CALLBACK],
         "grantTypes": ["authorization_code", "refresh_token"],
@@ -615,16 +754,16 @@ def test_require_mfa_on_an_existing_org_lands_in_the_corrected_keys() -> None:
 
     result = seed_casdoor(api, config)
 
-    updates = [payload for name, payload in api.calls if name == "update_organization"]
-    assert len(updates) == 1
-    assert updates[0]["name"] == "acme"
-    assert updates[0]["id"] == "acme"
-    assert updates[0]["enableMfa"] is True
-    assert updates[0]["mfaItems"] == [
-        {"name": "Email", "rule": "Required"},
-        {"name": "TOTP", "rule": "Required"},
-    ]
-    assert any("organization corrected: enableMfa, mfaItems" in note for note in result.notes)
+    # Measured: org correction is creation-only. update-organization keys on the
+    # query id and demands a full-row echo, and the org's `applications` field
+    # is computed (client writes are dropped) — so the seed stopped rewriting an
+    # existing org in place (no org-applications patch block, no enableMfa
+    # field). MFA enforcement lands on the creation payload (pinned above);
+    # retrofitting MFA onto a live org is operator work, not a silent patch.
+    assert [name for name, _payload in api.calls if name.startswith("update_")] == []
+    assert "mfaItems" not in api.organizations["acme"]
+    assert result.outcome == "already_present"
+    assert any("already present" in note for note in result.notes)
 
 
 def test_cert_rotation_raises_a_warning_naming_both_fingerprints() -> None:
@@ -671,9 +810,13 @@ def test_declared_collaborators_join_the_roster_as_normal_users() -> None:
     assert [payload["name"] for payload in added_users] == ["ops", "alice", "bob"]
     alice = api.users["acme"]["alice"]
     assert alice["email"] == "alice@example.com"
-    assert alice["type"] == "normal"
+    # Measured: the type field is "normal-user" for EVERY row; the console role
+    # is the isAdmin flag.
+    assert alice["type"] == "normal-user"
     assert alice["isAdmin"] is False
     assert alice["emailVerified"] is True
+    # Carryover passwords ride the same verbatim-store bcrypt lane.
+    assert bcrypt.checkpw(b"apw", alice["password"].encode("utf-8"))
     assert alice["properties"] == {"managed-by": "dokploy-wizard"}
     assert any("2 declared collaborator(s) carried into the roster" in note for note in result.notes)
     assert result.user_count == 3
@@ -1074,7 +1217,9 @@ def test_runtime_lane_seeds_and_persists_both_documents(tmp_path: Path, monkeypa
     init_password = _shared_core_generated_secret(f"{CASDOOR_SERVICE}-admin-password")
     assert api.sign_ins == [{"organization": "built-in", "username": "admin", "password": init_password}]
     # The lane is a real seed pass against the same fake the unit tests use.
-    assert api.organizations["acme"]["enableSignup"] is False
+    # Measured: the signup gate lives on the application row, not the org row.
+    assert api.applications["app-coder"]["enableSignUp"] is False
+    assert api.applications["app-coder"]["disableSelfSignup"] is True
 
     document = load_casdoor_clients(tmp_path)
     assert document is not None

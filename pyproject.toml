@@ -9,6 +9,10 @@ description = "Python-first CLI scaffold for the Dokploy setup wizard"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  # Casdoor seeds user rows with server-verbatim bcrypt digests (ADR 0020
+  # rung E): the lane hashes collaborator passwords itself. Was paramiko-
+  # transitive; now a first-party use.
+  "bcrypt>=4.0",
   "paramiko>=3.0",
   # fresh_vps_validation_harness answers the remote helper's password prompt.
   "pexpect>=4.9",
