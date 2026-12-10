@@ -1275,3 +1275,58 @@ def test_runtime_lane_wraps_seed_errors_in_a_shared_core_error(tmp_path: Path, m
         _backend(tmp_path, plan=_plan(), casdoor_seed=_seed_config(), casdoor_api=api).reconcile_casdoor_runtime()
 
     assert (tmp_path / "casdoor-clients.json").exists() is False
+
+
+def test_casdoor_identity_pass_reports_group_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # ADR 0018 checkbox bridge: the pass doubles as the group reader the FileX
+    # lane mirrors. Measured shape: user rows carry groups as "<org>/<name>"
+    # strings; empty/null group fields read back as an empty set.
+    from dokploy_wizard.dokploy import coder as coder_module
+    from dokploy_wizard.state import store as state_store
+    from dokploy_wizard.state.models import STATE_FORMAT_VERSION, CasdoorProvisionerDocument
+
+    monkeypatch.setattr(
+        state_store,
+        "load_casdoor_provisioner",
+        lambda state_dir: CasdoorProvisionerDocument(
+            format_version=STATE_FORMAT_VERSION,
+            updated_at="2026-12-10T00:00:00Z",
+            organization="built-in",
+            username="admin",
+            init_password="init-pw",
+        ),
+    )
+    config = _seed_config()
+    api = _FakeCasdoorApi()
+    _existing_box(api, config)
+    api.users[config.organization]["nina"] = {
+        "owner": config.organization,
+        "name": "nina",
+        "email": "nina@example.com",
+        "groups": ["acme/team"],
+    }
+    api.users[config.organization]["omar"] = {
+        "owner": config.organization,
+        "name": "omar",
+        "email": "omar@example.com",
+        "groups": None,
+    }
+
+    roster, groups, _notes = coder_module._casdoor_identity_pass(
+        state_dir=tmp_path, api=api, seed=config
+    )
+
+    assert roster is not None and groups is not None
+    assert set(roster) >= {"ops", "nina", "omar"}
+    assert groups["nina"] == {"team"}
+    assert groups["omar"] == set()
+    assert groups["ops"] == set()
+
+
+def test_casdoor_identity_pass_stays_silent_on_non_federated_boxes() -> None:
+    from dokploy_wizard.dokploy import coder as coder_module
+
+    roster, groups, notes = coder_module._casdoor_identity_pass(
+        state_dir=Path("/unused"), api=None, seed=None
+    )
+    assert (roster, groups, notes) == (None, None, [])

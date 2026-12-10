@@ -3334,6 +3334,127 @@ def test_sync_filex_identities_private_lane_is_idempotent_and_inert_without_keys
     assert [path for _, path, _ in calls] == ["/api/admin/users"]
 
 
+def test_sync_filex_identities_mirrors_casdoor_gate_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR 0018 checkbox bridge: a person wearing the Casdoor `team` group
+    joins the FileX `team` group on the same pass; people without it are
+    untouched; a converged pass says nothing."""
+    calls: list[tuple[str, str, dict[str, object] | None]] = []
+    members = [{"user_id": 1}]  # only the seeded deployer admin so far
+
+    def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
+        calls.append((method, path, body))
+        if path == "/api/admin/users":
+            return (
+                200,
+                {
+                    "users": [
+                        {"id": 1, "username": "admin", "email": "admin@example.com", "role": "admin"},
+                        {"id": 2, "username": "nina", "email": "nina@example.com", "role": "user"},
+                        {"id": 3, "username": "omar", "email": "omar@example.com", "role": "user"},
+                    ]
+                },
+            )
+        if path == "/api/admin/groups":
+            return (200, {"groups": [{"id": 7, "name": "team", "member_count": len(members)}]})
+        if path == "/api/admin/groups/7":
+            return (200, {"group": {"id": 7, "name": "team"}, "members": members, "grants": []})
+        if path == "/api/admin/groups/7/members":
+            members.extend({"user_id": int(uid)} for uid in (body or {}).get("user_ids", []))
+            return (200, None)
+        if path == "/api/admin/storages" and method == "GET":
+            return (
+                200,
+                [
+                    {"id": 4, "name": "Private-nina", "rbac_enabled": True, "last_sync_state": "ok"},
+                    {"id": 5, "name": "Private-omar", "rbac_enabled": True, "last_sync_state": "ok"},
+                    {"id": 6, "name": "Private-clayton", "rbac_enabled": True, "last_sync_state": "ok"},
+                ],
+            )
+        if path == "/api/admin/grants":
+            return (
+                200,
+                {
+                    "grants": [
+                        {"id": 1, "kind": "user", "storage_id": 4, "user_id": 2, "level": "owner"},
+                        {"id": 2, "kind": "user", "storage_id": 5, "user_id": 3, "level": "owner"},
+                        {"id": 3, "kind": "user", "storage_id": 6, "user_id": 1, "level": "owner"},
+                    ]
+                },
+            )
+        return (200, None)
+
+    monkeypatch.setattr(coder_module, "_filex_api_request", fake_request)
+
+    notes = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={
+            "clayton": "admin@example.com",
+            "nina": "nina@example.com",
+            "omar": "omar@example.com",
+        },
+        password="StackPw123",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+        shared_gate_group="team",
+        casdoor_groups={"clayton": set(), "nina": {"team"}, "omar": set()},
+    )
+
+    assert "Mirrored Casdoor group 'team': joined 'nina' in FileX." in notes
+    (join,) = [call for call in calls if call[0] == "POST" and call[1] == "/api/admin/groups/7/members"]
+    assert join[2] == {"user_ids": [2]}
+
+    # Converged: nina's row is in the member list, the next pass says nothing.
+    calls.clear()
+    converged = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={
+            "clayton": "admin@example.com",
+            "nina": "nina@example.com",
+            "omar": "omar@example.com",
+        },
+        password="StackPw123",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+        shared_gate_group="team",
+        casdoor_groups={"clayton": set(), "nina": {"team"}, "omar": set()},
+    )
+    assert converged == []
+
+
+def test_sync_filex_identities_lane_inert_without_group_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-federated passes (casdoor_groups None) never touch the group lane,
+    and an empty gate-group name opts out even with the signal present."""
+    calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+    def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
+        calls.append((method, path, body))
+        if path == "/api/admin/users":
+            return (200, {"users": [{"id": 2, "username": "nina", "email": "nina@example.com"}]})
+        return (200, None)
+
+    monkeypatch.setattr(coder_module, "_filex_api_request", fake_request)
+
+    coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={"nina": "nina@example.com"},
+        password="StackPw123",
+        shared_gate_group="team",
+        casdoor_groups=None,
+    )
+    # The S3 triple is absent, so the private lane stays inert too; the point
+    # stands: the group lane is never touched without a signal.
+    assert [path for _, path, _ in calls] == ["/api/admin/users"]
+
+
 def test_sync_filex_identities_raises_when_list_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3405,7 +3526,7 @@ def test_ensure_application_ready_fans_identity_sync_out_and_isolates_failures(
         seen.append("gitea")
         return ["Gitea lane note."]
 
-    def filex_lane(coder_users):  # noqa: ANN001
+    def filex_lane(coder_users, casdoor_groups=None):  # noqa: ANN001, ANN003
         seen.append("filex")
         raise coder_module.CoderError("HTTP 503")
 

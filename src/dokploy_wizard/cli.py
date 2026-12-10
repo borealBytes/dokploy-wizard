@@ -753,6 +753,14 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
             generated_seaweedfs = ensure_seaweedfs_generated_secrets(args.state_dir)
             s3_access_key = generated_seaweedfs.access_key
             s3_secret_key = generated_seaweedfs.secret_key
+        # ADR 0018 checkbox bridge: the gate group named by the folder spec
+        # (default `Shared:team` -> `team`) is what the Casdoor group mirror
+        # converges on this box.
+        from dokploy_wizard.dokploy.filex import parse_shared_folders
+
+        filex_shared_gate_group = parse_shared_folders(
+            raw_env.values.get("FILEX_SHARED_FOLDERS")
+        )[0][1]
         try:
             notes.extend(
                 sync_stack_identities(
@@ -769,6 +777,7 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
                     s3_endpoint_url=_seaweedfs_internal_s3_endpoint(desired_state),
                     s3_access_key=s3_access_key or "",
                     s3_secret_key=s3_secret_key or "",
+                    filex_shared_gate_group=filex_shared_gate_group,
                     litellm_admin_api=(
                         None
                         if litellm_keys is None

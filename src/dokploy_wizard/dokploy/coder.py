@@ -42,7 +42,7 @@ from dokploy_wizard.dokploy.compose_noop import (
 )
 from dokploy_wizard.dokploy.container_resolution import resolve_compose_container_name
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
-from dokploy_wizard.dokploy.filex import FILEX_SHARED_FOLDERS_DEFAULT
+from dokploy_wizard.dokploy.filex import FILEX_SHARED_FOLDERS_DEFAULT, parse_shared_folders
 from dokploy_wizard.identity import display_name_from_email, username_from_email
 from dokploy_wizard.litellm.admin import (
     LITELLM_USER_ROLE_ADMIN,
@@ -379,7 +379,11 @@ class DokployCoderBackend:
             if login in coder_users
         }
 
-    def _sync_filex_identities(self, coder_users: Mapping[str, str]) -> list[str]:
+    def _sync_filex_identities(
+        self,
+        coder_users: Mapping[str, str],
+        casdoor_groups: Mapping[str, set[str]] | None = None,
+    ) -> list[str]:
         """Pre-stand each roster person's FileX account (one-ID plan).
 
         The boot lane keeps its adopt-or-create rules untouched; this pass
@@ -400,6 +404,8 @@ class DokployCoderBackend:
             s3_endpoint_url=self._s3_endpoint_url,
             s3_access_key=self._s3_access_key,
             s3_secret_key=self._s3_secret_key,
+            shared_gate_group=parse_shared_folders(self._filex_shared_folders)[0][1],
+            casdoor_groups=casdoor_groups,
         )
 
     def _sync_litellm_identities(self, coder_users: Mapping[str, str]) -> list[str]:
@@ -710,7 +716,7 @@ class DokployCoderBackend:
         # else can attribute to them), the typo catcher fires once per pass,
         # and the seed/align rides into the per-surface lanes below.
         roster: dict[str, str] = {}
-        casdoor_roster, casdoor_notes = _casdoor_identity_pass(
+        casdoor_roster, casdoor_groups, casdoor_notes = _casdoor_identity_pass(
             state_dir=self._state_dir,
             api=self._casdoor_api,
             seed=self._casdoor_seed,
@@ -740,7 +746,10 @@ class DokployCoderBackend:
                     ),
                 ),
                 ("Gitea", lambda: self._sync_gitea_identities(session_token, coder_users=roster)),
-                ("FileX", lambda: self._sync_filex_identities(roster)),
+                (
+                    "FileX",
+                    lambda: self._sync_filex_identities(roster, casdoor_groups=casdoor_groups),
+                ),
                 ("LiteLLM", lambda: self._sync_litellm_identities(roster)),
             ):
                 try:
@@ -1566,7 +1575,7 @@ def _casdoor_identity_pass(
     state_dir: Path,
     api: object,
     seed: object,
-) -> tuple[dict[str, str] | None, list[str]]:
+) -> tuple[dict[str, str] | None, dict[str, set[str]] | None, list[str]]:
     """Carry the roster into the IdP and read it back as the authority.
 
     ADR 0020 rung F: once the box is federated, the Casdoor organization —
@@ -1578,8 +1587,13 @@ def _casdoor_identity_pass(
     what disables their surface accounts downstream (the claim-ledger
     doctrine unchanged, only its source moved).
 
-    Returns (None, notes) when the pass could not run at all — callers keep
-    the Coder roster and the honest note; an identity convenience never
+    Also returns the per-login group names (measured shape: ``groups`` on
+    the user row is a list of ``"<org>/<name>"`` strings; joining rides the
+    update-user columns lane), which the FileX lane mirrors into its gate
+    group — the ADR 0018 "group membership is the only checkbox" moment.
+
+    Returns (None, None, notes) when the pass could not run at all — callers
+    keep the Coder roster and the honest note; an identity convenience never
     takes the pass down.
     """
 
@@ -1591,11 +1605,11 @@ def _casdoor_identity_pass(
         # here, not a failure — stay silent so the notes tuple keeps its
         # pre-rung-F shape on every pass. The branches below DO note, because
         # there the box WAS federated and something went wrong.
-        return None, []
+        return None, None, []
     notes: list[str] = []
     provisioner = load_casdoor_provisioner(state_dir)
     if provisioner is None:
-        return None, [
+        return None, None, [
             "Casdoor identity pass skipped: no provisioner document yet (shared-core "
             "has not seeded this box?)."
         ]
@@ -1604,17 +1618,29 @@ def _casdoor_identity_pass(
         username=provisioner.username,
         password=provisioner.init_password,
     ):
-        return None, ["Casdoor identity pass skipped: built-in admin sign-in rejected."]
+        return None, None, ["Casdoor identity pass skipped: built-in admin sign-in rejected."]
     result = seed_casdoor(api, seed)
     notes.extend(result.notes)
+    users = api.list_users(seed.organization)
     roster = {
         str(user["name"]): str(user.get("email") or f"{user['name']}@{seed.display_name}")
-        for user in api.list_users(seed.organization)
+        for user in users
         if isinstance(user, dict) and user.get("name")
     }
+    groups: dict[str, set[str]] = {}
+    for user in users:
+        if not isinstance(user, dict) or not user.get("name"):
+            continue
+        memberships: set[str] = set()
+        for entry in user.get("groups") or []:
+            text = str(entry or "").strip().lstrip("/")
+            _, _, name = text.partition("/")
+            if name:
+                memberships.add(name.lower())
+        groups[str(user["name"])] = memberships
     if not roster:
-        return None, [*notes, "Casdoor identity pass: org is empty; keeping the Coder roster."]
-    return roster, notes
+        return None, None, [*notes, "Casdoor identity pass: org is empty; keeping the Coder roster."]
+    return roster, groups, notes
 
 
 def _coder_roster(*, coder_hostname: str, session_token: str) -> dict[str, str]:
@@ -1968,6 +1994,112 @@ def _align_filex_passwords(
     return notes
 
 
+def _mirror_shared_group_membership(
+    *,
+    hostname: str,
+    provisioner_token: str,
+    coder_users: Mapping[str, str],
+    rows: list[dict],
+    shared_gate_group: str,
+    casdoor_groups: Mapping[str, set[str]] | None,
+) -> list[str]:
+    """Mirror the Casdoor gate group into FileX (ADR 0018 checkbox, automated).
+
+    The shared folder's access story is FileX group membership; the people
+    story lives in Casdoor. This lane is the bridge: every roster person
+    whose IdP row carries the gate group joins the FileX group of the same
+    name. Additive by design (the folder lane's admin seeding floors the
+    membership; departures are a future deprovision story, reported once
+    the FileX side grows a removal route). Inert on non-federated passes
+    (no group signal) and on packs without the gate group (the FileX folder
+    lane owns group creation; a missing row means that lane has not run).
+    Measured 2026-12-10 at the pinned build: the user row's ``groups`` field
+    lists ``"<org>/<name>"`` strings, the member list reads exactly via
+    ``GET /api/admin/groups/{id}`` (``members[].user_id``), and joins are the
+    already-pinned ``POST /api/admin/groups/{id}/members {"user_ids":[…]}``
+    (idempotent; 409-safe).
+    """
+    if not shared_gate_group or casdoor_groups is None:
+        return []
+    wanted = sorted(
+        login
+        for login in coder_users
+        if shared_gate_group.lower() in {g.lower() for g in casdoor_groups.get(login, set())}
+    )
+    if not wanted:
+        return []
+    _status, groups_body = _filex_api_request(
+        hostname=hostname, method="GET", path="/api/admin/groups", token=provisioner_token
+    )
+    group_rows = groups_body if isinstance(groups_body, list) else (groups_body or {}).get(
+        "groups", []
+    )
+    group_row = next(
+        (
+            row
+            for row in group_rows
+            if isinstance(row, dict)
+            and str(row.get("name") or "").lower() == shared_gate_group.lower()
+        ),
+        None,
+    )
+    if not isinstance(group_row, dict):
+        return [
+            f"Casdoor group '{shared_gate_group}' not mirrored: FileX group does not "
+            "exist yet (the FileX folder lane creates it)."
+        ]
+    group_id = str(group_row.get("id") or "")
+    if not group_id:
+        return []
+    detail_status, detail = _filex_api_request(
+        hostname=hostname,
+        method="GET",
+        path=f"/api/admin/groups/{parse.quote(group_id, safe='')}",
+        token=provisioner_token,
+    )
+    current = {
+        str(member.get("user_id") or "")
+        for member in (detail or {}).get("members", [])
+        if isinstance(detail, dict) and isinstance(member, dict)
+    }
+    if detail_status != 200:
+        current = set()  # unknown members: the idempotent join re-seeds what it can
+    ids_by_email = {
+        str(row.get("email") or "").lower(): str(row.get("id") or "")
+        for row in rows
+        if isinstance(row, dict)
+    }
+    missing: list[object] = []
+    notes: list[str] = []
+    for login in wanted:
+        email = coder_users[login]
+        user_id = ids_by_email.get(email.lower(), "")
+        if not user_id:
+            notes.append(
+                f"Could not mirror '{login}' into FileX group '{shared_gate_group}': "
+                "no account row for their email."
+            )
+            continue
+        if user_id in current:
+            continue
+        missing.append(int(user_id) if user_id.isdigit() else user_id)
+        notes.append(f"Mirrored Casdoor group '{shared_gate_group}': joined '{login}' in FileX.")
+    if missing:
+        joined = _filex_api_request(
+            hostname=hostname,
+            method="POST",
+            path=f"/api/admin/groups/{parse.quote(group_id, safe='')}/members",
+            token=provisioner_token,
+            body={"user_ids": missing},
+        )
+        if joined[0] not in (200, 201, 204, 409):
+            notes.append(
+                f"FileX refused the mirrored membership for group '{shared_gate_group}' "
+                f"(HTTP {joined[0]})."
+            )
+    return notes
+
+
 def _sync_filex_identities(
     *,
     hostname: str,
@@ -1978,6 +2110,8 @@ def _sync_filex_identities(
     s3_endpoint_url: str = "",
     s3_access_key: str = "",
     s3_secret_key: str = "",
+    shared_gate_group: str = "",
+    casdoor_groups: Mapping[str, set[str]] | None = None,
 ) -> list[str]:
     """Pre-stand each roster person's FileX account (the one-ID plan).
 
@@ -2040,6 +2174,16 @@ def _sync_filex_identities(
             rows=rows,
             coder_users=coder_users,
             collaborator_passwords=declared,
+        )
+    )
+    notes.extend(
+        _mirror_shared_group_membership(
+            hostname=hostname,
+            provisioner_token=provisioner_token,
+            coder_users=coder_users,
+            rows=rows,
+            shared_gate_group=shared_gate_group,
+            casdoor_groups=casdoor_groups,
         )
     )
     notes.extend(
@@ -2676,6 +2820,7 @@ def sync_stack_identities(
     s3_endpoint_url: str = "",
     s3_access_key: str = "",
     s3_secret_key: str = "",
+    filex_shared_gate_group: str = "",
 ) -> list[str]:
     """Reconcile every identity surface against the live roster.
 
@@ -2702,7 +2847,7 @@ def sync_stack_identities(
     session_token = _coder_login(hostname=coder_hostname, email=admin_email, password=admin_password)
     notes: list[str] = []
     try:
-        casdoor_roster, casdoor_notes = _casdoor_identity_pass(
+        casdoor_roster, casdoor_groups, casdoor_notes = _casdoor_identity_pass(
             state_dir=state_dir, api=casdoor_api, seed=casdoor_seed
         )
         notes.extend(casdoor_notes)
@@ -2768,6 +2913,8 @@ def sync_stack_identities(
                         s3_endpoint_url=s3_endpoint_url,
                         s3_access_key=s3_access_key,
                         s3_secret_key=s3_secret_key,
+                        shared_gate_group=filex_shared_gate_group,
+                        casdoor_groups=casdoor_groups,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - lane doctrine

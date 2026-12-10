@@ -186,3 +186,37 @@ login→email map. Presence in the org *is* the deprovision signal; the
 claim-ledger doctrine is unchanged, only its source moved. Any Casdoor
 failure (or a `CASDOOR_ENABLED=0` box) falls back to the Coder roster with
 one honest note — an identity convenience never takes the pass down.
+
+## Addendum (2026-12-10): casdoor-cli evaluated — operator tool, not a runtime lane
+
+`casdoor/casdoor-cli` (v1.1.0, Nov 2026) was weighed as the Casdoor driver, in
+the posture gitea/tea, `gh`, `cf`, and the coder CLI occupy. Decision: document
+it for humans; keep `CasdoorClient` as the product lane. The measurements that
+settled it:
+
+- **Supply chain.** The gitea and coder CLIs are runtime-shelled because they
+  ship *inside* the service images the wizard already pins; tea and cf are
+  operator-local verifiers, never product dependencies. Casdoor's image carries
+  no CLI, so casdoor-cli would be the first downloaded third-party binary the
+  wizard must fetch, checksum, and pin on the box — and the identity timer
+  runs `/usr/bin/python3 -m dokploy_wizard` stdlib-only, which the client was
+  built to fit.
+- **Auth surface.** The CLI always talks through an *application*: password
+  grant (needs the grant enabled + a client secret in state) or client
+  credentials (an app identity that then needs admin rights). The lane already
+  authenticates through the built-in app's form door with the provisioner
+  document — zero new seed rows, measured at the pin.
+- **Capability.** It wraps the same REST endpoints (`casdoor api update-user`
+  is literally our call), adds no verb we lack, and its fetch-modify-save
+  `update` re-implements the merge-live-row pattern our client documents as
+  box-measured traps (columns-on-update-user, admin/<name> org keys, the
+  built-in add-user gate). A three-commit project re-encoding those traps
+  under our v4.35.0 pin is an unverified layer over verified ground.
+
+Operator recipe (box-side, after enabling the `password` grant on a dedicated
+`casdoor-cli` application under built-in):
+`casdoor login --endpoint http://127.0.0.1:8000 --organization built-in
+--username admin --client-id <id> --client-secret <secret>`, then
+`casdoor users list --owner <stack-org> -o json`. Revisit when the CLI matures
+(checklist: pin it against the image then) or when a verb lands that the REST
+lane lacks.

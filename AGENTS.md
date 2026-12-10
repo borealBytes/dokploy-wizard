@@ -213,6 +213,15 @@ services. Availability and shapes below were measured on the reference box
   auth routes 404, so the in-container CLI is the only trusted identity lane
   (ADR 0020). `tea` (v0.16.0, `~/.local/bin/tea`) covers API-side reads —
   repos, users, orgs — once a token exists.
+- **`casdoor` CLI** (operator-side, optional) — `casdoor/casdoor-cli`
+  (v1.1.0) is good for human verification (`casdoor users list --owner
+  <stack-org> -o json`) after a `casdoor login` with a dedicated password-grant
+  application under built-in. The product lane is NOT it: `CasdoorClient` in
+  `src/dokploy_wizard/casdoor/client.py` stays authoritative because the image
+  ships no CLI (a downloaded binary would be the timer's first third-party
+  supply chain), the CLI needs its own application row + secret, and it
+  re-wraps the same endpoints whose traps our client already documents
+  (ADR 0020 addendum, 2026-12-10).
 - **`cf`** — the official Cloudflare CLI (v1.0.0-beta.28, `~/.local/bin/cf`)
   for verifying zone records, tunnel mappings, and Access policies the wizard
   creates. Authenticate with `cf auth` or `CLOUDFLARE_API_TOKEN`. Wrangler is
