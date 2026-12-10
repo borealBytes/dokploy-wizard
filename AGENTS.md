@@ -108,6 +108,12 @@ password, the surviving volume keeps the old one, and Dokploy crash-loops on
 its health check. A port-3000 preflight rejection means the old services were
 not fully removed.
 
+A coder-phase push that dies on `Failed to install .../docker ...: Failed
+instances ... net::ERR_CONNECTION_TIMED_OUT` (registry.terraform.io) is an
+upstream flake measured twice on the reference box: rerun the same
+`modify --force-phase coder` once before investigating — the provisioner
+reuses the locked provider versions on a good pass.
+
 What the helper does:
 
 1. Packages the repo.
@@ -251,6 +257,20 @@ Behavior-changing work lands **with** an ADR: new decisions get a number,
 superseded ones get a status annotation, never a rewrite. Plans of record
 (the full design docs with measured facts and verification checklists) live
 in `docs/plans/` and cite ADR numbers instead of restating them.
+
+Operating rules, in the same commit as the change they describe — not a
+later documentation pass:
+
+- **Update as you go.** When a session measures a fact that changes doctrine
+  (a pin moves, an endpoint 404s, a version flips behavior), append the
+  dated addendum to the affected ADR *and* update the
+  `docs/decisions/README.md` index (status lines, pending notes) in the same
+  commit. An addendum is appended, never a rewrite of accepted text.
+- **Scrub PII from recorded evidence.** ADRs, plans, and code comments quote
+  roles and shapes, not identities: no operator emails, workspace logins,
+  phone numbers, host IPs, or secret values. Say "the reference box" or
+  "the stack admin" instead of naming the person or the address; show a
+  password as a shape (`dw-<32 hex>`), never verbatim.
 
 ## See Also
 
