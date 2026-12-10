@@ -111,6 +111,7 @@ class FakeCloudflareBackend:
     access_provider: CloudflareAccessIdentityProvider | None = None
     access_apps: dict[str, CloudflareAccessApplication] = field(default_factory=dict)
     access_policies: dict[str, CloudflareAccessPolicy] = field(default_factory=dict)
+    deleted_access_providers: list[str] = field(default_factory=list)
     create_tunnel_calls: int = 0
     create_dns_calls: int = 0
     ordered_certificate_hosts: list[tuple[str, ...]] = field(default_factory=list)
@@ -269,6 +270,10 @@ class FakeCloudflareBackend:
         if policy is not None and policy.name == name:
             return policy
         return None
+
+    def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None:
+        del account_id
+        self.deleted_access_providers.append(provider_id)
 
     def create_access_policy(
         self,

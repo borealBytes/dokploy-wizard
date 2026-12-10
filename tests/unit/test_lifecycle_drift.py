@@ -1027,3 +1027,46 @@ def test_preserved_access_probe_is_state_dir_aware(
 
     assert report.entries[0].status == "ok"
     assert captured["state_dir"] == _P(tmp_path)
+
+def test_preserved_access_probe_resumes_pending_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ADR 0020 correction 12: a dry-run Access probe answering 'applied'
+    # means a teardown is pending — the preserved phase is not healthy and
+    # the modify must resume it (else gates would never come out).
+    from dokploy_wizard.lifecycle.drift import LifecycleDriftError
+
+    desired_state = resolve_desired_state(
+        RawEnvInput(
+            format_version=1,
+            values={
+                "STACK_NAME": "openmerge",
+                "ROOT_DOMAIN": "openmerge.me",
+                "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
+            },
+        )
+    )
+    raw_env = RawEnvInput(
+        format_version=1,
+        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"},
+    )
+    monkeypatch.setattr(
+        "dokploy_wizard.lifecycle.drift.reconcile_cloudflare_access",
+        lambda **_: SimpleNamespace(
+            result=SimpleNamespace(
+                outcome="applied",
+                otp_provider=None,
+                applications=(),
+                policies=(),
+                notes=("would come out",),
+            )
+        ),
+    )
+
+    with pytest.raises(LifecycleDriftError, match="cloudflare_access"):
+        _validate(
+            raw_env=raw_env,
+            desired_state=desired_state,
+            ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+            preserved_phases=("cloudflare_access",),
+        )

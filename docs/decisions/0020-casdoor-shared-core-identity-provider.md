@@ -638,3 +638,29 @@ the name, and a raw token shows exactly once at creation). Box answer owed:
 after a coder-phase push + workspace rebuild, `tea repos list` must work
 with zero setup, and the operator's private-repo + team-collaborator battery
 must go all green.
+
+### Correction 12: no exposed endpoint keeps a Cloudflare gate — the console joins the door
+
+Pass 2 adopted the operator-era Access app over `auth.openmerge.me` because
+the doctrine then read "the console keeps its own Access app". The operator
+has now overridden that clause by direct experience: walking the door, both
+LiteLLM and Gitea (which correctly auto-forwards to Casdoor) presented the
+Cloudflare one-time-PIN page *in front of* the identity system they were
+supposed to be logging into — "we should not be using Cloudflare Access for
+any of our endpoints here that we're exposing."
+
+Doctrine, replacement clause: on a front-door box whose LiteLLM SSO has
+actually shipped (same oracle as correction 10 — the gate only comes down
+once the replacement login works), **every wizard-published hostname rides
+Casdoor's own login; Access gates nothing**. The wizard-owned console app,
+its policy, and the OTP provider come out on the next pass, ledger-riding
+like the LiteLLM gate did (an unowned app merely present on a published
+hostname still gets the stale-wall delete). Pre-door boxes keep the full
+gate set — the OTP lane remains the lockout insurance *until* the door is
+real, and Dokploy (excluded from the door by the original directive) remains
+outside both.
+
+Convergence pin: the drift probe's dry-run Access reconcile can now answer
+`"applied"` — meaning a teardown is pending — and the preserved-phase
+validator treats exactly that as drift, resuming the one phase. Without the
+rule, correction 12's own gates would never come out on a same-code modify.

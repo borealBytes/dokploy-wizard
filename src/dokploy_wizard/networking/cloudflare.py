@@ -175,6 +175,8 @@ class CloudflareBackend(Protocol):
 
     def delete_access_policy(self, account_id: str, app_id: str, policy_id: str) -> None: ...
 
+    def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None: ...
+
 
 class CloudflareApiBackend:
     """Default Cloudflare backend using live API calls or env-driven fixtures."""
@@ -778,6 +780,20 @@ class CloudflareApiBackend:
         except CloudflareError as error_value:
             if "HTTP 404" in str(error_value):
                 return
+        return
+
+    def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None:
+        if self._mock_account_ok is not None:
+            return
+        try:
+            self._request_json(
+                method="DELETE",
+                path=f"/accounts/{account_id}/access/identity_providers/{provider_id}",
+            )
+        except CloudflareError as error_value:
+            if "HTTP 404" in str(error_value):
+                return
+            raise
             raise
 
     def _request_json(

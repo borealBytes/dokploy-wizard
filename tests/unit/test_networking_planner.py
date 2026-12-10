@@ -33,6 +33,7 @@ class FakeCloudflareBackend:
     access_provider: CloudflareAccessIdentityProvider | None = None
     access_apps: dict[str, CloudflareAccessApplication] = field(default_factory=dict)
     access_policies: dict[str, CloudflareAccessPolicy] = field(default_factory=dict)
+    deleted_access_providers: list[str] = field(default_factory=list)
     dns_record_updates: list[tuple[str, str, str, str, bool]] = field(default_factory=list)
     dns_records: dict[str, CloudflareDnsRecord] = field(default_factory=dict)
     dns_deletions: list[tuple[str, str]] = field(default_factory=list)
@@ -245,6 +246,10 @@ class FakeCloudflareBackend:
             if app.app_id == app_id:
                 del self.access_apps[domain]
                 self.access_policies.pop(app_id, None)
+
+    def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None:
+        del account_id
+        self.deleted_access_providers.append(provider_id)
 
     def delete_access_policy(self, account_id: str, app_id: str, policy_id: str) -> None:
         del account_id, policy_id
@@ -772,10 +777,15 @@ def test_front_door_takes_the_litellm_access_gate_out(tmp_path: Path) -> None:
         state_dir=tmp_path,
     )
 
-    assert [item.hostname for item in phase.result.applications] == ["auth.example.com"]
+    # Correction 12: with the door shipped NO exposed hostname stays gated —
+    # the console target drops too, and nothing new is created.
+    assert phase.result.applications == ()
+    assert phase.result.outcome == "applied"
     assert "litellm.example.com" not in backend.access_apps  # the owned app came out
     assert "app-litellm-id" not in backend.access_policies  # and its policy with it
-    assert any("Casdoor door owns the LiteLLM login" in note for note in phase.result.notes)
+    assert any(
+        "the LiteLLM login now rides the Casdoor door" in note for note in phase.result.notes
+    )
 
 
 def test_unshipped_sso_keeps_the_access_gate(tmp_path: Path) -> None:
@@ -829,6 +839,113 @@ def test_front_door_removes_a_stale_unowned_gate(tmp_path: Path) -> None:
     assert "litellm.example.com" not in backend.access_apps
     assert phase.result.outcome == "applied"
     assert any("not wizard-owned" in note for note in phase.result.notes)
+
+
+def test_front_door_takes_the_console_gate_and_provider_out(tmp_path: Path) -> None:
+    # Correction 12: the console's adopted gate (app + policy + OTP provider,
+    # all ledger rows) comes out when the door ships; Access guards nothing
+    # we expose.
+    from dokploy_wizard.networking.planner import (
+        ACCESS_APPLICATION_RESOURCE_TYPE,
+        ACCESS_OTP_PROVIDER_RESOURCE_TYPE,
+        ACCESS_POLICY_RESOURCE_TYPE,
+    )
+
+    _door_document(tmp_path, shipped=True)
+    backend = FakeCloudflareBackend(
+        access_provider=CloudflareAccessIdentityProvider(
+            provider_id="otp-provider-id",
+            name="One-time PIN login",
+            provider_type="onetimepin",
+        ),
+        access_apps={
+            "auth.example.com": CloudflareAccessApplication(
+                app_id="app-console-id",
+                name="Casdoor protected",
+                domain="auth.example.com",
+                app_type="self_hosted",
+                allowed_identity_provider_ids=(),
+            )
+        },
+        access_policies={
+            "app-console-id": CloudflareAccessPolicy(
+                policy_id="policy-console-id",
+                app_id="app-console-id",
+                name="Allow Casdoor",
+                decision="allow",
+                emails=("owner@example.com",),
+            )
+        },
+    )
+    ledger = OwnershipLedger(
+        format_version=1,
+        resources=(
+            OwnedResource(
+                resource_type=ACCESS_APPLICATION_RESOURCE_TYPE,
+                resource_id="app-console-id",
+                scope="account:account-123:access-app:auth.example.com",
+            ),
+            OwnedResource(
+                resource_type=ACCESS_POLICY_RESOURCE_TYPE,
+                resource_id="policy-console-id",
+                scope="account:account-123:access-policy:auth.example.com",
+            ),
+            OwnedResource(
+                resource_type=ACCESS_OTP_PROVIDER_RESOURCE_TYPE,
+                resource_id="otp-provider-id",
+                scope="account:account-123:access-otp-provider",
+            ),
+        ),
+    )
+
+    phase = reconcile_cloudflare_access(
+        dry_run=False,
+        raw_env=_raw_env(),
+        desired_state=_door_desired_state(),
+        ownership_ledger=ledger,
+        backend=backend,
+        state_dir=tmp_path,
+    )
+
+    assert phase.result.outcome == "applied"
+    assert phase.result.applications == ()
+    assert backend.access_apps == {}
+    assert backend.access_policies == {}
+    assert backend.deleted_access_providers == ["otp-provider-id"]
+    assert any("OTP provider" in note for note in phase.result.notes)
+
+
+def test_front_door_takes_an_unowned_console_gate_out(tmp_path: Path) -> None:
+    # The stale-wall path reaches the console hostname too: an app merely
+    # PRESENT on a wizard-published hostname comes out when the door ships.
+    _door_document(tmp_path, shipped=True)
+    backend = FakeCloudflareBackend(
+        access_apps={
+            "auth.example.com": CloudflareAccessApplication(
+                app_id="app-handmade",
+                name="hand-made gate",
+                domain="auth.example.com",
+                app_type="self_hosted",
+                allowed_identity_provider_ids=(),
+            )
+        },
+    )
+
+    phase = reconcile_cloudflare_access(
+        dry_run=False,
+        raw_env=_raw_env(),
+        desired_state=_door_desired_state(otp_emails=()),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+        state_dir=tmp_path,
+    )
+
+    assert backend.access_apps == {}
+    assert phase.result.outcome == "applied"
+    assert any(
+        "not wizard-owned" in note and "auth.example.com" in note
+        for note in phase.result.notes
+    )
 
 
 def test_no_emails_and_no_gate_stays_skipped(tmp_path: Path) -> None:

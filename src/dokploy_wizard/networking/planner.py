@@ -278,11 +278,18 @@ def reconcile_cloudflare_access(
     # LiteLLM login (SSO block shipped into the compose — not merely seeded,
     # or a dead exchange would meet a downed OTP), the Access gate over
     # litellm-admin comes OUT. The teardown rides the ledger, so an app the
-    # wizard did not create is never touched.
+    # wizard did not create is never touched. Correction 12 extends the
+    # directive to the whole exposed surface: no endpoint we publish keeps a
+    # Cloudflare gate once the door ships — the Casdoor console joins the
+    # services protected by its own GitHub/Google login, exactly like Gitea,
+    # and with zero gated hostnames left the wizard-owned OTP provider goes
+    # out too.
     teardown_notes: tuple[str, ...] = ()
     if _litellm_door_owns_login(desired_state=desired_state, state_dir=state_dir):
         target_hostnames = tuple(
-            item for item in target_hostnames if item[0] != _LITELLM_ADMIN_ACCESS_KEY
+            item
+            for item in target_hostnames
+            if item[0] not in {_LITELLM_ADMIN_ACCESS_KEY, _CASDOOR_ACCESS_KEY}
         )
         teardown_notes = _teardown_owned_litellm_access(
             dry_run=dry_run,
@@ -292,6 +299,24 @@ def reconcile_cloudflare_access(
             ownership_ledger=ownership_ledger,
             backend=backend,
         )
+        casdoor_plan = desired_state.shared_core.casdoor
+        if casdoor_plan is not None:
+            teardown_notes += _teardown_owned_gate(
+                dry_run=dry_run,
+                account_id=credentials.account_id,
+                hostname=casdoor_plan.hostname,
+                ownership_ledger=ownership_ledger,
+                backend=backend,
+                cause="the Casdoor console is an exposed login surface and no exposed "
+                "login keeps a Cloudflare gate (ADR 0020 correction 12)",
+            )
+        if not target_hostnames:
+            teardown_notes += _teardown_owned_access_provider(
+                dry_run=dry_run,
+                account_id=credentials.account_id,
+                ownership_ledger=ownership_ledger,
+                backend=backend,
+            )
     if not emails or not target_hostnames:
         if teardown_notes:
             return AccessPhase(
@@ -455,50 +480,60 @@ def _teardown_owned_litellm_access(
     )
     if hostname is None:
         return ()
-    app_entry = next(
-        (
-            resource
-            for resource in ownership_ledger.resources
-            if resource.resource_type == ACCESS_APPLICATION_RESOURCE_TYPE
-            and resource.scope == _access_application_scope(account_id, hostname)
-        ),
-        None,
+    return _teardown_owned_gate(
+        dry_run=dry_run,
+        account_id=account_id,
+        hostname=hostname,
+        ownership_ledger=ownership_ledger,
+        backend=backend,
+        cause="the LiteLLM login now rides the Casdoor door (ADR 0020 directive)",
     )
-    policy_entry = next(
-        (
-            resource
-            for resource in ownership_ledger.resources
-            if resource.resource_type == ACCESS_POLICY_RESOURCE_TYPE
-            and resource.scope == _access_policy_scope(account_id, hostname)
-        ),
-        None,
+
+
+def _teardown_owned_gate(
+    *,
+    dry_run: bool,
+    account_id: str,
+    hostname: str,
+    ownership_ledger: OwnershipLedger,
+    backend: CloudflareBackend,
+    cause: str,
+) -> tuple[str, ...]:
+    """Take one hostname's Access app/policy out; the ledger decides ownership.
+
+    With nothing owned, an Access app merely PRESENT on the domain
+    (operator-made or predecessor — box-measured: a real gate with zero
+    ledger entries) is still a stale wall in front of the door. The hostname
+    is wizard-published (DNS + tunnel ingress are ours), so the directive
+    reaches it: delete the app; Cloudflare cascades its policies.
+    """
+
+    app_entry = _find_owned_access_resource(
+        ownership_ledger,
+        resource_type=ACCESS_APPLICATION_RESOURCE_TYPE,
+        scope=_access_application_scope(account_id, hostname),
+    )
+    policy_entry = _find_owned_access_resource(
+        ownership_ledger,
+        resource_type=ACCESS_POLICY_RESOURCE_TYPE,
+        scope=_access_policy_scope(account_id, hostname),
     )
     if app_entry is None and policy_entry is None:
-        # Nothing the wizard owns. But when the door owns this hostname's
-        # login, an Access app merely PRESENT on the domain (operator-made or
-        # predecessor — box-measured: a real gate with zero ledger entries)
-        # is a stale wall in front of the door. The hostname is wizard-
-        # published (DNS + tunnel ingress are ours), so the directive reaches
-        # it: delete the app; Cloudflare cascades its policies.
         app = backend.find_access_application_by_domain(account_id, hostname)
         if app is None:
             return ()
         if dry_run:
             return (
                 f"Cloudflare Access over '{hostname}' would come out: the app is not "
-                "wizard-owned but the Casdoor door owns the login (ADR 0020 directive).",
+                f"wizard-owned, but {cause}.",
             )
         backend.delete_access_application(account_id, app.app_id)
         return (
-            f"Removed the Cloudflare Access application over '{hostname}': not wizard-"
-            "owned, but the LiteLLM login now rides the Casdoor door and the gate only "
-            "hid the door (ADR 0020 directive).",
+            f"Removed the Cloudflare Access application over '{hostname}': not "
+            f"wizard-owned, but {cause}.",
         )
     if dry_run:
-        return (
-            f"Cloudflare Access over '{hostname}' would come out: the Casdoor "
-            "door owns the LiteLLM login.",
-        )
+        return (f"Cloudflare Access over '{hostname}' would come out: {cause}.",)
     if policy_entry is not None and app_entry is not None:
         backend.delete_access_policy(
             account_id, app_entry.resource_id, policy_entry.resource_id
@@ -508,7 +543,35 @@ def _teardown_owned_litellm_access(
     return (
         f"Removed the wizard-owned Cloudflare Access policy over '{hostname}'.",
         f"Removed the wizard-owned Cloudflare Access application over '{hostname}': "
-        "the LiteLLM login now rides the Casdoor door (ADR 0020 directive).",
+        f"{cause}.",
+    )
+
+
+def _teardown_owned_access_provider(
+    *,
+    dry_run: bool,
+    account_id: str,
+    ownership_ledger: OwnershipLedger,
+    backend: CloudflareBackend,
+) -> tuple[str, ...]:
+    """Drop the wizard-owned OTP provider once no gated hostname remains."""
+
+    entry = _find_owned_access_resource(
+        ownership_ledger,
+        resource_type=ACCESS_OTP_PROVIDER_RESOURCE_TYPE,
+        scope=_access_provider_scope(account_id),
+    )
+    if entry is None:
+        return ()
+    if dry_run:
+        return (
+            "The wizard-owned Cloudflare Access OTP provider would come out: no exposed "
+            "login keeps an Access gate (ADR 0020 correction 12).",
+        )
+    backend.delete_access_identity_provider(account_id, entry.resource_id)
+    return (
+        "Removed the wizard-owned Cloudflare Access OTP provider: no exposed login "
+        "keeps an Access gate (ADR 0020 correction 12).",
     )
 
 

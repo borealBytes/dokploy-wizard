@@ -267,6 +267,16 @@ def _validate_phase(
                 return DriftEntry(
                     phase=phase, status="ok", detail="Cloudflare Access remains skipped."
                 )
+            if access.outcome == "applied":
+                # ADR 0020 correction 12: on the dry-run probe 'applied' can
+                # only mean a teardown is pending — the preserved phase is
+                # not healthy and must resume (the lesson of correction 10's
+                # addendum cuts both ways).
+                return DriftEntry(
+                    phase=phase,
+                    status="drift",
+                    detail="Cloudflare Access teardown is pending; resuming the phase.",
+                )
             actions = {
                 *([access.otp_provider.action] if access.otp_provider is not None else []),
                 *(item.action for item in access.applications),

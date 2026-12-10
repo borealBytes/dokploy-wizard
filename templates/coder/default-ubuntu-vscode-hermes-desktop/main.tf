@@ -327,11 +327,20 @@ locals {
     if ! command -v tea >/dev/null 2>&1; then
       # dl.gitea.com is tea's own release CDN (gitea.com/gitea/tea publishes
       # there); route unverified at this pin, so a miss is a note, not a crash.
-      if curl -fsSL -o /tmp/tea "https://dl.gitea.com/tea/latest/tea-linux-amd64"; then
-        $_SUDO install -m 0755 /tmp/tea /usr/local/bin/tea
-      else
-        echo "dokploy-wizard: tea download refused; continuing without it" >&2
-      fi
+      # Box-measured: once, the mid-boot network storm turned the CDN hop into
+      # a one-shot download failure while the identity lane still signed the
+      # (absent) CLI in — a retry and a second origin turn that bad-luck boot
+      # into a rare double fault instead of a workspace without tea.
+      _dw_tea_ok=0
+      for _dw_tea_url in \
+        "https://dl.gitea.com/tea/latest/tea-linux-amd64" \
+        "https://gitea.com/gitea/tea/releases/latest/download/tea-linux-amd64"; do
+        if curl -fsSL --retry 3 --retry-delay 2 -o /tmp/tea "$_dw_tea_url"; then
+          $_SUDO install -m 0755 /tmp/tea /usr/local/bin/tea && _dw_tea_ok=1 && break
+        fi
+      done
+      [ "$_dw_tea_ok" = 1 ] \
+        || echo "dokploy-wizard: tea download refused; continuing without it" >&2
       rm -f /tmp/tea
     fi
     if ! command -v wrangler >/dev/null 2>&1; then

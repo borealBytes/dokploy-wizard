@@ -304,6 +304,9 @@ class FakeCloudflareBackend:
                 del self.access_apps[domain]
                 self.access_policies.pop(app_id, None)
 
+    def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None:
+        del account_id, provider_id
+
     def delete_access_policy(self, account_id: str, app_id: str, policy_id: str) -> None:
         del account_id, policy_id
         self.access_policies.pop(app_id, None)
