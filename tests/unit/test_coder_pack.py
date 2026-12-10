@@ -5735,11 +5735,15 @@ def test_session_token_rides_a_fresh_document_without_touching_the_door(
     )
     backend = _front_door_backend(tmp_path)
 
-    def never(**kwargs: object) -> str:
+    def probe_only(**kwargs: Any) -> Any:
+        if kwargs["method"] == "GET" and str(kwargs["path"]) == "/api/v2/users/me":
+            # The correction-8 ladder probes the stored credential before it
+            # trusts it; the probe is the only request this path may make.
+            return {"login_type": "oidc"}
         raise AssertionError("a live wizard token must not re-login or re-mint")
 
-    monkeypatch.setattr(coder_module, "_coder_login", never)
-    monkeypatch.setattr(coder_module, "_coder_request", never)
+    monkeypatch.setattr(coder_module, "_coder_login", probe_only)
+    monkeypatch.setattr(coder_module, "_coder_request", probe_only)
 
     assert backend._coder_session_token() == "pat-live-token"
     assert backend._wizard_token_minted is False
@@ -5775,8 +5779,14 @@ def test_session_token_rotates_an_expiring_document_over_its_own_session(
 
     def fake_request(**kwargs: Any) -> Any:
         seen.append(dict(kwargs))
-        if str(kwargs["path"]).endswith("/tokenconfig"):
+        path = str(kwargs["path"])
+        if path.endswith("/tokenconfig"):
             return {"max_token_lifetime": 2160 * 3600 * 10**9}
+        if kwargs["method"] == "GET" and path == "/api/v2/users/me":
+            # Correction 8: the ladder probes the stored credential before
+            # trusting it — alive here, so the rotation rides it. The mint's
+            # own login-type read rides the same route later.
+            return {"login_type": "password"}
         if kwargs["method"] == "GET":
             return [{"id": "key-old", "token_name": "dokploy-wizard"}]
         if kwargs["method"] == "DELETE":
@@ -5786,25 +5796,240 @@ def test_session_token_rotates_an_expiring_document_over_its_own_session(
     monkeypatch.setattr(coder_module, "_coder_request", fake_request)
 
     assert backend._coder_session_token() == "pat-rotated-token"
-    # Token names are unique per user at the pin (409 on collision), so the
-    # rotation must be delete-then-create over the old token's own session —
-    # after the ceiling probe, which is what makes the same-pass re-apply
-    # race (box-taught on the second flip) safe.
-    assert seen[0]["path"] == "/api/v2/users/me/keys/tokens/tokenconfig"
-    assert seen[1]["method"] == "GET"
-    assert seen[1]["path"] == "/api/v2/users/me/keys/tokens"
-    assert seen[2] == {
+    # The liveness probe comes first, then the rotation: token names are
+    # unique per user at the pin (409 on collision), so it must be
+    # delete-then-create over the old token's own session — after the
+    # ceiling probe, which is what makes the same-pass re-apply race
+    # (box-taught on the second flip) safe.
+    assert seen[0]["method"] == "GET"
+    assert seen[0]["path"] == "/api/v2/users/me"
+    assert [call["path"] for call in seen[1:5]] == [
+        "/api/v2/users/me/keys/tokens/tokenconfig",
+        "/api/v2/users/me/keys/tokens",
+        "/api/v2/users/me/keys/key-old",
+        "/api/v2/users/me/keys/tokens",
+    ]
+    assert seen[3] == {
         "hostname": "coder.example.com",
         "method": "DELETE",
         "path": "/api/v2/users/me/keys/key-old",
         "expected_statuses": {200, 204},
         "session_token": "pat-expiring-soon",
     }
-    assert seen[3]["method"] == "POST"
+    assert seen[4]["method"] == "POST"
     # The document existed before this pass: this is a rotation, not the
     # first mint, so the compose re-apply flag stays down.
     assert backend._wizard_token_minted is False
     assert load_coder_wizard_token(tmp_path).token == "pat-rotated-token"
+
+
+def test_revoked_document_recovers_over_the_password_door(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Correction 8, box-measured: the identity timer's logout DELETED the
+    # freshly minted PAT (`/users/logout` riding a personal API key deletes
+    # the key — throwaway-token experiment, reference box 2026-12-10). A dead
+    # document is not a dead lane: the ladder probes, finds the row refused,
+    # and re-mints over the still-open password door while the door exists.
+    import datetime
+
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at=now.isoformat(timespec="seconds"),
+            login="me",
+            token="pat-dead",
+            expires_at=(now + datetime.timedelta(days=29)).isoformat(timespec="seconds"),
+            owner_login_type="password",
+        ),
+    )
+
+    def fake_request(**kwargs: Any) -> Any:
+        path = str(kwargs["path"])
+        if path == "/api/v2/users/me":
+            if kwargs["session_token"] == "pat-dead":
+                raise coder_module._CoderHTTPError(status=401)
+            return {"login_type": "password"}
+        if path.endswith("/tokenconfig"):
+            return {"max_token_lifetime": 2160 * 3600 * 10**9}
+        if kwargs["method"] == "GET":
+            return None  # the deleted row: the list answers `null` at the pin
+        return {"key": "pat-reborn"}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+    monkeypatch.setattr(coder_module, "_coder_login", lambda **kwargs: "session-password")
+
+    token, minted, logout = coder_module._resolve_coder_session(
+        hostname="coder.example.com",
+        state_dir=tmp_path,
+        admin_email="admin@example.com",
+        admin_password="pw",
+        front_door=True,
+    )
+
+    assert token == "pat-reborn"
+    assert minted is False  # recovery, not a first mint: no compose re-apply owed
+    assert logout == "session-password"  # the transient login belongs to the caller to dispose
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None
+    assert document.token == "pat-reborn"
+
+
+def test_revoked_document_behind_a_welded_door_fails_loudly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # After the flip the password door is gone; a deleted token then has no
+    # ladder left and the lane says so, instead of silently degrading.
+    import datetime
+
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at=now.isoformat(timespec="seconds"),
+            login="me",
+            token="pat-dead",
+            expires_at=(now + datetime.timedelta(days=29)).isoformat(timespec="seconds"),
+            owner_login_type="oidc",
+        ),
+    )
+
+    def dead(**kwargs: Any) -> Any:
+        if str(kwargs["path"]) == "/api/v2/users/me":
+            raise coder_module._CoderHTTPError(status=401)
+        raise AssertionError("no mint may be attempted")
+
+    monkeypatch.setattr(coder_module, "_coder_request", dead)
+
+    def welded(**kwargs: Any) -> str:
+        raise coder_module._CoderHTTPError(status=403)
+
+    monkeypatch.setattr(coder_module, "_coder_login", welded)
+
+    with pytest.raises(coder_module.CoderError, match="gone on the server side"):
+        coder_module._resolve_coder_session(
+            hostname="coder.example.com",
+            state_dir=tmp_path,
+            admin_email="admin@example.com",
+            admin_password="pw",
+            front_door=True,
+        )
+    assert load_coder_wizard_token(tmp_path).token == "pat-dead"  # untouched on loud failure
+
+
+def test_transient_probe_blip_rides_the_document(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A 5xx mid Dokploy's asynchronous roll is NOT evidence of revocation —
+    # minting then would ride the same blip. The stored token survives.
+    import datetime
+
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at=now.isoformat(timespec="seconds"),
+            login="me",
+            token="pat-live-token",
+            expires_at=(now + datetime.timedelta(days=29)).isoformat(timespec="seconds"),
+            owner_login_type="password",
+        ),
+    )
+
+    def blip(**kwargs: Any) -> Any:
+        raise coder_module._CoderHTTPError(status=503)
+
+    def never_login(**kwargs: Any) -> str:
+        raise AssertionError("a transient blip must not trigger a re-login")
+
+    monkeypatch.setattr(coder_module, "_coder_request", blip)
+    monkeypatch.setattr(coder_module, "_coder_login", never_login)
+
+    token, minted, logout = coder_module._resolve_coder_session(
+        hostname="coder.example.com",
+        state_dir=tmp_path,
+        admin_email="admin@example.com",
+        admin_password="pw",
+        front_door=True,
+    )
+    assert (token, minted, logout) == ("pat-live-token", False, None)
+
+
+def test_timer_lane_never_logs_out_the_wizard_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The regression itself: the identity timer's finally-clause logout was
+    # deleting the wizard's PAT every five minutes. With a live document the
+    # lane rides it, logs nothing out, and never touches the password door.
+    import datetime
+
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at=now.isoformat(timespec="seconds"),
+            login="me",
+            token="pat-live",
+            expires_at=(now + datetime.timedelta(days=29)).isoformat(timespec="seconds"),
+            owner_login_type="password",
+        ),
+    )
+
+    def fake_request(**kwargs: Any) -> Any:
+        assert kwargs["method"] == "GET"
+        assert str(kwargs["path"]) == "/api/v2/users/me"
+        return {"login_type": "password"}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+    monkeypatch.setattr(
+        coder_module,
+        "_coder_login",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("live document: no login owed")),
+    )
+    logged_out: list[str] = []
+    monkeypatch.setattr(
+        coder_module, "_coder_logout", lambda **kwargs: logged_out.append(kwargs["session_token"])
+    )
+    roster_calls: list[dict[str, object]] = []
+
+    def fake_roster(**kwargs: Any) -> dict[str, str]:
+        roster_calls.append(dict(kwargs))
+        return {"clayton": "clayton@example.com"}
+
+    monkeypatch.setattr(coder_module, "_coder_roster", fake_roster)
+
+    coder_module.sync_stack_identities(
+        coder_hostname="coder.example.com",
+        admin_email="admin@example.com",
+        admin_password="pw",
+        gitea_hostname="",
+        filex_hostname="",
+        state_dir=tmp_path,
+    )
+
+    assert roster_calls[0]["session_token"] == "pat-live"  # lanes ride the PAT
+    assert logged_out == []  # and the PAT leaves the pass ALIVE
 
 
 def test_mint_only_retires_its_own_name_and_leaves_foreign_tokens(

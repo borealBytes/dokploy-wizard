@@ -3,7 +3,7 @@
 **Status: implemented on this branch** (flag `CASDOOR_FRONT_DOOR`, default OFF;
 see the same-day ADR 0020 addendum for the shipped shape). The §H ledger below
 is what still rides on the reference box after the flag deploys. Flip state
-(2026-12-10, corrections 1–4 in ADR 0020): FileX through-the-door login is
+(2026-12-10, corrections 1–8 in ADR 0020): FileX through-the-door login is
 browser-proven, Gitea's form-hide pair is live and probe-measured, and the
 Coder flip converged on the `me`-scoped mint plus the domain unpin. The box
 silently moved to Coder **v2.40.1** (compose rendered `:latest`), so the pack
@@ -310,7 +310,12 @@ posture is one operator env line and reversible.
    otherwise). Keep `FILEX_AUTH_DRIVERS=local,oidc`, keep
    `FILEX_OIDC_TRUST_EMAIL=true`. Decide `FILEX_OIDC_LOGOUT` after the
    post-logout measurement; gallery pass: set `branding.sso_label`
-   ("Continue with Casdoor").
+   ("Continue with Casdoor"). PROBE GOTCHA (battery-measured): the bounce is
+   CLIENT-side — `FILEX_OIDC_AUTO_REDIRECT` ships in the SPA payload, so
+   curling `/login` answers 404 (not a route; not evidence of a broken door)
+   and the meaningful edge observation is `GET /` → 302 into the app shell
+   with `?local=1` still serving. Browser proof (the real gate) already
+   landed: root lands on the Casdoor picker with no click on local.
 3. **Gitea:** render `GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM='false'`
    (+ decide `ENABLE_PASSKEY_AUTHENTICATION` off for the zero-click
    bounce); DELETE the nine `GITEA__openid-connect__casdoor__*` compose keys
@@ -357,7 +362,12 @@ posture is one operator env line and reversible.
    so the mint waits on `GET /api/v2/users/me/keys/tokens/tokenconfig` until
    the RUNNING server can hold the 30-day ask.
    STILL OWED: 403-under-flag confirmation, PAT-reuse as session for the
-   lane's verbs (template push, secrets), logout-on-PAT.
+   lane's verbs (template push, secrets). LOGOUT-ON-PAT MEASURED (correction
+   8): POST `/users/logout` riding a PAT answers 200 and DELETES the key —
+   the identity timer's own cleanup was killing each fresh mint. The lane is
+   now a self-healing ladder (three-way liveness probe; recovery over the
+   password door; loud fail behind the welded one) and logs out only sessions
+   the wizard created.
 2. Coder OIDC with the CURRENT lowercase `tokenFields`: capture
    `CODER_LOG_FILTER=".*got oidc claims.*"`; does a seeded person's first
    OIDC login land (userinfo email_verified present?) — then decide the

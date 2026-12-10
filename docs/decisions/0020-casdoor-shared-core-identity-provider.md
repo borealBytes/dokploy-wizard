@@ -416,3 +416,51 @@ deep-link homepage, signup pair). The compared set is now every CONFIG key
 the payload sends — credentials stay server-wins, and a fully-matched row is
 still a noop (test-pinned both ways). Delivered by
 `dokploy-wizard-remote modify --force-phase shared_core`.
+
+### Box-measured correction 8 (the PAT mystery): `/users/logout` riding a personal API key DELETES the key
+
+The post-mint battery flaked: the document's PAT 401ed everywhere minutes
+after a clean mint, the token list answered `null` (the row is gone; an empty
+list answers `null`, not `[]`, at v2.40.1), the container had never restarted,
+and the document's mtime was the mint's own instant read in local time — a
+rewrite never happened. The culprit was the wizard itself: the identity timer's
+session-leak cleanup logged out whatever session the pass rode, and logout with
+a personal API key is key DELETION, not session close. Throwaway-token
+experiment on the reference box, 2026-12-10: mint → `/users/me` 200 →
+`POST /users/logout` 200 → `/users/me` 401 → the row is absent from the list.
+The first timer pass after any mint therefore killed that mint, and every later
+run (and the battery) inherited the corpse.
+
+The lane is now a credential ladder (test-pinned): `_resolve_coder_session`
+probes the stored token with `GET /api/v2/users/me` before trusting it, and the
+probe answers THREE ways — a login type when accepted, `""` only on
+401/403/404 (the server deletes a revoked key rather than marking it), and
+`None` on 5xx/transport, which must never read as revocation (a routine async
+Dokploy roll would otherwise trigger a recovery mint riding the same blip;
+correction 5's patient tokenconfig poller stays the oracle inside the mint).
+A deleted document heals over the still-open password door — the disposable
+login session is handed back for the caller's finally-clause — and a deleted
+token behind the welded door fails LOUD with the operator recipe, because the
+lane has no third way in. The lane's finally now disposes ONLY login sessions
+the wizard created, never the API token. Two side effects for free: the
+five-minute timer runs the whole ladder (probe, recovery mint, watchdog
+rewrite), so a door box is self-sustaining between modifies; and the liveness
+probe doubles as the once-per-pass while-unconverted watchdog, so the probe
+budget did not grow.
+
+## Operator directive (2026-12-10, latest): LiteLLM's login moves through the door too
+
+Asked whether the Access-OTP posture generalizes, the operator ruled: **every
+surface that carries a publicly exposed login goes through the Casdoor door —
+Dokploy alone keeps its own login** (0001's anchor stands, and it is the ONLY
+exception). LiteLLM today answers with Cloudflare Access as its admin-UI login;
+under the directive that gate comes down (Access's only remaining job in the
+stack is the opportunistic email-OTP wrapper, and the Casdoor console's own
+Access app — the crown jewel sits in front of the door, so the door cannot
+guard it without chicken-and-egg). Implementation rides the already-wired
+`LITELLM_SSO_ENABLED` flag: render the `GENERIC_*` set from
+`casdoor-clients.json` per workspec §H.5 (two-pass converge), adopt-by-email
+onto the align-lane user rows, and remove the `litellm` Access application +
+policy when the door owns the hostname — with the measured >5-DB-user license
+cliff counted BEFORE the flip ships, and `/fallback/login` staying as the
+break-glass ADR 0021 promised.

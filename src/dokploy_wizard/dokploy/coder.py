@@ -321,69 +321,20 @@ class DokployCoderBackend:
 
         Password login while the door exists; the stored personal API token
         once the front door has shipped it (or is shipping it this pass).
-        A token inside the re-mint window rotates over its own still-live
-        session — after the flip the password door is welded shut, and the
-        lane must never need it again.
+        The ladder lives in `_resolve_coder_session` — the same code the
+        identity-timer lane runs, so a token revoked server-side (box-measured:
+        `/users/logout` with a personal API key DELETES the key) heals the same
+        way on a five-minute pass as on a modify.
         """
-        from dokploy_wizard.state.store import (
-            load_coder_wizard_token,
-            write_coder_wizard_token,
+        token, minted, _logout = _resolve_coder_session(
+            hostname=self._hostname,
+            state_dir=self._state_dir,
+            admin_email=self._admin_email,
+            admin_password=self._admin_password,
+            front_door=self._casdoor_front_door,
         )
-
-        document = load_coder_wizard_token(self._state_dir)
-        if document is not None and not _wizard_token_expiring(document):
-            token = document.token
-        elif document is None and not self._casdoor_front_door:
-            # No door, no need for a PAT: the plain password session is the
-            # historical lane and minting would leave a stray token behind.
-            return _coder_login(
-                hostname=self._hostname,
-                email=self._admin_email,
-                password=self._admin_password,
-            )
-        else:
-            mint_session = (
-                document.token
-                if document is not None
-                else _coder_login(
-                    hostname=self._hostname,
-                    email=self._admin_email,
-                    password=self._admin_password,
-                )
-            )
-            fresh = _mint_coder_wizard_token(
-                hostname=self._hostname,
-                session_token=mint_session,
-                # "me", not the email-derived guess: box-measured the first flip,
-                # the owner login is the admin email's local part (clayton), and
-                # UserParam 404s on a non-self name for a plain member — the
-                # self-scope is exactly the permission boundary a mint needs
-                # anyway (and the stored login rides the mint response).
-                login="me",
-            )
-            write_coder_wizard_token(self._state_dir, fresh)
-            if document is None:
-                self._wizard_token_minted = True
-            document, token = fresh, fresh.token
-        if document.owner_login_type != "oidc":
-            # Cheap while-unconverted watchdog: one GET /users/me per pass
-            # until the owner account answers `oidc`, so the pass after the
-            # human's one-time browser conversion already ships
-            # CODER_DISABLE_PASSWORD_AUTH without needing a hint.
-            measured = _coder_owner_login_type(
-                hostname=self._hostname, session_token=token
-            )
-            if measured != "" and measured != document.owner_login_type:
-                write_coder_wizard_token(
-                    self._state_dir,
-                    dataclasses.replace(
-                        document,
-                        owner_login_type=measured,
-                        updated_at=datetime.datetime.now(
-                            datetime.timezone.utc
-                        ).isoformat(timespec="seconds"),
-                    ),
-                )
+        if minted:
+            self._wizard_token_minted = True
         return token
 
     def _filex_provisioner_state(self) -> FilexProvisionerState | None:
@@ -1566,6 +1517,149 @@ def _wizard_token_expiring(document: object) -> bool:
         return True
     remaining = (expires - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
     return remaining < _CODER_WIZARD_TOKEN_REMINT_WINDOW_SECONDS
+
+
+def _coder_token_login_type(*, hostname: str, session_token: str) -> str | None:
+    """The credential's login type as `GET /api/v2/users/me` answers — three ways.
+
+    A login-type string when the server ACCEPTS the credential; `""` when it
+    REFUSES it (401/403/404 — the box experiment showed a deleted personal API
+    key 401s and its row disappears from the token list, which answers `null`,
+    not `[]`, at v2.40.1); and `None` when no answer arrived (5xx or transport,
+    e.g. mid Dokploy's asynchronous service roll) — an unreachable server must
+    never read as a revoked token, or a routine redeploy would trigger a
+    recovery mint whose own login attempt rides the same blip.
+    """
+    try:
+        response = _coder_request(
+            hostname=hostname,
+            method="GET",
+            path="/api/v2/users/me",
+            session_token=session_token,
+        )
+    except _CoderHTTPError as exc:
+        return None if exc.status not in (401, 403, 404) else ""
+    except (urlerror.URLError, OSError, ValueError):
+        return None
+    if not isinstance(response, dict):
+        return ""
+    return str(response.get("login_type") or "")
+
+
+def _resolve_coder_session(
+    *,
+    hostname: str,
+    state_dir: Path,
+    admin_email: str,
+    admin_password: str,
+    front_door: bool,
+) -> tuple[str, bool, str | None]:
+    """The wizard's Coder credential ladder (ADR 0020 correction 8).
+
+    Returns `(session_token, minted_now, logout_token)`. `logout_token` names
+    the credential a caller should dispose of when its pass ends — and it is
+    ONLY ever a login session this call created: `POST /api/v2/users/logout`
+    riding a personal API key DELETES the key (box-measured on the reference
+    box, 2026-12-10, with a throwaway token: the POST answers 200, the row
+    vanishes from the token list, the next call 401s). The session-leak
+    cleanup predates the PAT; the identity timer rode it and killed each
+    freshly minted token on its first five-minute pass.
+
+    The ladder: a live document outside the re-mint window rides as-is (the
+    liveness probe's answer doubles as the while-unconverted watchdog's);
+    a missing document on a non-door box is the historical plain password
+    session; anything else re-mints — over the document's own live session
+    when the row still authenticates (in-window rotation survives the welded
+    password door), over the password door while it is open (the deleted-token
+    recovery). A deleted token behind a welded door fails LOUD: the lane has
+    no third way in.
+    """
+    from dokploy_wizard.state.store import (
+        load_coder_wizard_token,
+        write_coder_wizard_token,
+    )
+
+    document = load_coder_wizard_token(state_dir)
+    measured = (
+        _coder_token_login_type(hostname=hostname, session_token=document.token)
+        if document is not None
+        else None
+    )
+    if document is not None and measured != "" and not _wizard_token_expiring(document):
+        # `measured is None` (transient) rides the stored token on purpose:
+        # the mint below, when one is owed this pass, keeps the patient
+        # tokenconfig poller as its oracle (correction 5).
+        token = document.token
+        minted = False
+        logout_token: str | None = None
+    elif document is None and not front_door:
+        # No door, no need for a PAT: the plain password session is the
+        # historical lane and minting would leave a stray token behind. The
+        # returned session belongs to the caller to dispose (the timer lane
+        # does; the coder phase has always left its login sessions).
+        session = _coder_login(hostname=hostname, email=admin_email, password=admin_password)
+        return session, False, session
+    else:
+        if document is not None and measured != "":
+            # In-window rotation (or a transient probe miss): ride the token's
+            # own still-live session — after the flip the password door is
+            # welded shut and the lane must never need it again.
+            mint_session = document.token
+        else:
+            try:
+                mint_session = _coder_login(
+                    hostname=hostname,
+                    email=admin_email,
+                    password=admin_password,
+                )
+            except (_CoderHTTPError, urlerror.URLError, OSError) as exc:
+                raise CoderError(
+                    "The wizard's Coder API token is gone on the server side and the"
+                    f" password lane to re-mint it failed ({exc}). Mint a token named"
+                    f" '{CODER_WIZARD_TOKEN_LABEL}' once from the Coder UI, or leave"
+                    " the password login enabled for one pass so the lane can heal."
+                ) from exc
+        fresh = _mint_coder_wizard_token(
+            hostname=hostname,
+            session_token=mint_session,
+            # "me", not the email-derived guess: box-measured the first flip,
+            # the owner login is the admin email's local part, and UserParam
+            # 404s on a non-self name for a plain member — the self-scope is
+            # exactly the permission boundary a mint needs anyway (and the
+            # stored login rides the mint response).
+            login="me",
+        )
+        write_coder_wizard_token(state_dir, fresh)
+        minted = document is None
+        document, token = fresh, fresh.token
+        # The mint already recorded this session's login type; the watchdog
+        # stays quiet until a later pass' probe.
+        measured = None
+        # The old credential: dead by the rotation's retire, or the login
+        # session this call created.
+        logout_token = mint_session
+    if (
+        document is not None
+        and measured
+        and measured != document.owner_login_type
+    ):
+        # Cheap while-unconverted watchdog: the probe doubles as one GET
+        # /users/me per pass until the owner account answers `oidc`, so the
+        # pass after the human's one-time browser conversion already ships
+        # CODER_DISABLE_PASSWORD_AUTH without needing a hint. A measured
+        # downgrade back to `password` rewrites too — the gate re-defers,
+        # honestly.
+        write_coder_wizard_token(
+            state_dir,
+            dataclasses.replace(
+                document,
+                owner_login_type=measured,
+                updated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+            ),
+        )
+    return token, minted, logout_token
 
 
 def _delete_wizard_named_tokens(
@@ -3184,26 +3278,29 @@ def sync_stack_identities(
     Coder surface aligns first (it is where the person types the password
     before anything else can attribute to them), then the per-surface lanes
     seed and align. A declared login the roster does not carry is warned about
-    once per pass. The login session created here is logged out on the way:
-    `/api/v2/users/login` mints a persistent session per call, and a timer
-    pass must not pile them up (measured: each login row shows in the Coder
-    access tokens UI).
+    once per pass. Sessions are disposed on the way: `/api/v2/users/login`
+    mints a PERSISTENT session per call and a timer pass must not pile them
+    up (measured: each login row shows in the Coder access tokens UI) — but
+    the wizard's personal API token is NEVER logged out, because
+    `/users/logout` riding a personal API key deletes the key (box-measured
+    correction 8; the earlier unconditional logout here killed each freshly
+    minted token on its first five-minute pass).
     """
     from dokploy_wizard.state.store import (
-        load_coder_wizard_token,
         load_filex_provisioner,
         load_gitea_provisioner,
     )
 
-    # ADR 0020 front-door: the timer lane rides the stored wizard API token
-    # when one exists — on a federated box the password door may already be
-    # welded shut, and a token read is cheaper than a login session anyway
-    # (the session-leak doctrine this lane already follows gets it for free).
-    wizard_token = load_coder_wizard_token(state_dir)
-    session_token = (
-        wizard_token.token
-        if wizard_token is not None
-        else _coder_login(hostname=coder_hostname, email=admin_email, password=admin_password)
+    # ADR 0020 front-door + correction 8: the timer rides the same credential
+    # ladder the coder phase uses — including the recovery that re-mints a
+    # token revoked server-side over the still-open password door, so the
+    # lane heals itself between modify passes.
+    session_token, _minted, logout_token = _resolve_coder_session(
+        hostname=coder_hostname,
+        state_dir=state_dir,
+        admin_email=admin_email,
+        admin_password=admin_password,
+        front_door=bool(getattr(casdoor_seed, "front_door", False)),
     )
     notes: list[str] = []
     try:
@@ -3296,7 +3393,8 @@ def sync_stack_identities(
                 notes.append(f"Skipped LiteLLM identity sync: {_safe_progress_reason(str(exc))}")
         return notes
     finally:
-        _coder_logout(hostname=coder_hostname, session_token=session_token)
+        if logout_token is not None:
+            _coder_logout(hostname=coder_hostname, session_token=logout_token)
 
 
 def _coder_container_name(service_name: str) -> str | None:
