@@ -1236,108 +1236,185 @@ def _install_lane_api(backend, routes):
 def test_parse_shared_folders_defaults_dedup_and_bare_groups() -> None:
     from dokploy_wizard.dokploy.filex import parse_shared_folders
 
-    assert parse_shared_folders(None) == (("Files", "team"),)
-    assert parse_shared_folders("") == (("Files", "team"),)
-    assert parse_shared_folders("Files:team,lab:scientists") == (
-        ("Files", "team"),
+    assert parse_shared_folders(None) == (("Shared", "team"),)
+    assert parse_shared_folders("") == (("Shared", "team"),)
+    assert parse_shared_folders("Shared:team,lab:scientists") == (
+        ("Shared", "team"),
         ("lab", "scientists"),
     )
     # Bare entry: the folder gates itself.
     assert parse_shared_folders("lab") == (("lab", "lab"),)
     # First entry per folder wins, case-insensitively; junk entries drop; an
     # all-junk spec falls back to the default rather than an empty plan.
-    assert parse_shared_folders("Files:other,Files:team") == (("Files", "other"),)
-    assert parse_shared_folders(",, : ,Files:team") == (("Files", "team"),)
-    assert parse_shared_folders(",,") == (("Files", "team"),)
+    assert parse_shared_folders("Shared:other,Shared:team") == (("Shared", "other"),)
+    assert parse_shared_folders(",, : ,Shared:team") == (("Shared", "team"),)
+    assert parse_shared_folders(",,") == (("Shared", "team"),)
 
 
-def test_folder_lane_seeds_missing_group_and_admin_membership(tmp_path: Path) -> None:
+_BOX_STORAGES: list[dict] = [{"id": 1, "name": "Shared", "rbac_enabled": True}]
+_BOX_GROUPS: dict = {"groups": [{"id": 7, "name": "team", "member_count": 0, "grant_count": 0}]}
+_BOX_USERS: list[dict] = [{"id": 1, "email": "admin@example.com"}]
+
+
+def test_folder_lane_seeds_group_membership_and_storage_grant(tmp_path: Path) -> None:
+    # Row shapes measured on the reference box 2026-12-10: /api/admin/storages
+    # is a bare array, /api/admin/groups wraps rows carrying only member_count,
+    # and the grant table is read from GET /api/admin/grants.
     backend = _lane_backend(tmp_path)
     api = _install_lane_api(
         backend,
         {
-            ("GET", "/api/admin/folders"): [(200, [{"name": "Files"}])],
-            ("GET", "/api/admin/groups"): [
-                (200, {"groups": []}),
-                (200, {"groups": [{"id": 7, "name": "team", "members": []}]}),
-            ],
-            ("POST", "/api/admin/groups"): [(201, {"id": 7, "name": "team"})],
-            ("GET", "/api/admin/users"): [(200, [{"id": 1, "email": "admin@example.com"}])],
-            ("POST", "/api/admin/groups/7/members"): [(204, None)],
+            ("GET", "/api/admin/storages"): [(200, _BOX_STORAGES)],
+            ("GET", "/api/admin/groups"): [(200, _BOX_GROUPS)],
+            ("GET", "/api/admin/users"): [(200, _BOX_USERS)],
+            ("GET", "/api/admin/grants"): [(200, {"grants": []})],
+            ("POST", "/api/admin/groups/7/members"): [(200, None)],
+            ("POST", "/api/files/permissions"): [(200, {"id": 1})],
         },
     )
 
     notes = backend._ensure_folder_surfaces("admin-session")
 
-    assert ("POST", "/api/admin/groups", {"name": "team"}) in api.calls
-    assert ("POST", "/api/admin/groups/7/members", {"user_ids": ["1"]}) in api.calls
-    assert "Created FileX group 'team'." in notes
+    assert ("POST", "/api/admin/groups/7/members", {"user_ids": [1]}) in api.calls
+    assert (
+        "POST",
+        "/api/files/permissions",
+        {"path": "Shared://", "group_id": 7, "level": "editor"},
+    ) in api.calls
     assert "Seeded FileX group 'team' with the deployer admin as member." in notes
-    # The existing Files folder is never re-created.
-    assert ("POST", "/api/admin/folders", {"name": "Files"}) not in api.calls
+    assert "Granted FileX group 'team' editor access to 'Shared'." in notes
+    # The standing folder is neither re-created nor re-toggled.
+    assert not any(method == "POST" and path == "/api/admin/storages" for method, path, _ in api.calls)
+    assert ("PATCH", "/api/admin/storages/1", {"rbac_enabled": True}) not in api.calls
 
 
-def test_folder_lane_creates_configured_folder_and_second_group(tmp_path: Path) -> None:
-    backend = _lane_backend(tmp_path, shared_folders="Files:team,lab:scientists")
+def test_folder_lane_renames_legacy_files_storage_in_place(tmp_path: Path) -> None:
+    # A box built before the rename keeps its bytes and version history: the
+    # lane PATCHes the name (measured: PATCH {name} is in-place) and toggles
+    # RBAC on the same row.
+    backend = _lane_backend(tmp_path)
     api = _install_lane_api(
         backend,
         {
-            ("GET", "/api/admin/folders"): [(200, {"folders": [{"name": "Files"}]})],
-            ("POST", "/api/admin/folders"): [(201, {"id": 9, "name": "lab"})],
-            ("GET", "/api/admin/groups"): [
-                (200, {"groups": [{"id": 7, "name": "team", "member_ids": ["1"]}]}),
+            ("GET", "/api/admin/storages"): [(200, [{"id": 1, "name": "Files", "rbac_enabled": False}])],
+            ("PATCH", "/api/admin/storages/1"): [
+                (200, {"id": 1, "name": "Shared", "rbac_enabled": False}),
+                (200, {"id": 1, "name": "Shared", "rbac_enabled": True}),
             ],
-            ("POST", "/api/admin/groups"): [(201, {"id": 8, "name": "scientists"})],
-            ("GET", "/api/admin/users"): [(200, [{"id": 1, "email": "admin@example.com"}])],
-            ("POST", "/api/admin/groups/8/members"): [(200, None)],
+            ("GET", "/api/admin/groups"): [(200, {"groups": [{"id": 1, "name": "team", "member_count": 1}]})],
+            ("GET", "/api/admin/users"): [(200, _BOX_USERS)],
+            ("GET", "/api/admin/grants"): [(200, {"grants": []})],
+            ("POST", "/api/files/permissions"): [(200, {"id": 1})],
         },
     )
 
     notes = backend._ensure_folder_surfaces("admin-session")
 
-    assert ("POST", "/api/admin/folders", {"name": "lab"}) in api.calls
+    assert ("PATCH", "/api/admin/storages/1", {"name": "Shared"}) in api.calls
+    assert ("PATCH", "/api/admin/storages/1", {"rbac_enabled": True}) in api.calls
+    assert (
+        "Renamed the legacy FileX folder 'Files' to 'Shared' "
+        "(data and version history untouched)."
+    ) in notes
+    # The grant rides the NEW name: permission paths are storage-URI scoped.
+    assert (
+        "POST",
+        "/api/files/permissions",
+        {"path": "Shared://", "group_id": 1, "level": "editor"},
+    ) in api.calls
+    assert not any(method == "POST" and path == "/api/admin/storages" for method, path, _ in api.calls)
+
+
+def test_folder_lane_creates_missing_folder_with_bucket_scoped_config(tmp_path: Path) -> None:
+    backend = _lane_backend(tmp_path, shared_folders="Shared:team,lab:scientists")
+    api = _install_lane_api(
+        backend,
+        {
+            ("GET", "/api/admin/storages"): [(200, _BOX_STORAGES)],
+            ("POST", "/api/admin/storages"): [(201, {"id": 9, "name": "lab", "rbac_enabled": False})],
+            ("PATCH", "/api/admin/storages/9"): [(200, {"id": 9, "rbac_enabled": True})],
+            ("GET", "/api/admin/groups"): [
+                (200, {"groups": [{"id": 7, "name": "team", "member_count": 1}]}),
+                (
+                    200,
+                    {
+                        "groups": [
+                            {"id": 7, "name": "team", "member_count": 1},
+                            {"id": 8, "name": "scientists", "member_count": 0},
+                        ]
+                    },
+                ),
+            ],
+            ("POST", "/api/admin/groups"): [(201, {"id": 8, "name": "scientists"})],
+            ("GET", "/api/admin/users"): [(200, _BOX_USERS)],
+            ("GET", "/api/admin/grants"): [(200, {"grants": []})],
+            ("POST", "/api/admin/groups/8/members"): [(200, None)],
+            ("POST", "/api/files/permissions"): [(200, {"id": 1}), (200, {"id": 2})],
+        },
+    )
+
+    notes = backend._ensure_folder_surfaces("admin-session")
+
+    (create_body,) = [
+        body
+        for method, path, body in api.calls
+        if method == "POST" and path == "/api/admin/storages"
+    ]
+    assert create_body == {
+        "name": "lab",
+        "driver": "s3",
+        "config": {
+            "bucket": "filex",
+            "prefix": "shared/lab",
+            "endpoint": "http://wizard-stack-seaweedfs:8333",
+            "region": "us-east-1",
+            "path_style": True,
+            "access_key": "ak",
+            "secret_key": "sk",
+        },
+    }
+    assert ("PATCH", "/api/admin/storages/9", {"rbac_enabled": True}) in api.calls
     assert "Created FileX shared folder 'lab'." in notes
     assert "Created FileX group 'scientists'." in notes
-    # team already lists the admin: no re-seed call, no note.
-    assert ("POST", "/api/admin/groups/7/members", {"user_ids": ["1"]}) not in api.calls
-    assert not any("'team'" in note for note in notes)
+    assert (
+        "POST",
+        "/api/files/permissions",
+        {"path": "Shared://", "group_id": 7, "level": "editor"},
+    ) in api.calls
+    assert (
+        "POST",
+        "/api/files/permissions",
+        {"path": "lab://", "group_id": 8, "level": "editor"},
+    ) in api.calls
 
 
-def test_folder_lane_tolerates_unmeasured_routes(tmp_path: Path) -> None:
-    backend = _lane_backend(tmp_path, shared_folders="Files:team,lab:scientists")
+def test_folder_lane_leaves_existing_membership_and_grant_untouched(tmp_path: Path) -> None:
+    backend = _lane_backend(tmp_path)
+    api = _install_lane_api(
+        backend,
+        {
+            ("GET", "/api/admin/storages"): [(200, _BOX_STORAGES)],
+            ("GET", "/api/admin/groups"): [(200, {"groups": [{"id": 7, "name": "team", "member_count": 2}]})],
+            ("GET", "/api/admin/users"): [(200, _BOX_USERS)],
+            ("GET", "/api/admin/grants"): [(200, {"grants": [{"storage_id": 1, "group_id": 7}]})],
+        },
+    )
+
+    notes = backend._ensure_folder_surfaces("admin-session")
+
+    assert notes == []
+    assert not any(method == "POST" for method, _, _ in api.calls)
+
+
+def test_folder_lane_reports_unanswered_routes_honestly(tmp_path: Path) -> None:
+    backend = _lane_backend(tmp_path, shared_folders="Shared:team,lab:scientists")
     _install_lane_api(backend, {})  # every route 404s
 
     notes = backend._ensure_folder_surfaces("admin-session")
 
-    # One honest fallback note for folders (not one per entry), and the group
-    # lane states its skip instead of raising.
-    assert sum(1 for note in notes if "folder admin API unmeasured" in note) == 1
-    assert any("/api/admin/groups answered HTTP 404" in note for note in notes)
-
-
-def test_folder_lane_falls_back_to_group_name_payload_and_patch_members(
-    tmp_path: Path,
-) -> None:
-    backend = _lane_backend(tmp_path)
-    api = _install_lane_api(
-        backend,
-        {
-            ("GET", "/api/admin/folders"): [(200, [{"name": "Files"}])],
-            ("GET", "/api/admin/groups"): [(200, {"groups": [{"id": 7, "group_name": "team"}]})],
-            ("POST", "/api/admin/groups"): [(422, {"message": "name required"}), (201, {"id": 8})],
-            ("GET", "/api/admin/users"): [(200, [{"id": 1, "email": "admin@example.com"}])],
-            ("POST", "/api/admin/groups/7/members"): [(405, None)],
-            ("PATCH", "/api/admin/groups/7"): [(200, None)],
-        },
-    )
-
-    notes = backend._ensure_folder_surfaces("admin-session")
-
-    # The existing (field-spelling-variant) group row is found without a
-    # create; membership falls through to the PATCH route and merges members.
-    assert ("POST", "/api/admin/groups", {"name": "team"}) not in api.calls
-    assert ("PATCH", "/api/admin/groups/7", {"member_ids": ["1"]}) in api.calls
-    assert any("Seeded FileX group 'team'" in note for note in notes)
+    # One skip note for the whole folder lane (not one per entry), and the
+    # pack stays healthy — the S3 door needs none of this.
+    assert notes == ["FileX folder lane skipped: /api/admin/storages answered HTTP 404."]
 
 
 def test_folder_lane_skips_without_admin_session(tmp_path: Path) -> None:

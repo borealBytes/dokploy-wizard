@@ -150,6 +150,13 @@ class DokployCoderBackend:
         gitea_hostname: str = "",
         filex_hostname: str = "",
         filex_shared_folders: str = "",
+        # ADR 0018 addendum (2026-12-10): the S3 backend identity used to
+        # materialize each person's `Private-<login>` storage in the identity
+        # lane (same bucket, prefix `private/<login>`). Empty triple = the
+        # private lane stays inert (legacy tests, packs-off renders).
+        s3_endpoint_url: str = "",
+        s3_access_key: str = "",
+        s3_secret_key: str = "",
         workspace_sudo_password: bool = False,
         # ADR 0020 rung F: synthesized Casdoor OIDC env values for this
         # surface (casdoor/clients.federated_surface_values). Empty is the
@@ -227,6 +234,9 @@ class DokployCoderBackend:
         # group membership. The raw string is passed through (the lane parses
         # it with the same fallbacks as `parse_shared_folders`).
         self._filex_shared_folders = filex_shared_folders or FILEX_SHARED_FOLDERS_DEFAULT
+        self._s3_endpoint_url = s3_endpoint_url
+        self._s3_access_key = s3_access_key
+        self._s3_secret_key = s3_secret_key
         # ADR 0019: default-OFF typed-sudo toggle. Off (the doctrine) means no
         # stack password anywhere in the bake; on bakes it once so the boot
         # lane can chpasswd + flip sudoers and pipe the value it holds.
@@ -387,6 +397,9 @@ class DokployCoderBackend:
             coder_users=coder_users,
             password=self._admin_password,
             collaborator_passwords=self._collaborator_passwords_for(coder_users),
+            s3_endpoint_url=self._s3_endpoint_url,
+            s3_access_key=self._s3_access_key,
+            s3_secret_key=self._s3_secret_key,
         )
 
     def _sync_litellm_identities(self, coder_users: Mapping[str, str]) -> list[str]:
@@ -1962,6 +1975,9 @@ def _sync_filex_identities(
     coder_users: Mapping[str, str],
     password: str,
     collaborator_passwords: Mapping[str, str] | None = None,
+    s3_endpoint_url: str = "",
+    s3_access_key: str = "",
+    s3_secret_key: str = "",
 ) -> list[str]:
     """Pre-stand each roster person's FileX account (the one-ID plan).
 
@@ -2026,6 +2042,146 @@ def _sync_filex_identities(
             collaborator_passwords=declared,
         )
     )
+    notes.extend(
+        _ensure_filex_private_storages(
+            hostname=hostname,
+            provisioner_token=provisioner_token,
+            coder_users=coder_users,
+            rows=rows,
+            s3_endpoint_url=s3_endpoint_url,
+            s3_access_key=s3_access_key,
+            s3_secret_key=s3_secret_key,
+        )
+    )
+    return notes
+
+
+def _ensure_filex_private_storages(
+    *,
+    hostname: str,
+    provisioner_token: str,
+    coder_users: Mapping[str, str],
+    rows: list[dict],
+    s3_endpoint_url: str,
+    s3_access_key: str,
+    s3_secret_key: str,
+) -> list[str]:
+    """Give every roster person a `Private-<login>` folder (ADR 0018).
+
+    The folder is a FileX storage row on the SAME bucket the team folder
+    uses, under prefix `private/<login>` — bucket-level versioning and
+    FileX's write-once-never-truly-overwrite semantics therefore apply to
+    private exactly as they do to shared (the parity the operator asked
+    for). RBAC is enabled and the person is granted `owner` at the storage
+    root, so the folder is theirs alone; admins reach every storage through
+    their role. Routes and bodies measured on the reference box 2026-12-10
+    against the pinned build (POST /api/admin/storages with the full s3
+    config; PATCH {rbac_enabled}; POST /api/files/permissions with
+    {"path":"Private-<login>://","user_id":…,"level":"owner"}; the grant
+    endpoint 409s while RBAC is off). The workspace boot lane mounts the
+    folder as ~/private the moment it appears in the S3 listing — no other
+    wiring. Inert (returns no notes) without the S3 backend triple, which
+    keeps legacy callers and packs-off renders exactly as before.
+    """
+    from dokploy_wizard.packs.filex.reconciler import FILEX_BUCKET, FILEX_S3_REGION
+
+    if not s3_endpoint_url or not s3_access_key or not s3_secret_key:
+        return []
+    notes: list[str] = []
+    status, storages = _filex_api_request(
+        hostname=hostname, method="GET", path="/api/admin/storages", token=provisioner_token
+    )
+    if status != 200:
+        raise CoderError(f"FileX private-folder list failed (HTTP {status}).")
+    storage_rows = storages if isinstance(storages, list) else (storages or {}).get("storages", [])
+    by_name = {
+        str(row.get("name") or "").lower(): row
+        for row in storage_rows
+        if isinstance(row, dict)
+    }
+    grant_status, grants_body = _filex_api_request(
+        hostname=hostname, method="GET", path="/api/admin/grants", token=provisioner_token
+    )
+    grant_rows = grants_body if isinstance(grants_body, list) else (grants_body or {}).get("grants", [])
+    if grant_status != 200:
+        raise CoderError(f"FileX private-folder grant list failed (HTTP {grant_status}).")
+    user_ids = {
+        str(row.get("email") or "").lower(): str(row.get("id") or "")
+        for row in rows
+        if isinstance(row, dict)
+    }
+    for login in sorted(coder_users):
+        email = coder_users[login]
+        storage_name = f"Private-{login}"
+        row = by_name.get(storage_name.lower())
+        if row is None:
+            created_status, created = _filex_api_request(
+                hostname=hostname,
+                method="POST",
+                path="/api/admin/storages",
+                token=provisioner_token,
+                body={
+                    "name": storage_name,
+                    "driver": "s3",
+                    "config": {
+                        "bucket": FILEX_BUCKET,
+                        "prefix": f"private/{login}",
+                        "endpoint": s3_endpoint_url,
+                        "region": FILEX_S3_REGION,
+                        "path_style": True,
+                        "access_key": s3_access_key,
+                        "secret_key": s3_secret_key,
+                    },
+                },
+            )
+            if created_status not in (200, 201, 409):
+                raise CoderError(
+                    f"FileX private-folder create for '{login}' failed (HTTP {created_status})."
+                )
+            notes.append(f"Provisioned FileX private storage '{storage_name}'.")
+            row = created if isinstance(created, dict) else {}
+        storage_id = str(row.get("id") or "")
+        if not storage_id:
+            continue
+        if not row.get("rbac_enabled"):
+            toggled = _filex_api_request(
+                hostname=hostname,
+                method="PATCH",
+                path=f"/api/admin/storages/{storage_id}",
+                token=provisioner_token,
+                body={"rbac_enabled": True},
+            )
+            if toggled[0] not in (200, 204):
+                notes.append(
+                    f"FileX private storage '{storage_name}' exists but RBAC stayed off "
+                    f"(HTTP {toggled[0]})."
+                )
+        user_id = user_ids.get(email.lower(), "")
+        if not user_id:
+            continue
+        has_grant = any(
+            isinstance(g, dict)
+            and str(g.get("storage_id") or "") == storage_id
+            and str(g.get("user_id") or "") == user_id
+            for g in grant_rows
+            if isinstance(g, dict)
+        )
+        if has_grant:
+            continue
+        grantee: object = int(user_id) if user_id.isdigit() else user_id
+        granted = _filex_api_request(
+            hostname=hostname,
+            method="POST",
+            path="/api/files/permissions",
+            token=provisioner_token,
+            body={"path": f"{storage_name}://", "user_id": grantee, "level": "owner"},
+        )
+        if granted[0] in (200, 201, 409):
+            notes.append(f"Granted '{login}' owner on their FileX private storage.")
+        else:
+            notes.append(
+                f"FileX refused the owner grant on '{storage_name}' (HTTP {granted[0]})."
+            )
     return notes
 
 

@@ -720,9 +720,11 @@ for entry in spec.split(","):
     if folder.lower() in _seen:
         continue
     _seen.add(folder.lower())
-    # `Files` is the built-in default storage and keeps its historical mount
-    # point (no breaking change); every extra folder gets ~/shared-<name>.
-    mount_dir = "shared" if folder.lower() == "files" else "shared-" + folder.lower()
+    # `Shared` is the built-in default storage and keeps the historical
+    # ~/shared mount point; the legacy capitalization `Files` (a box built
+    # before the rename) maps to the same place. Every extra folder gets
+    # ~/shared-<name>.
+    mount_dir = "shared" if folder.lower() in ("files", "shared") else "shared-" + folder.lower()
     folders.append((mount_dir, folder, group))
 
 # 1) The person's own FileX account, found by their real email, lazily
@@ -906,12 +908,12 @@ def holds(group):
     return False  # the group is not in a readable list: it does not exist yet
 
 
-# The personal folder: whatever bucket the S3 door already serves for this
-# account (candidate names checked in order — the box probe decides which one
-# FileX actually uses), or the conventional `<login>-private` claimed through
-# the door itself. Whether a door-minted bucket also surfaces as a FileX UI
-# folder is box-pending (openmerge checklist 14); the MOUNT works either way,
-# because the door serves every bucket the key may see.
+# The personal folder: the identity lane provisions `Private-<login>` (a FileX
+# storage on the versioned team bucket, prefix `private/<login>`, owner-granted
+# to this person alone — ADR 0018 addendum 2026-12-10), so that name is tried
+# first and gives a fresh box its deterministic mount. The older candidates
+# stay behind it so a box built before that lane mounts what it already has;
+# last resort claims `<login>-private` through the door itself.
 private_bucket = None
 try:
     listing = subprocess.run(
@@ -922,7 +924,7 @@ try:
         for line in (listing.stdout if listing else "").splitlines()
         if line.split()
     }
-    for candidate in ("Personal", "Home", login, "Files-" + login, login + "-private"):
+    for candidate in ("Private-" + login, "Personal", "Home", login, "Files-" + login, login + "-private"):
         if candidate in bucket_names:
             private_bucket = candidate
             break
@@ -969,7 +971,7 @@ with open(env_path, "w", encoding="utf-8") as handle:
     handle.write('MOUNT_DIRS="%s"\n' % " ".join(mount_dir for mount_dir, _ in mounts))
     for mount_dir, bucket in mounts:
         handle.write('BUCKET_%s="%s"\n' % (mount_dir.replace("-", "_"), bucket))
-    first_shared = next((bucket for mount_dir, bucket in mounts if mount_dir != "private"), "Files")
+    first_shared = next((bucket for mount_dir, bucket in mounts if mount_dir != "private"), "Shared")
     first_shared_dir = next((mount_dir for mount_dir, _ in mounts if mount_dir != "private"), "shared")
     handle.write('SHARED_BUCKET="%s"\n' % first_shared)
     handle.write('SHARED_MOUNT_DIR="%s"\n' % first_shared_dir)

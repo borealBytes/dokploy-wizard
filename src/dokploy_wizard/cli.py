@@ -2619,6 +2619,15 @@ def _build_coder_backend(
     if allocation.postgres is None or desired_state.shared_core.postgres is None:
         return ShellCoderBackend()
     litellm_generated_keys = ensure_litellm_generated_keys(state_dir)
+    # ADR 0018 addendum (2026-12-10): the identity lane materializes each
+    # person's Private-<login> storage and needs the same S3 backend identity
+    # the filex pack resolves for its default storage.
+    s3_access_key = desired_state.seaweedfs_access_key
+    s3_secret_key = desired_state.seaweedfs_secret_key
+    if s3_access_key is None and s3_secret_key is None:
+        generated_seaweedfs = ensure_seaweedfs_generated_secrets(state_dir)
+        s3_access_key = generated_seaweedfs.access_key
+        s3_secret_key = generated_seaweedfs.secret_key
     # The FileX pack reconciles before Coder in every lifecycle plan, so when
     # the pack is enabled its provisioner state document already exists and the
     # template can bake the ~/shared mount; a missing document (pack off, or
@@ -2698,6 +2707,9 @@ def _build_coder_backend(
         filex_hostname=desired_state.hostnames.get("filex") or "",
         # ADR 0018: the folder:group map baked into the template mount lane.
         filex_shared_folders=raw_env.values.get("FILEX_SHARED_FOLDERS", ""),
+        s3_endpoint_url=_seaweedfs_internal_s3_endpoint(desired_state),
+        s3_access_key=s3_access_key or "",
+        s3_secret_key=s3_secret_key or "",
         # ADR 0019: default-OFF typed-sudo variant (the bake carries the stack
         # password only when this is on).
         workspace_sudo_password=raw_env.values.get("WORKSPACE_SUDO_PASSWORD", "").strip().lower()

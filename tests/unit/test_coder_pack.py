@@ -3126,6 +3126,102 @@ def test_sync_filex_identities_pre_stands_free_logins_and_spares_owners(
     ]
 
 
+def test_sync_filex_identities_provisions_private_storage_per_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR 0018 addendum: each roster person gets a Private-<login> storage
+    (same bucket, versioned prefix) with RBAC on and an owner grant."""
+    calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+    def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
+        calls.append((method, path, body))
+        if path == "/api/admin/users":
+            return (200, {"users": [{"id": 3, "username": "carol", "email": "carol@example.com"}]})
+        if path == "/api/admin/storages" and method == "GET":
+            return (200, [{"id": 1, "name": "Shared", "rbac_enabled": True}])
+        if path == "/api/admin/grants":
+            return (200, {"grants": []})
+        if path == "/api/admin/storages" and method == "POST":
+            return (201, {"id": 2, "name": "Private-carol", "rbac_enabled": False})
+        return (200, None)
+
+    monkeypatch.setattr(coder_module, "_filex_api_request", fake_request)
+
+    notes = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={"carol": "carol@example.com"},
+        password="StackPw123",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+    )
+
+    assert "Provisioned FileX private storage 'Private-carol'." in notes
+    assert "Granted 'carol' owner on their FileX private storage." in notes
+    (create,) = [call for call in calls if call[0] == "POST" and call[1] == "/api/admin/storages"]
+    assert create[2] == {
+        "name": "Private-carol",
+        "driver": "s3",
+        "config": {
+            "bucket": "filex",
+            "prefix": "private/carol",
+            "endpoint": "http://wizard-stack-seaweedfs:8333",
+            "region": "us-east-1",
+            "path_style": True,
+            "access_key": "ak",
+            "secret_key": "sk",
+        },
+    }
+    assert ("PATCH", "/api/admin/storages/2", {"rbac_enabled": True}) in calls
+    assert (
+        "POST",
+        "/api/files/permissions",
+        {"path": "Private-carol://", "user_id": 3, "level": "owner"},
+    ) in calls
+
+
+def test_sync_filex_identities_private_lane_is_idempotent_and_inert_without_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+    def fake_request(*, hostname, method, path, token, body=None):  # noqa: ANN001, ANN003
+        calls.append((method, path, body))
+        if path == "/api/admin/users":
+            return (200, {"users": [{"id": 3, "username": "carol", "email": "carol@example.com"}]})
+        if path == "/api/admin/storages" and method == "GET":
+            return (200, [{"id": 2, "name": "Private-carol", "rbac_enabled": True}])
+        if path == "/api/admin/grants":
+            return (200, {"grants": [{"storage_id": 2, "user_id": 3}]})
+        return (200, None)
+
+    monkeypatch.setattr(coder_module, "_filex_api_request", fake_request)
+
+    converged = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={"carol": "carol@example.com"},
+        password="StackPw123",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+    )
+    assert converged == []
+    assert not any(method == "POST" and path != "/api/admin/users" for method, path, _ in calls)
+
+    # Without the backend triple the whole lane stays inert (legacy callers).
+    calls.clear()
+    inert = coder_module._sync_filex_identities(
+        hostname="files.example.com",
+        provisioner_token="fx-token",
+        coder_users={"carol": "carol@example.com"},
+        password="StackPw123",
+    )
+    assert inert == []
+    assert [path for _, path, _ in calls] == ["/api/admin/users"]
+
+
 def test_sync_filex_identities_raises_when_list_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3372,7 +3468,7 @@ def test_ensure_application_ready_bootstraps_first_user_with_shared_admin_creden
         "__DOKPLOY_WIZARD_FILEX_ACCOUNT_PASSWORD__": "ChangeMeSoon",
         # ADR 0018: the folder:group map rides even with the pack off (the
         # lane is armed by the URL/token guards above, not by this value).
-        "__DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS__": "Files:team",
+        "__DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS__": "Shared:team",
         # Same for the Gitea identity lane: no provisioner document, so the
         # GITEAPROV boot lane is disabled and the coder phase runs no sync.
         "__DOKPLOY_WIZARD_GITEA_INTERNAL_URL__": "",
@@ -4954,10 +5050,10 @@ def test_filex_shared_folders_default_and_configured_reach_the_marker() -> None:
             **extra,
         )
 
-    assert build(filex_shared_folders="Files:team,lab:scientists")._filex_shared_folders == (
-        "Files:team,lab:scientists"
+    assert build(filex_shared_folders="Shared:team,lab:scientists")._filex_shared_folders == (
+        "Shared:team,lab:scientists"
     )
-    assert build()._filex_shared_folders == "Files:team"
+    assert build()._filex_shared_folders == "Shared:team"
 
 
 def test_workspace_sudo_password_defaults_off() -> None:
@@ -4999,14 +5095,22 @@ def test_storage_surface_mount_lane_is_baked_into_the_template() -> None:
     assert 'dirs="shared"' in template  # legacy env-file fallback mounts ~/shared only
     # ~/private is automatic; shared folders are gated by group membership,
     # with the plan-note wording the checklist greps for.
-    assert 'mount_dir = "shared" if folder.lower() == "files" else "shared-" + folder.lower()' in template
+    assert (
+        'mount_dir = "shared" if folder.lower() in ("files", "shared") '
+        'else "shared-" + folder.lower()'
+    ) in template
     assert "not a member of '" in template
     assert "group data unreadable; mounting anyway (FileX's S3 door is the real gate)" in template
     # The deployer admin holds every gate group by construction.
     assert 'export DOKPLOY_FX_ADMIN_LOGIN="__DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN__"' in template
     assert 'export DOKPLOY_FX_SHARED_FOLDERS="$DOKPLOY_WIZARD_FILEX_SHARED_FOLDERS"' in template
-    # Personal bucket: candidates first, conventional name claimed otherwise.
-    assert '("Personal", "Home", login, "Files-" + login, login + "-private")' in template
+    # Personal folder: the identity lane's `Private-<login>` is the first
+    # candidate (ADR 0018 addendum); legacy names stay behind it.
+    assert (
+        '("Private-" + login, "Personal", "Home", login, "Files-" + login, login + "-private")'
+        in template
+    )
+    assert 'first_shared = next((bucket for mount_dir, bucket in mounts if mount_dir != "private"), "Shared")' in template
     assert 'filex:' in template
 
 

@@ -28,3 +28,46 @@ explicitly (the S-5 signup lesson generalized).
 - A fresh box shows no shared mounts at all until the operator checks the
   box — "we share on purpose" is the posture.
 - Group→folder convergence rides the identity lanes (0008 doctrine).
+
+## Addendum (2026-12-10) — the FileX admin surface is measured; `Shared` +
+## `Private-<login>` become the naming doctrine
+
+The rung-B lane was written against guessed routes. The reference box closed
+checklist items 12–13's API side by measurement against the pinned build:
+
+- **Folders are storages.** `/api/admin/folders` is a 404; the surface is
+  `GET/POST /api/admin/storages` (bare JSON array). A folder rename is
+  `PATCH /api/admin/storages/{id} {"name":…}` — in place, bytes and version
+  history untouched (measured: the pre-rename default storage flipped
+  `Files`→`Shared` with its two files and their history intact). `PUT` is
+  405. The pack therefore renames the legacy row instead of forking a second
+  one, and fresh deploys seed correctly via compose
+  `FILEX_DEFAULT_STORAGE_NAME: "Shared"`.
+- **RBAC gates grants.** `PATCH {rbac_enabled: true}` per storage; the grant
+  endpoint answers 409 until it is on. Grants live on
+  `POST /api/files/permissions` with a storage-URI path and a level enum:
+  `{"path": "Shared://", "group_id": N, "level": "editor"}` (levels
+  viewer|editor|owner — the enum came from the frontend i18n keys; the route
+  family came from the Go binary's embedded strings, since there is no
+  OpenAPI endpoint). The read side is `GET /api/admin/grants`.
+  `/api/admin/groups` wraps rows that expose only `member_count`;
+  membership is `POST /api/admin/groups/{id}/members {"user_ids":[…]}`,
+  idempotent at this pin.
+- **Naming doctrine (owner decision):** the team folder is `Shared`
+  (default spec `Shared:team`, admin seeded as the group's first member and
+  granted `editor` at the root). Every roster person gets a
+  **`Private-<login>`** storage — same bucket `filex`, prefix
+  `private/<login>` — RBAC on, `owner` granted to that person alone. Same
+  bucket means bucket-level versioning and `FILEX_VERSIONS_ON_OVERWRITE`
+  apply to private exactly as they do to shared: history parity by
+  construction, not by duplicated config.
+- **Placement:** the private lane runs in the coder phase's FileX identity
+  sync (pre-stand, ledger, align — the same pass that already knows the
+  roster), every 5 minutes through the identity timer. It is inert without
+  the S3 backend triple, which the CLI now resolves exactly as the filex
+  pack does. The workspace boot lane mounts what the lane provisions:
+  `~/private` tries `Private-<login>` first, `~/shared` maps `Shared` (and
+  the legacy `Files` name).
+
+Consequence: the operator never touches the FileX UI to wire storage; group
+membership (and future Casdoor→FileX group sync) is the only checkbox.
