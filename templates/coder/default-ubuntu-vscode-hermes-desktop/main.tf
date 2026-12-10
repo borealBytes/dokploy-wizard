@@ -239,8 +239,11 @@ locals {
     # installer defaults to latest, and an unpinned fresh-volume boot silently
     # moved v1.17.8 -> v2.5.1 under the wizard (measured 2026-12-10: new layout,
     # hidden composer pills, "no models" reports). Bump deliberately with an ADR.
+    # f17b: the env assignments MUST ride the `bash` end of the pipe — on the
+    # curl end they configure curl, the script never sees VERSION, and the pin
+    # silently no-ops (measured: a VERSION-pinned boot still installed 2.5.1).
     if ! command -v opencode >/dev/null 2>&1; then
-      if ! OPENCODE_INSTALL_DIR=/usr/local/bin VERSION=${local.opencode_version} curl -fsSL https://opencode.ai/v2/install | bash; then
+      if ! curl -fsSL https://opencode.ai/v2/install | OPENCODE_INSTALL_DIR=/usr/local/bin VERSION=${local.opencode_version} bash; then
         if [ ! -x /home/coder/.opencode/bin/opencode ]; then
           echo "OpenCode installer did not produce a usable binary" >&2
           exit 1

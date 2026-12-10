@@ -271,3 +271,15 @@ every pinned boot after f16 would have been silently re-pointed at the
 stale copy (measured: both PATH and the home path answering v2.5.1 on the
 reference box). The guard now only links the fallback when no opencode was
 installed that boot.
+
+f17b, same day — the f17 boot STILL reported v2.5.1, and the reason is a
+shell-classic: `VAR=x curl … | bash` puts the assignment in **curl**'s
+environment; the installer script (bash at the pipe's end) never sees
+VERSION and installs latest. The pin was syntactically present and
+semantically dead. The line is now `curl … | OPENCODE_INSTALL_DIR=…
+VERSION=${local.opencode_version} bash` — assignments ride the bash side —
+and a test pins both the required form and the forbidden old form.
+Measured after hand-running the corrected line on the reference box:
+`opencode v2.2.5` on PATH, serve restarted on the stable password, the
+shim answers the API lane 200 with a deliberately wrong (or absent)
+browser password, and the gateway catalog registers 86 models.

@@ -450,7 +450,9 @@ def test_every_template_installs_pi_and_opencode_and_preseeds_litellm(template_d
     # model/agent pills; the auth shim must OVERRIDE client Authorization,
     # never pass it through, or a stale browser password wedges the app on 401s.
     assert 'opencode_version = "2.2.5"' in template
-    assert "VERSION=${local.opencode_version}" in template
+    # f17b: the pin only works if the env rides the bash end of the pipe.
+    assert "curl -fsSL https://opencode.ai/v2/install | OPENCODE_INSTALL_DIR=/usr/local/bin VERSION=${local.opencode_version} bash" in template
+    assert "OPENCODE_INSTALL_DIR=/usr/local/bin VERSION=${local.opencode_version} curl" not in template
     assert '"model": f"litellm/{default_model}"' in template
     assert 'if name.lower() == "authorization":\n                    continue' in template
     assert 'seen_auth' not in template
