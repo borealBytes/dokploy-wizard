@@ -144,3 +144,14 @@ grant at the private root, foreign grants pruned. Consequence accepted:
 every `Private-<login>` row carries the sidebar "Shared" chip, uniformly;
 read it as FileX's (poor) label for "this row carries access rules — and
 only one person is on them." The grant table remains the privacy contract.
+
+Wiring lesson from the same pass: the standalone `sync_stack_identities`
+twin (what the host identity timer and `dokploy-wizard-remote
+sync-identities` run) was NOT passing the SeaweedFS backend triple into
+the FileX identity lane, so on timer passes the private lane ran **inert**
+— and because an inert lane and a converged lane both answer with zero
+notes, the gap was invisible until the uniform-posture flip turned
+"no notes" into "must show a grant note." Identity lanes must fail or
+speak: the handler now resolves the triple from state exactly as the
+coder-phase builder does, and both pass-through points are pinned by
+tests.

@@ -4575,11 +4575,13 @@ def test_sync_stack_identities_isolates_lanes_and_ends_the_login_session(
         raise coder_module.CoderError("gitea down")
 
     monkeypatch.setattr(coder_module, "_gitea_identity_lane", failing_gitea_lane)
-    monkeypatch.setattr(
-        coder_module,
-        "_sync_filex_identities",
-        lambda **kwargs: ["Created FileX account 'clayton' (identity pre-flight)."],
-    )
+    filex_lane_kwargs: list[dict[str, object]] = []
+
+    def recording_filex_lane(**kwargs: object) -> list[str]:
+        filex_lane_kwargs.append(kwargs)
+        return ["Created FileX account 'clayton' (identity pre-flight)."]
+
+    monkeypatch.setattr(coder_module, "_sync_filex_identities", recording_filex_lane)
     logged_out: list[str] = []
     monkeypatch.setattr(
         coder_module, "_coder_logout", lambda **kwargs: logged_out.append(kwargs["session_token"])
@@ -4616,12 +4618,20 @@ def test_sync_stack_identities_isolates_lanes_and_ends_the_login_session(
         gitea_hostname="gitea.example.com",
         filex_hostname="files.example.com",
         state_dir=tmp_path,
+        s3_endpoint_url="http://stack-seaweedfs:8333",
+        s3_access_key="ak",
+        s3_secret_key="sk",
     )
 
     # One surface down, the others still ran, and the pass left no login behind.
     assert any(note.startswith("Skipped Gitea identity sync:") for note in notes)
     assert "Created FileX account 'clayton' (identity pre-flight)." in notes
     assert logged_out == ["session-9"]
+    # The S3 backend triple reaches the private-folder lane (timer passes
+    # must converge Private-<login> rows, not run inert as first measured).
+    assert filex_lane_kwargs[0]["s3_endpoint_url"] == "http://stack-seaweedfs:8333"
+    assert filex_lane_kwargs[0]["s3_access_key"] == "ak"
+    assert filex_lane_kwargs[0]["s3_secret_key"] == "sk"
 
 
 def test_sync_stack_identities_logs_out_when_the_roster_is_unreadable(

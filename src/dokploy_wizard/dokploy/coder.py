@@ -2673,6 +2673,9 @@ def sync_stack_identities(
     collaborator_passwords: Mapping[str, str] | None = None,
     casdoor_seed: "CasdoorSeedConfig | None" = None,
     casdoor_api: "CasdoorRuntimeApi | None" = None,
+    s3_endpoint_url: str = "",
+    s3_access_key: str = "",
+    s3_secret_key: str = "",
 ) -> list[str]:
     """Reconcile every identity surface against the live roster.
 
@@ -2762,6 +2765,9 @@ def sync_stack_identities(
                         coder_users=roster,
                         password=admin_password,
                         collaborator_passwords=declared,
+                        s3_endpoint_url=s3_endpoint_url,
+                        s3_access_key=s3_access_key,
+                        s3_secret_key=s3_secret_key,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - lane doctrine

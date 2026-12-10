@@ -3183,6 +3183,9 @@ def test_handle_sync_identities_forwards_state_and_prints_notes(
                 # Non-federated box: the identity pass rides the (None, None)
                 # casdoor pair (ADR 0020 F roster pivot).
                 shared_core=SimpleNamespace(casdoor=None),
+                stack_name="example",
+                seaweedfs_access_key="sw-ak",
+                seaweedfs_secret_key="sw-sk",
             )
         ),
     )
@@ -3219,6 +3222,11 @@ def test_handle_sync_identities_forwards_state_and_prints_notes(
     assert captured_kwargs["casdoor_api"] is None
     # The gateway door is built from the state master key, not a fresh guess.
     assert isinstance(captured_kwargs["litellm_admin_api"], cli.LiteLLMAdminClient)
+    # ADR 0018: the private-folder lane must receive the SeaweedFS backend
+    # triple on timer-driven passes, or it stays inert and Private rows drift.
+    assert captured_kwargs["s3_endpoint_url"] == "http://example-seaweedfs:8333"
+    assert captured_kwargs["s3_access_key"] == "sw-ak"
+    assert captured_kwargs["s3_secret_key"] == "sw-sk"
 
 
 def test_handle_sync_identities_noops_when_coder_absent(

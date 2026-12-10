@@ -743,6 +743,16 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
         casdoor_identity_inputs = _casdoor_identity_inputs(
             raw_env=raw_env, desired_state=desired_state, state_dir=args.state_dir
         )
+        # ADR 0018: the private-folder lane rides the same SeaweedFS backend
+        # identity the coder phase's builder resolves — without it the lane
+        # stays inert and no Private-<login> row ever converges on a
+        # timer-driven pass.
+        s3_access_key = desired_state.seaweedfs_access_key
+        s3_secret_key = desired_state.seaweedfs_secret_key
+        if s3_access_key is None and s3_secret_key is None:
+            generated_seaweedfs = ensure_seaweedfs_generated_secrets(args.state_dir)
+            s3_access_key = generated_seaweedfs.access_key
+            s3_secret_key = generated_seaweedfs.secret_key
         try:
             notes.extend(
                 sync_stack_identities(
@@ -756,6 +766,9 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
                     state_dir=args.state_dir,
                     casdoor_seed=casdoor_identity_inputs[0],
                     casdoor_api=casdoor_identity_inputs[1],
+                    s3_endpoint_url=_seaweedfs_internal_s3_endpoint(desired_state),
+                    s3_access_key=s3_access_key or "",
+                    s3_secret_key=s3_secret_key or "",
                     litellm_admin_api=(
                         None
                         if litellm_keys is None
