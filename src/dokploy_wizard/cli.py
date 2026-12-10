@@ -2552,7 +2552,13 @@ def _fold_deferred_front_door_pass(
             and any(record.surface == "litellm" for record in clients.clients)
             else None
         )
-        if sso_row is not None and not sso_row.litellm_sso_shipped:
+        if sso_row is None or not sso_row.litellm_sso_shipped:
+            # Two blindnesses fold here: a door box whose seed predates the
+            # row needs one shared_core pass to ISSUE it (the directive makes
+            # the row a wanted artifact of the door, and the seed itself is
+            # env-invisible until it drifts — the same correction-9 class),
+            # and a freshly issued row needs one pass to RENDER it. The seed
+            # lane delivers both in a single folded pass (post-seed re-apply).
             if (
                 "shared_core" not in plan.phases_to_run
                 and "shared_core" in plan.applicable_phases
@@ -2561,8 +2567,14 @@ def _fold_deferred_front_door_pass(
                     plan,
                     phase="shared_core",
                     reason=(
-                        "The Casdoor seed issued the LiteLLM client row; running one "
-                        "shared-core pass to render the GENERIC_* SSO block into the compose."
+                        "The Casdoor door owns the LiteLLM login; running one shared-core "
+                        "pass to seed the client row and render the GENERIC_* SSO block "
+                        "into the compose."
+                        if sso_row is None
+                        else (
+                            "The Casdoor seed issued the LiteLLM client row; running one "
+                            "shared-core pass to render the GENERIC_* SSO block into the compose."
+                        )
                     ),
                 )
         elif sso_row is not None and sso_row.litellm_sso_shipped:

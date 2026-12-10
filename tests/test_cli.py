@@ -535,6 +535,7 @@ def test_front_door_fold_ships_coder_after_the_conversion(tmp_path: Path) -> Non
 
     plan = _front_door_fold_case(
         tmp_path,
+        sso_shipped=True,
         document=CoderWizardTokenDocument(
             format_version=1,
             updated_at="2026-12-10T00:00:00+00:00",
@@ -552,12 +553,13 @@ def test_front_door_fold_waits_for_the_token_or_the_weld(tmp_path: Path) -> None
     from dokploy_wizard.state.models import CoderWizardTokenDocument
 
     # No document: the mint has not happened; deferral part one holds.
-    plan = _front_door_fold_case(tmp_path, document=None)
+    plan = _front_door_fold_case(tmp_path, document=None, sso_shipped=True)
     assert plan.mode == "noop" and plan.phases_to_run == ()
 
     # Document but owner still password-typed: deferral part two holds.
     plan = _front_door_fold_case(
         tmp_path,
+        sso_shipped=True,
         document=CoderWizardTokenDocument(
             format_version=1,
             updated_at="2026-12-10T00:00:00+00:00",
@@ -571,6 +573,7 @@ def test_front_door_fold_waits_for_the_token_or_the_weld(tmp_path: Path) -> None
     # Shipped already: the fold must cost exactly one pass.
     plan = _front_door_fold_case(
         tmp_path,
+        sso_shipped=True,
         document=CoderWizardTokenDocument(
             format_version=1,
             updated_at="2026-12-10T00:00:00+00:00",
@@ -6064,6 +6067,15 @@ def test_front_door_fold_ships_shared_core_for_the_sso_block(tmp_path: Path) -> 
     assert "shared_core" in plan.phases_to_run
     assert "cloudflare_access" not in plan.phases_to_run
     assert any("GENERIC_*" in reason for reason in plan.reasons)
+
+
+def test_front_door_fold_seeds_the_row_a_pre_directive_box_lacks(tmp_path: Path) -> None:
+    # A door box seeded BEFORE the directive shipped has no app-litellm row,
+    # and no env key moves to schedule the seed: the fold must issue it.
+    _oidc_doc(tmp_path)
+    plan = _front_door_fold_case(tmp_path, document=None, sso_shipped=None)
+    assert "shared_core" in plan.phases_to_run
+    assert any("seed the client row" in reason for reason in plan.reasons)
 
 
 def test_front_door_fold_takes_the_access_gate_out_after_the_weld(tmp_path: Path) -> None:
