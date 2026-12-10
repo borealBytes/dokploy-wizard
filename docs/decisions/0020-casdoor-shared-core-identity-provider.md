@@ -156,6 +156,27 @@ conflicts with this list, **this list wins**:
 Idempotency was proven on the box: a second and third pass report
 `already_present` with only the admin note, no writes.
 
+**FileX SSO (F part 3).** The flip is pure env — no settings API, no CLI:
+FileX v0.61.2 reads the provider from `FILEX_AUTH_DRIVERS=local,oidc` plus
+`FILEX_OIDC_*` (docs/SSO.md at the pin; the legacy `FILEX_AUTH_OIDC_*`
+prefix is accepted upstream too). The callback URI was MEASURED, not copied:
+`/api/auth/oidc/callback` answers 400 demanding code/state while sibling
+spellings 404 — the seed lane registers exactly that URI. `TRUST_EMAIL=true`
+is deliberate: our IdP's id_token carries no `email_verified` (tokenFields
+are name/email/groups) and every address it speaks was wizard-seeded.
+`LOGOUT=local` until the app row registers post-logout redirect URIs. The
+env seeds a STORED setting on first start; the settings CLI exposes
+`reseed --all` (measured: it rewrites stored rows and prints "Restart filex
+for the settings read at start to apply"). The flip itself rides BOOT-TIME
+env — proven on the box: after the compose redeploy the OIDC routes served
+302 with the adopted client and `/api/auth/methods` answered
+`{"password":true,"sso":[{"id":"oidc"}]}` (break-glass intact; a wrong local
+password is 401, not 404). No manual reseed was needed. Env-key drift folds
+the filex phase either way (classifier `_FILEX_FEDERATED_ENV_KEYS`).
+One cosmetic first-measure left: the SSO entry carries an empty label
+(`FILEX_OIDC_*` exposes no button-text key at the pin; the UI likely falls
+back to the provider id — decide during the gallery pass).
+
 **Roster pivot (F part 2).** On federated boxes the identity lanes read the
 roster from the Casdoor organization, not Coder: `_casdoor_identity_pass`
 (carried by both the coder phase and `sync-identities`) signs in with the

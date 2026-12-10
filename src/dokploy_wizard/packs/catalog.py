@@ -160,7 +160,17 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
                 env_key="ONLYOFFICE_SUBDOMAIN",
             ),
         ),
-        mutable_env_keys=(),
+        # ADR 0020 rung F part 3: the Casdoor-seeded OIDC block (literals
+        # contract-tested against casdoor/clients.py constants).
+        mutable_env_keys=(
+            "FILEX_AUTH_DRIVERS",
+            "FILEX_OIDC_ISSUER",
+            "FILEX_OIDC_CLIENT_ID",
+            "FILEX_OIDC_CLIENT_SECRET",
+            "FILEX_OIDC_REDIRECT_URL",
+            "FILEX_OIDC_TRUST_EMAIL",
+            "FILEX_OIDC_LOGOUT",
+        ),
         mutable_resource_keys=(),
         enabled_features=(),
         resource_profile="recommended",

@@ -206,9 +206,21 @@ _GITEA_FEDERATED_ENV_KEYS = {
     "GITEA__openid-connect__casdoor__AUTO_PROVISION",
     "GITEA__openid-connect__casdoor__BUTTON_TEXT",
 }
+# ADR 0020 rung F part 3: the FileX side of the same flip — the OIDC provider
+# env block (spelled exactly as the catalog's filex mutable_env_keys;
+# contract-tested). FILEX_AUTH_DRIVERS is included: dropping `oidc` back out
+# of the driver list is the un-flip, and it has to re-run the renderer too.
+_FILEX_FEDERATED_ENV_KEYS = {
+    "FILEX_AUTH_DRIVERS",
+    "FILEX_OIDC_ISSUER",
+    "FILEX_OIDC_CLIENT_ID",
+    "FILEX_OIDC_CLIENT_SECRET",
+    "FILEX_OIDC_REDIRECT_URL",
+    "FILEX_OIDC_TRUST_EMAIL",
+    "FILEX_OIDC_LOGOUT",
+}
 # Pack phases whose compose carries the Casdoor OIDC flip (ADR 0020 rung F).
-# FileX rides its own SSO lane in the identity-roster workstream but reads
-# the same seed document, so a reseed has to recompose it too.
+# FileX reads the same seed document, so a reseed recomposes it too.
 _FEDERATED_PACK_PHASES = frozenset({"coder", "gitea", "filex"})
 _LITELLM_SHARED_CONFIG_ENV_KEYS = {
     "AI_DEFAULT_API_KEY",
@@ -458,6 +470,12 @@ def classify_modify_request(
     ):
         # ADR 0020 rung F: the Gitea compose carries the provider block.
         phases_to_run.add("gitea")
+    if (
+        effective_changed_keys & _FILEX_FEDERATED_ENV_KEYS
+        and "filex" in requested_desired.enabled_packs
+    ):
+        # ADR 0020 rung F part 3: the FileX compose carries the provider block.
+        phases_to_run.add("filex")
     if (effective_changed_keys & _LITELLM_SHARED_CONFIG_ENV_KEYS) or litellm_desired_projection_changed:
         phases_to_run.add(_LITELLM_PHASE)
         phases_to_run.update(

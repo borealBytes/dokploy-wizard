@@ -25,7 +25,14 @@ from dokploy_wizard.packs.filex import (
     reconcile_filex,
 )
 from dokploy_wizard.packs.seaweedfs import internal_s3_hostname
-from dokploy_wizard.state import OwnedResource, OwnershipLedger, RawEnvInput, resolve_desired_state
+from dokploy_wizard.state import (
+    OwnedResource,
+    OwnershipLedger,
+    RawEnvInput,
+    resolve_desired_state,
+    write_casdoor_clients,
+)
+from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
 
 
 def _raw(values: dict[str, str]) -> RawEnvInput:
@@ -1338,3 +1345,123 @@ def test_folder_lane_skips_without_admin_session(tmp_path: Path) -> None:
     assert backend._ensure_folder_surfaces(None) == [
         "FileX shared-folder lane skipped: no admin session (login probe failed)."
     ]
+
+
+# -- Dokploy backend: federated OIDC block (ADR 0020 rung F part 3) ------------
+
+
+_FILEX_OIDC_MAP = {
+    "FILEX_AUTH_DRIVERS": "local,oidc",
+    "FILEX_OIDC_ISSUER": "https://auth.example.com",
+    "FILEX_OIDC_CLIENT_ID": "fid",
+    "FILEX_OIDC_CLIENT_SECRET": "fsecret",
+    "FILEX_OIDC_REDIRECT_URL": "https://filex.example.com/api/auth/oidc/callback",
+    "FILEX_OIDC_TRUST_EMAIL": "true",
+    "FILEX_OIDC_LOGOUT": "local",
+}
+
+
+def test_render_filex_local_only_carries_no_oidc_block() -> None:
+    compose = _render().compose_file
+    assert "FILEX_OIDC_" not in compose
+    assert "FILEX_AUTH_DRIVERS" not in compose
+
+
+def test_render_filex_federated_block_lands_env_and_specs() -> None:
+    rendered = _render(oidc_values=dict(_FILEX_OIDC_MAP))
+    compose = rendered.compose_file
+    # Public config rides literal compose lines; the credential pair rides
+    # the placeholder channel (the compose text is a public artifact).
+    assert 'FILEX_AUTH_DRIVERS: "local,oidc"' in compose
+    assert 'FILEX_OIDC_ISSUER: "https://auth.example.com"' in compose
+    assert 'FILEX_OIDC_REDIRECT_URL: "https://filex.example.com/api/auth/oidc/callback"' in compose
+    assert 'FILEX_OIDC_TRUST_EMAIL: "true"' in compose
+    assert 'FILEX_OIDC_LOGOUT: "local"' in compose
+    for name in ("FILEX_OIDC_CLIENT_ID", "FILEX_OIDC_CLIENT_SECRET"):
+        expected = name + ': "${' + name + ':?' + name + ' is required}"'
+        assert expected in compose
+    specs = {spec.variable.name: spec for spec in rendered.env_specs}
+    assert specs["FILEX_OIDC_CLIENT_ID"].value == "fid"
+    assert specs["FILEX_OIDC_CLIENT_SECRET"].value == "fsecret"
+    # The block belongs to the filex service only — the office container
+    # does not speak OIDC.
+    assert specs["FILEX_OIDC_CLIENT_ID"].target_services == ("wizard-stack-filex",)
+    assert specs["FILEX_OIDC_CLIENT_SECRET"].source == "casdoor-client-filex_oidc_client_secret"
+    # An explicit empty map is the same render as no map at all.
+    assert _render(oidc_values={}).compose_file == _render().compose_file
+
+
+def test_filex_backend_rereads_the_seed_document_mid_pass(tmp_path: Path) -> None:
+    # Fresh installs build the backend before the shared-core phase seeds;
+    # the empty build-time map is re-read from state at render time (same
+    # mid-pass convergence as the coder and gitea backends).
+    backend = DokployFilexBackend(
+        api_url="https://127.0.0.1:3000",
+        api_key="key",
+        stack_name="wizard-stack",
+        hostname="filex.example.com",
+        office_hostname="office.example.com",
+        admin_email="admin@example.com",
+        admin_password="hunter2",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_internal_host="wizard-stack-s3.internal",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+        casdoor_hostname="auth.example.com",
+        state_dir=tmp_path,
+    )
+
+    assert backend._federated_oidc_values() == {}
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="filex",
+                    app_name="app-filex",
+                    client_id="fid",
+                    client_secret="fsecret",
+                    redirect_uris=("https://filex.example.com/api/auth/oidc/callback",),
+                ),
+            ),
+        ),
+    )
+
+    assert backend._federated_oidc_values() == _FILEX_OIDC_MAP
+
+
+def test_filex_backend_stays_local_without_a_casdoor_plan(tmp_path: Path) -> None:
+    backend = DokployFilexBackend(
+        api_url="https://127.0.0.1:3000",
+        api_key="key",
+        stack_name="wizard-stack",
+        hostname="filex.example.com",
+        office_hostname="office.example.com",
+        admin_email="admin@example.com",
+        admin_password="hunter2",
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_internal_host="wizard-stack-s3.internal",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+        state_dir=tmp_path,
+    )
+    # No casdoor in the plan: the document is irrelevant, the box stays local.
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="filex",
+                    app_name="app-filex",
+                    client_id="fid",
+                    client_secret="fsecret",
+                    redirect_uris=("https://filex.example.com/api/auth/oidc/callback",),
+                ),
+            ),
+        ),
+    )
+    assert backend._federated_oidc_values() == {}

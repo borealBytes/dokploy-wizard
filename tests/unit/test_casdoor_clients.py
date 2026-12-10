@@ -18,6 +18,9 @@ from typing import Any
 from dokploy_wizard.casdoor.clients import (
     CODER_OIDC_ENV_ORDER,
     CODER_OIDC_SENSITIVE_KEYS,
+    FILEX_OIDC_ENV_ORDER,
+    FILEX_OIDC_PLACEHOLDER_NAMES,
+    FILEX_OIDC_SENSITIVE_KEYS,
     GITEA_OIDC_ENV_ORDER,
     GITEA_OIDC_PLACEHOLDER_NAMES,
     GITEA_OIDC_SENSITIVE_KEYS,
@@ -26,6 +29,7 @@ from dokploy_wizard.casdoor.clients import (
 from dokploy_wizard.lifecycle.changes import (
     _CODER_RUNTIME_ENV_KEYS,
     _FEDERATED_PACK_PHASES,
+    _FILEX_FEDERATED_ENV_KEYS,
     _GITEA_FEDERATED_ENV_KEYS,
 )
 from dokploy_wizard.packs.catalog import get_pack_definition
@@ -134,8 +138,13 @@ def test_only_enabled_surfaces_are_emitted(tmp_path: Path) -> None:
     gitea_only = _values(tmp_path, enabled_packs=("gitea", "seaweedfs"))
     assert all(key.startswith("GITEA__") for key in gitea_only)
     assert set(gitea_only) == set(GITEA_OIDC_ENV_ORDER)
-    # FileX's SSO rides the identity-roster workstream and is emitted nowhere.
+    # The surface hostname is a required parameter for the FileX block (the
+    # redirect URI is the callback the seed lane registered on its own
+    # origin); without it the surface emits nothing even when enabled.
     assert _values(tmp_path, enabled_packs=("filex",)) == {}
+    assert set(
+        _values(tmp_path, enabled_packs=("filex",), filex_hostname="filex.example.com")
+    ) == set(FILEX_OIDC_ENV_ORDER)
 
 
 def test_credentials_pass_through_verbatim_under_server_wins(tmp_path: Path) -> None:
@@ -151,6 +160,29 @@ def test_credentials_pass_through_verbatim_under_server_wins(tmp_path: Path) -> 
     assert values["CODER_OIDC_CLIENT_SECRET"] == "server-rotated-secret"
 
 
+def test_filex_block_carries_the_measured_oidc_contract(tmp_path: Path) -> None:
+    # The redirect URI is the callback route MEASURED on the box (400 asks
+    # for code/state); TRUST_EMAIL is deliberate for our own wizard-seeded
+    # addresses; LOGOUT=local until the app row registers post-logout URIs.
+    _seed(tmp_path, _record("filex", client_id="fid", client_secret="fsecret"))
+
+    assert _values(
+        tmp_path,
+        enabled_packs=("filex",),
+        filex_hostname="filex.example.com",
+    ) == {
+        "FILEX_AUTH_DRIVERS": "local,oidc",
+        "FILEX_OIDC_ISSUER": "https://auth.example.com",
+        "FILEX_OIDC_CLIENT_ID": "fid",
+        "FILEX_OIDC_CLIENT_SECRET": "fsecret",
+        "FILEX_OIDC_REDIRECT_URL": "https://filex.example.com/api/auth/oidc/callback",
+        "FILEX_OIDC_TRUST_EMAIL": "true",
+        "FILEX_OIDC_LOGOUT": "local",
+    }
+    # A casdoor box WITHOUT the filex pack emits nothing for it.
+    assert _values(tmp_path, filex_hostname="filex.example.com") == {}
+
+
 # --- literal-pin contract -----------------------------------------------------
 
 
@@ -158,6 +190,7 @@ def test_catalog_spellings_match_the_clients_constants() -> None:
     coder_keys = set(get_pack_definition("coder").mutable_env_keys)
     assert set(CODER_OIDC_ENV_ORDER) <= coder_keys
     assert set(get_pack_definition("gitea").mutable_env_keys) == set(GITEA_OIDC_ENV_ORDER)
+    assert set(get_pack_definition("filex").mutable_env_keys) == set(FILEX_OIDC_ENV_ORDER)
 
 
 def test_env_metadata_coverage_and_sensitivity_match() -> None:
@@ -174,9 +207,17 @@ def test_env_metadata_coverage_and_sensitivity_match() -> None:
         # Hyphenated env-to-ini keys cannot be compose interpolation names;
         # the view carries exactly the placeholder the renderer emits.
         assert metadata.canonical_placeholder_name == GITEA_OIDC_PLACEHOLDER_NAMES.get(key, key)
+    for key in FILEX_OIDC_ENV_ORDER:
+        metadata = get_pack_env_metadata("filex", key)
+        assert metadata.sensitive is (key in FILEX_OIDC_SENSITIVE_KEYS)
+        assert metadata.owner == "filex"
+        assert metadata.target_service_suffixes == ("filex",)
+        # FileX's names are plain SNAKE_CASE: the placeholder is the key.
+        assert metadata.canonical_placeholder_name == FILEX_OIDC_PLACEHOLDER_NAMES.get(key, key)
 
 
 def test_classifier_folds_the_oidc_keys_to_their_pack_phases() -> None:
     assert set(CODER_OIDC_ENV_ORDER) <= _CODER_RUNTIME_ENV_KEYS
     assert _GITEA_FEDERATED_ENV_KEYS == set(GITEA_OIDC_ENV_ORDER)
+    assert _FILEX_FEDERATED_ENV_KEYS == set(FILEX_OIDC_ENV_ORDER)
     assert _FEDERATED_PACK_PHASES == {"coder", "gitea", "filex"}

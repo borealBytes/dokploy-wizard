@@ -55,6 +55,8 @@ _SENSITIVE_ENV_KEYS = frozenset(
         "CODER_OIDC_CLIENT_SECRET",
         "GITEA__openid-connect__casdoor__CLIENT_ID",
         "GITEA__openid-connect__casdoor__CLIENT_SECRET",
+        "FILEX_OIDC_CLIENT_ID",
+        "FILEX_OIDC_CLIENT_SECRET",
     }
 )
 _REQUIRED_ENV_KEYS: frozenset[str] = frozenset()
@@ -126,6 +128,15 @@ _GITEA_OIDC_KEYS = (
     "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
     "GITEA__openid-connect__casdoor__AUTO_PROVISION",
     "GITEA__openid-connect__casdoor__BUTTON_TEXT",
+)
+_FILEX_OIDC_KEYS = (
+    "FILEX_AUTH_DRIVERS",
+    "FILEX_OIDC_ISSUER",
+    "FILEX_OIDC_CLIENT_ID",
+    "FILEX_OIDC_CLIENT_SECRET",
+    "FILEX_OIDC_REDIRECT_URL",
+    "FILEX_OIDC_TRUST_EMAIL",
+    "FILEX_OIDC_LOGOUT",
 )
 # The env-to-ini keys carry a hyphen (`openid-connect`), which is not a valid
 # compose interpolation name, so the secret pair rides neutral payload names —
@@ -417,6 +428,12 @@ _PACK_ENV_METADATA: tuple[PackEnvMetadata, ...] = (
         owner="gitea",
         target_service_suffixes=("gitea",),
         placeholder_names=_GITEA_OIDC_PLACEHOLDER_NAMES,
+    ),
+    *_oidc_pack_entries(
+        "filex",
+        _FILEX_OIDC_KEYS,
+        owner="filex",
+        target_service_suffixes=("filex",),
     ),
 )
 

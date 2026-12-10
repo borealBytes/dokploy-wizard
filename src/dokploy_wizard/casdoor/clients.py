@@ -113,6 +113,44 @@ GITEA_OIDC_PLACEHOLDER_NAMES: dict[str, str] = {
     GITEA_OIDC_CLIENT_SECRET_KEY: GITEA_OIDC_CLIENT_SECRET_PLACEHOLDER,
 }
 
+# FileX's OIDC contract (BRF-Tech/filex docs/SSO.md, read at the v0.61.2 pin,
+# Dec 2026): FILEX_AUTH_DRIVERS gains `oidc` and FILEX_OIDC_* configures the
+# environment's provider. The callback route was MEASURED on the box
+# (GET /api/auth/oidc/callback answers 400 asking for code/state; sibling
+# spellings answer 404) — it is the URI the seed lane registers, so the
+# redirect rides the surface hostname, not the issuer. FileX's names are
+# plain SNAKE_CASE, so the compose placeholders are the keys themselves
+# (no neutral rename like Gitea's hyphen problem). The legacy
+# FILEX_AUTH_OIDC_* prefix is accepted upstream too; the modern spelling is
+# what we ship.
+FILEX_AUTH_DRIVERS_KEY = "FILEX_AUTH_DRIVERS"
+FILEX_OIDC_ISSUER_KEY = "FILEX_OIDC_ISSUER"
+FILEX_OIDC_CLIENT_ID_KEY = "FILEX_OIDC_CLIENT_ID"
+FILEX_OIDC_CLIENT_SECRET_KEY = "FILEX_OIDC_CLIENT_SECRET"
+FILEX_OIDC_REDIRECT_URL_KEY = "FILEX_OIDC_REDIRECT_URL"
+FILEX_OIDC_TRUST_EMAIL_KEY = "FILEX_OIDC_TRUST_EMAIL"
+FILEX_OIDC_LOGOUT_KEY = "FILEX_OIDC_LOGOUT"
+
+FILEX_OIDC_ENV_ORDER: tuple[str, ...] = (
+    FILEX_AUTH_DRIVERS_KEY,
+    FILEX_OIDC_ISSUER_KEY,
+    FILEX_OIDC_CLIENT_ID_KEY,
+    FILEX_OIDC_CLIENT_SECRET_KEY,
+    FILEX_OIDC_REDIRECT_URL_KEY,
+    FILEX_OIDC_TRUST_EMAIL_KEY,
+    FILEX_OIDC_LOGOUT_KEY,
+)
+FILEX_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
+    {FILEX_OIDC_CLIENT_ID_KEY, FILEX_OIDC_CLIENT_SECRET_KEY}
+)
+FILEX_OIDC_PLACEHOLDER_NAMES: dict[str, str] = {
+    FILEX_OIDC_CLIENT_ID_KEY: FILEX_OIDC_CLIENT_ID_KEY,
+    FILEX_OIDC_CLIENT_SECRET_KEY: FILEX_OIDC_CLIENT_SECRET_KEY,
+}
+_FILEX_AUTH_DRIVERS = "local,oidc"
+_FILEX_OIDC_CALLBACK_PATH = "/api/auth/oidc/callback"
+_FILEX_OIDC_LOGOUT = "local"
+
 # Fixed values (docs-measured, Dec 2026). Coder's scope list is
 # comma-separated (its docs' separator for this env); Gitea's is
 # space-separated. Both surface the button text so the local password form
@@ -142,6 +180,7 @@ def federated_surface_values(
     casdoor_hostname: str,
     root_domain: str,
     enabled_packs: tuple[str, ...],
+    filex_hostname: str = "",
 ) -> dict[str, str]:
     """Synthesized pack env values for the surfaces this box federates (ADR 0020 rung F).
 
@@ -158,8 +197,7 @@ def federated_surface_values(
     classifier schedules the pack phases alongside the reseed (rung F).
 
     The values are keyed by the packs' documented env spellings; each surface
-    only appears when its pack is enabled. FileX's OIDC flip rides the
-    identity-roster workstream and is intentionally not emitted here.
+    only appears when its pack is enabled.
     """
     if not casdoor_planned or casdoor_hostname == "":
         return {}
@@ -174,6 +212,28 @@ def federated_surface_values(
         values[CODER_OIDC_CLIENT_SECRET_KEY] = coder.client_secret
         values[CODER_OIDC_SCOPES_KEY] = _CODER_OIDC_SCOPES
         values[CODER_OIDC_SIGN_IN_TEXT_KEY] = _CODER_OIDC_SIGN_IN_TEXT
+
+    filex = credentials.get("filex") if "filex" in enabled_packs else None
+    if filex is not None and filex_hostname != "":
+        # FileX's OIDC contract is zero-touch env (docs/SSO.md, v0.57+): the
+        # env vars SEED a stored provider setting on first start; later env
+        # changes need `filex settings reseed` + restart, which compose
+        # redeploys do anyway. `local` stays in the driver list (break-glass
+        # doctrine). TRUST_EMAIL is deliberate: our own IdP's id_token
+        # carries no email_verified claim (tokenFields are name/email/
+        # groups), and every address it speaks was wizard-seeded — exactly
+        # the provider the docs say may be trusted. LOGOUT=local keeps the
+        # IdP session on sign-out (the app row carries no post-logout
+        # redirect yet; the IdP stays single-click for the other surfaces).
+        values[FILEX_AUTH_DRIVERS_KEY] = _FILEX_AUTH_DRIVERS
+        values[FILEX_OIDC_ISSUER_KEY] = f"https://{casdoor_hostname}"
+        values[FILEX_OIDC_CLIENT_ID_KEY] = filex.client_id
+        values[FILEX_OIDC_CLIENT_SECRET_KEY] = filex.client_secret
+        values[FILEX_OIDC_REDIRECT_URL_KEY] = (
+            f"https://{filex_hostname}{_FILEX_OIDC_CALLBACK_PATH}"
+        )
+        values[FILEX_OIDC_TRUST_EMAIL_KEY] = _GITEA_OIDC_TRUE
+        values[FILEX_OIDC_LOGOUT_KEY] = _FILEX_OIDC_LOGOUT
 
     gitea = credentials.get("gitea") if "gitea" in enabled_packs else None
     if gitea is not None:

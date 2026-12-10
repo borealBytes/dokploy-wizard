@@ -341,6 +341,13 @@ class DokployFilexBackend:
         bucket: str = FILEX_BUCKET,
         shared_folders: str = "",
         state_dir: Path = Path(".dokploy-wizard-state"),
+        # ADR 0020 rung F part 3: the Casdoor OIDC block for this surface
+        # (casdoor/clients.federated_surface_values). Empty = local-only
+        # render; empty at construction is the normal fresh-install state —
+        # the seed runs mid-shared-core, so the map is re-read from state at
+        # compose render time (same mid-pass convergence as coder/gitea).
+        oidc_env: Mapping[str, str] | None = None,
+        casdoor_hostname: str = "",
         client: DokployFilexApi | None = None,
         s3_client: S3Requester | None = None,
     ) -> None:
@@ -362,6 +369,8 @@ class DokployFilexBackend:
         self._shared_folders = parse_shared_folders(shared_folders)
         self._secret_key_secret_ref = _secret_key_secret_ref(stack_name)
         self._state_dir = state_dir
+        self._oidc_env = dict(oidc_env or {})
+        self._casdoor_hostname = casdoor_hostname
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
         self._s3_client = s3_client
         self._applied_locator: _ComposeLocator | None = None
@@ -1041,6 +1050,21 @@ class DokployFilexBackend:
                     return locator
         return None
 
+    def _federated_oidc_values(self) -> Mapping[str, str]:
+        """The Casdoor OIDC env block, re-reading state when needed."""
+        if not self._oidc_env:
+            from dokploy_wizard.casdoor.clients import federated_surface_values
+
+            self._oidc_env = federated_surface_values(
+                self._state_dir,
+                casdoor_planned=self._casdoor_hostname != "",
+                casdoor_hostname=self._casdoor_hostname,
+                root_domain="",
+                enabled_packs=("filex",),
+                filex_hostname=self._hostname,
+            )
+        return self._oidc_env
+
     def _ensure_compose_applied(self) -> _ComposeLocator:
         if self._applied_locator is not None and self._created_in_process:
             return self._applied_locator
@@ -1055,6 +1079,7 @@ class DokployFilexBackend:
             s3_access_key=self._s3_access_key,
             s3_secret_key=self._s3_secret_key,
             secret_key_secret_ref=self._secret_key_secret_ref,
+            oidc_values=self._federated_oidc_values(),
         )
         try:
             if self._applied_locator is not None:
@@ -1377,6 +1402,7 @@ def _render_compose_file(
     s3_access_key: str,
     s3_secret_key: str,
     secret_key_secret_ref: str,
+    oidc_values: Mapping[str, str] | None = None,
 ) -> RenderedCompose:
     service_name = _service_name(stack_name)
     data_name = _data_name(stack_name)
@@ -1389,6 +1415,36 @@ def _render_compose_file(
     s3_secret_env = "FILEX_DEFAULT_STORAGE_S3_SECRET_KEY"
     office_jwt_env = "FILEX_ONLYOFFICE_JWT"
     secret_key_value = _secret_key_value(stack_name, secret_key_secret_ref)
+    # ADR 0020 rung F part 3: the Casdoor OIDC flip (see the literals in
+    # casdoor/clients.py for why each value is what it is). Deferred import:
+    # casdoor/clients reaches the state package, which imports this module's
+    # surface back through the planner tail.
+    from dokploy_wizard.casdoor.clients import (
+        FILEX_OIDC_ENV_ORDER,
+        FILEX_OIDC_PLACEHOLDER_NAMES,
+        FILEX_OIDC_SENSITIVE_KEYS,
+    )
+
+    oidc = oidc_values or {}
+    oidc_lines: list[str] = []
+    oidc_specs: list[DokployEnvSpec] = []
+    for key in FILEX_OIDC_ENV_ORDER:
+        value = oidc.get(key, "")
+        if value == "":
+            continue
+        if key in FILEX_OIDC_SENSITIVE_KEYS:
+            placeholder = FILEX_OIDC_PLACEHOLDER_NAMES[key]
+            oidc_lines.append(f'      {placeholder}: "{_required_placeholder(placeholder)}"\n')
+            oidc_specs.append(
+                _filex_env_spec(
+                    name=placeholder,
+                    value=value,
+                    target_services=(service_name,),
+                    source=f"casdoor-client-{key.lower()}",
+                )
+            )
+        else:
+            oidc_lines.append(f"      {key}: {_yaml_quote(value)}\n")
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
@@ -1422,7 +1478,8 @@ def _render_compose_file(
         f"      FILEX_ONLYOFFICE_CALLBACK_URL: "
         f"{_yaml_quote(f'http://{service_name}:{_DEFAULT_FILEX_PORT}')}\n"
         f"      {office_jwt_env}: \"{_required_placeholder(office_jwt_env)}\"\n"
-        "    labels:\n"
+        + "".join(oidc_lines)
+        + "    labels:\n"
         '      traefik.enable: "true"\n'
         # The router→service pair is bound EXPLICITLY on both routers: with
         # two routers on this container, the docker provider refuses to
@@ -1572,6 +1629,7 @@ def _render_compose_file(
                 target_services=(service_name, office_name),
                 source="filex-onlyoffice-jwt",
             ),
+            *oidc_specs,
         ),
     )
 

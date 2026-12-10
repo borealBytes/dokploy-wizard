@@ -2412,6 +2412,16 @@ def _build_filex_backend(
         s3_secret_key=secret_key,
         # ADR 0018: team folders and their gate groups, drift-only lane.
         shared_folders=raw_env.values.get("FILEX_SHARED_FOLDERS", ""),
+        # ADR 0020 rung F part 3: the Casdoor OIDC block (empty = the
+        # pre-seed fresh install; the backend re-reads at compose render).
+        oidc_env=_federated_pack_env_values(
+            desired_state=desired_state, state_dir=state_dir
+        ),
+        casdoor_hostname=(
+            desired_state.shared_core.casdoor.hostname
+            if desired_state.shared_core.casdoor is not None
+            else ""
+        ),
         client=_build_dokploy_api_client(
             raw_env=raw_env,
             api_url=api_url,
@@ -2440,6 +2450,7 @@ def _federated_pack_env_values(
         casdoor_hostname=casdoor.hostname if casdoor is not None else "",
         root_domain=desired_state.root_domain,
         enabled_packs=desired_state.enabled_packs,
+        filex_hostname=desired_state.hostnames.get("filex") or "",
     )
 
 
