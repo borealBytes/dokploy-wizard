@@ -244,20 +244,22 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
         "templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf"
     ).read_text(encoding="utf-8")
 
-    # ADR 0019 + 2026-12-10 addendum: opencode v2.5.1 enforces a per-boot
-    # random serve password, so the tile rides a loopback auth-shim instead.
-    # serve binds 4097 with a per-boot urandom machine secret (a 0600 env
-    # file inside the workspace volume — never a baked operator credential);
-    # the shim on $OPENCODE_WEB_PORT injects it on every request, keeping the
-    # click-through doctrine (Coder session = the only human-facing gate).
+    # ADR 0019 + 2026-12-10 addenda: opencode serve enforces a server
+    # password (v2.5.1: always Basic; unset env mints one per boot), so the
+    # tile rides a loopback auth-front instead. serve binds 4097 with a
+    # persisted urandom machine secret (a 0600 env file inside the workspace
+    # volume — never a baked operator credential); the Node front on
+    # $OPENCODE_WEB_PORT injects it on every request, keeping the click-through
+    # doctrine (Coder session = the only human-facing gate).
     assert 'opencode serve --hostname 127.0.0.1 --port "$OPENCODE_SERVE_PORT"' in template
-    assert "opencode-auth-shim.py" in template
+    assert "opencode-auth-front.cjs" in template
+    assert "opencode-auth-shim.py" in template  # f19 migration still pkills the retired shim
     # 2026-12-10 box lesson: opencode web's service worker cached the old
     # frontend across redeploys (phone saw "can't reach server backend"
-    # until Ctrl+Shift+R). The shim rewrites the response head on the
+    # until Ctrl+Shift+R). The front rewrites the response head on the
     # document/SW/manifest scope to force revalidation.
     assert "Cache-Control: no-cache" in template
-    assert 'NO_CACHE_PATHS = {"/", "/index.html", "/sw.js", "/manifest.webmanifest"}' in template
+    assert 'const NOCACHE = new Set(["/", "/index.html", "/sw.js", "/manifest.webmanifest"]);' in template
     assert "/home/coder/.config/dokploy/opencode-web.env" in template
     assert "OPENCODE_SERVER_PASSWORD" in template
     assert "opencode-server-password" not in template
@@ -447,15 +449,21 @@ def test_every_template_installs_pi_and_opencode_and_preseeds_litellm(template_d
     # model must carry the provider prefix, or fresh boots drift the UI and
     # the composer renders with no model pill (see ADR 0019 addendum). The pin
     # tracks the operator-laptop release whose landing composer shows the
-    # model/agent pills; the auth shim must OVERRIDE client Authorization,
+    # model/agent pills; the auth front must OVERRIDE client Authorization,
     # never pass it through, or a stale browser password wedges the app on 401s.
     assert 'opencode_version = "2.2.5"' in template
     # f17b: the pin only works if the env rides the bash end of the pipe.
     assert "curl -fsSL https://opencode.ai/v2/install | OPENCODE_INSTALL_DIR=/usr/local/bin VERSION=${local.opencode_version} bash" in template
     assert "OPENCODE_INSTALL_DIR=/usr/local/bin VERSION=${local.opencode_version} curl" not in template
     assert '"model": f"litellm/{default_model}"' in template
-    assert 'if name.lower() == "authorization":\n                    continue' in template
+    # f19: the front pushes the prebuilt Authorization line exactly once (the
+    # double-prefixed variant 401s the API realm and brings back the pairing
+    # screen), and hands fresh browsers the token redirect instead of pairing.
+    assert 'lines.push(AUTH, "Connection: close");' in template
+    assert '"Authorization: " + AUTH' not in template
     assert 'seen_auth' not in template
+    assert "auth_token=" in template
+    assert 'encodeURIComponent(JSON.stringify("opencode:" + env.OPENCODE_SERVER_PASSWORD))' in template
     # The Basic password must be reused across boots once persisted.
     assert 'OPENCODE_WEB_PASSWORD="$(sed -n' in template
     assert 'if [ -z "$OPENCODE_WEB_PASSWORD" ]' in template
@@ -5000,3 +5008,149 @@ def test_storage_surface_mount_lane_is_baked_into_the_template() -> None:
     # Personal bucket: candidates first, conventional name claimed otherwise.
     assert '("Personal", "Home", login, "Files-" + login, login + "-private")' in template
     assert 'filex:' in template
+
+
+def test_auth_front_runtime_contract(tmp_path: Path) -> None:
+    """f19 (2026-12-10): the auth-front ships inside a main.tf heredoc and
+    grep-level assertions burned us twice the same evening — a double-prefixed
+    Authorization line (bun 401s it, the web client shows its pairing screen)
+    and body bytes lost when a POST head and body arrive in one segment (chat
+    died as "working… cannot find the session" while every GET looked healthy,
+    because GETs have no body). This test RUNS the extracted front against a
+    stub upstream and pins the wire contract, not the source text."""
+    import base64
+    import os
+    import shutil
+    import socket
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node runtime required to exercise the auth-front")
+
+    template = Path(
+        "templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf"
+    ).read_text(encoding="utf-8")
+    m = re.search(r"<<'FRONTEOF'\n(.*?)\nFRONTEOF\n", template, re.S)
+    assert m, "auth-front heredoc missing from the consolidated template"
+    (tmp_path / "front.cjs").write_text(m.group(1), encoding="utf-8")
+
+    home = tmp_path / "home"
+    (home / ".config" / "dokploy").mkdir(parents=True)
+
+    def free_port() -> int:
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+        probe.close()
+        return port
+
+    up_port, web_port = free_port(), free_port()
+    (home / ".config" / "dokploy" / "opencode-web.env").write_text(
+        "OPENCODE_SERVER_PASSWORD=testpw\n"
+        f"OPENCODE_WEB_PORT={web_port}\n"
+        f"OPENCODE_SERVE_PORT={up_port}\n",
+        encoding="utf-8",
+    )
+    received: dict[str, Any] = {}
+
+    class Stub(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            self._record()
+
+        def do_POST(self) -> None:
+            self._record()
+
+        def _record(self) -> None:
+            n = int(self.headers.get("content-length", 0) or 0)
+            received["auths"] = self.headers.get_all("authorization") or []
+            received["path"] = self.path
+            received["body"] = self.rfile.read(n) if n else b""
+            payload = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", up_port), Stub)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    proc = subprocess.Popen(
+        [node, str(tmp_path / "front.cjs")],
+        env={**os.environ, "HOME": str(home)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+
+    def round_trip(payload: bytes) -> bytes:
+        s = socket.create_connection(("127.0.0.1", web_port), 5)
+        s.settimeout(5)
+        s.sendall(payload)
+        chunks = []
+        while True:
+            d = s.recv(65536)
+            if not d:
+                break
+            chunks.append(d)
+        s.close()
+        return b"".join(chunks)
+
+    try:
+        deadline = time.time() + 10
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", web_port), 0.5).close()
+                break
+            except OSError:
+                err = proc.stderr.read().decode() if (proc.poll() is not None or time.time() > deadline) and proc.stderr else ""
+                if err:
+                    raise AssertionError(f"auth-front exited: {err}")
+                time.sleep(0.1)
+
+        # 1. A bare GET / gets the token handoff (fresh profile = click-through,
+        #    never the pairing screen). The token is a JSON string per the
+        #    client's own parser: JSON.parse, split on first ':'.
+        resp = round_trip(b"GET / HTTP/1.1\r\nHost: tile\r\n\r\n")
+        assert resp.startswith(b"HTTP/1.1 302"), resp[:80]
+        assert b"Location: /?auth_token=%22opencode%3Atestpw%22" in resp
+
+        # 2. Client Authorization is OVERRIDDEN with exactly one (correctly
+        #    prefixed) line — stale browser passwords may not wedge the app.
+        resp = round_trip(
+            b"GET /api/info HTTP/1.1\r\nHost: tile\r\nAuthorization: Basic stale\r\n\r\n"
+        )
+        assert resp.startswith(b"HTTP/1.1 200"), resp[:80]
+        expected = "Basic " + base64.b64encode(b"opencode:testpw").decode()
+        assert received["auths"] == [expected], received["auths"]
+
+        # 3. Head and body in ONE segment must arrive whole (the chat-POST
+        #    regression: a lost body surfaced as "cannot find the session").
+        body = b'{"parts":[{"type":"text","text":"PONG"}]}'
+        resp = round_trip(
+            b"POST /session/ses_abc/message HTTP/1.1\r\nHost: tile\r\n"
+            b"content-type: application/json\r\ncontent-length: "
+            + str(len(body)).encode()
+            + b"\r\n\r\n"
+            + body
+        )
+        assert resp.startswith(b"HTTP/1.1 200"), resp[:80]
+        assert received["body"] == body
+
+        # 4. The document scope gets forced revalidation (service-worker
+        #    caching lesson from the same date, now pinned behaviorally).
+        resp = round_trip(b"GET / HTTP/1.1\r\nHost: tile\r\n\r\n")  # drain any queued close
+        resp = round_trip(
+            b"GET /?auth_token=%22opencode%3Atestpw%22 HTTP/1.1\r\nHost: tile\r\n\r\n"
+        )
+        assert resp.startswith(b"HTTP/1.1 200"), resp[:80]
+        assert b"cache-control" not in resp.split(b"\r\n\r\n")[0].lower() or b"Cache-Control: no-cache" in resp
+    finally:
+        proc.terminate()
+        upstream.shutdown()
+        upstream.server_close()

@@ -2143,135 +2143,88 @@ PY
     # silently revoked any pasted password. The fix keeps the doctrine with a
     # machine secret: serve binds loopback on 4097 with a urandom
     # OPENCODE_SERVER_PASSWORD (set => the random mint is skipped, measured),
-    # and a stdlib auth-shim listens on $OPENCODE_WEB_PORT for the tile,
-    # injecting Basic auth on every request, HTTP and WebSocket-upgrade
+    # and a Node auth-front (opencode-auth-front.cjs, f19) listens on $OPENCODE_WEB_PORT
+    # for the tile, injecting Basic auth on every request, HTTP and WebSocket-upgrade
     # alike (GET/POST/SSE relay measured on the box). The password never
     # leaves the workspace volume — one 0600 env file is the single source
     # both processes read; no human ever sees it, so it can rotate every
     # boot. The pre-0019 password file stays on old volumes, unread.
     mkdir -p /home/coder/.config/dokploy /home/coder/.local/share/dokploy
-    cat > /home/coder/.local/share/dokploy/opencode-auth-shim.py <<'SHIMEOF'
-import base64
-import http.server
-import socket
-import threading
-
-ENV = {}
-with open("/home/coder/.config/dokploy/opencode-web.env", encoding="utf-8") as handle:
-    for line in handle:
-        if "=" in line:
-            key, _, value = line.strip().partition("=")
-            ENV[key] = value
-AUTH = "Basic " + base64.b64encode(
-    b"opencode:" + ENV["OPENCODE_SERVER_PASSWORD"].encode()
-).decode()
-UPSTREAM = int(ENV.get("OPENCODE_SERVE_PORT", "4097"))
-LISTEN = int(ENV.get("OPENCODE_WEB_PORT", "4096"))
-# Box-measured 2026-12-10: opencode web's service worker cached so hard that
-# a redeploy kept serving the PREVIOUS frontend (API-shape drift surfaced as
-# "can't reach server backend") until a manual Ctrl+Shift+R. Forcing
-# revalidation on the document + service-worker scope makes every future
-# deploy live on the next navigation instead. Hashed assets pass through.
-NO_CACHE_PATHS = {"/", "/index.html", "/sw.js", "/manifest.webmanifest"}
-
-
-class Shim(http.server.BaseHTTPRequestHandler):
-    def relay(self):
-        try:
-            up = socket.create_connection(("127.0.0.1", UPSTREAM), timeout=5)
-        except OSError:
-            # A dead upstream must be VISIBLE: 502, not a silent close that
-            # browsers render as a hung tile (measured: curl exit 000).
-            self.send_error(502, "opencode serve not ready")
-            self.close_connection = True
-            return
-        try:
-            head = ("%s %s HTTP/1.1\r\n" % (self.command, self.path)).encode()
-            # f17: the client's Authorization is ALWAYS dropped and replaced by
-            # the stored credential. Pass-through (the old behaviour: inject only
-            # when absent) let a browser carrying a stale password — left behind
-            # by the pre-f16 per-boot rotation — 401 forever: fetch() never
-            # re-prompts, so the app rendered an empty picker and sends hung on
-            # a spinner while curl stayed green (measured 2026-12-10 serve log:
-            # 401s on /api/event /api/project /api/config /api/vcs from the
-            # operator's tab, 200s from credential-less probes). Coder's session
-            # is the identity boundary; the browser gets to have no opinion.
-            for name, value in self.headers.items():
-                if name.lower() == "authorization":
-                    continue
-                head += ("%s: %s\r\n" % (name, value)).encode("utf-8", "surrogateescape")
-            head += ("Authorization: %s\r\n" % AUTH).encode()
-            head += b"\r\n"
-            length = int(self.headers.get("Content-Length") or 0)
-            if length:
-                head += self.rfile.read(length)
-            up.sendall(head)
-
-            def to_upstream():
-                try:
-                    while True:
-                        chunk = self.rfile.read(65536)
-                        if not chunk:
-                            break
-                        up.sendall(chunk)
-                except OSError:
-                    pass
-                try:
-                    up.shutdown(socket.SHUT_WR)
-                except OSError:
-                    pass
-
-            threading.Thread(target=to_upstream, daemon=True).start()
-            prefix = b""
-            if self.command in ("GET", "HEAD") and self.path.split("?", 1)[0] in NO_CACHE_PATHS:
-                buf = b""
-                while b"\r\n\r\n" not in buf and len(buf) < 65536:
-                    chunk = up.recv(4096)
-                    if not chunk:
-                        break
-                    buf += chunk
-                cut = buf.find(b"\r\n\r\n")
-                if cut != -1:
-                    statusline, _, headers = buf[:cut].partition(b"\r\n")
-                    kept = [
-                        ln
-                        for ln in headers.split(b"\r\n")
-                        if ln.split(b":", 1)[0].strip().lower() != b"cache-control"
-                    ]
-                    prefix = (
-                        statusline
-                        + b"\r\n"
-                        + b"\r\n".join(kept)
-                        + b"\r\nCache-Control: no-cache\r\n\r\n"
-                        + buf[cut + 4:]
-                    )
-                else:
-                    prefix = buf
-            self.wfile.write(prefix)
-            while True:
-                chunk = up.recv(65536)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-        except Exception:
-            pass
-        finally:
-            if up is not None:
-                try:
-                    up.close()
-                except OSError:
-                    pass
-            self.close_connection = True
-
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = relay
-
-    def log_message(self, *args):
-        pass
-
-
-http.server.ThreadingHTTPServer(("127.0.0.1", LISTEN), Shim).serve_forever()
-SHIMEOF
+    cat > /home/coder/.local/share/dokploy/opencode-auth-front.cjs <<'FRONTEOF'
+const net = require("node:net");
+const fs = require("node:fs");
+const os = require("node:os");
+const env = Object.fromEntries(
+  fs.readFileSync(os.homedir() + "/.config/dokploy/opencode-web.env", "utf8")
+    .split("\n").filter((l) => l.includes("="))
+    .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])
+);
+const AUTH = "Authorization: Basic " + Buffer.from("opencode:" + env.OPENCODE_SERVER_PASSWORD).toString("base64");
+const TOKEN = encodeURIComponent(JSON.stringify("opencode:" + env.OPENCODE_SERVER_PASSWORD));
+const PORT = Number(env.OPENCODE_WEB_PORT || 4096), UP = Number(env.OPENCODE_SERVE_PORT || 4097);
+const NOCACHE = new Set(["/", "/index.html", "/sw.js", "/manifest.webmanifest"]);
+net.createServer((sock) => {
+  const up = net.connect(UP, "127.0.0.1");
+  let buf = Buffer.alloc(0), bodyLeft = 0, noCacheReq = false, closed = false;
+  let rbuf = null;
+  const forwardHead = (head) => {
+    let lines = head.toString("latin1").split("\r\n");
+    const rl = (lines[0] || "").split(" ");
+    const method = rl[0] || "", rawPath = rl[1] || "/";
+    const path = rawPath.split("?")[0];
+    const query = rawPath.includes("?") ? rawPath.slice(rawPath.indexOf("?") + 1) : "";
+    if ((method === "GET" || method === "HEAD") && (path === "/" || path === "/index.html") && !query.includes("auth_token")) {
+      sock.write("HTTP/1.1 302 Found\r\nLocation: /?auth_token=" + TOKEN + "\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      closed = true; sock.end(); up.destroy(); return;
+    }
+    let clen = 0;
+    lines = lines.filter((l) => {
+      if (/^\s*(authorization|connection):/i.test(l)) return false;
+      const m = /^[ \t]*content-length:[ \t]*(\d+)/i.exec(l); if (m) clen = Number(m[1]);
+      return true;
+    });
+    lines.push(AUTH, "Connection: close");
+    up.write(lines.join("\r\n") + "\r\n\r\n");
+    bodyLeft = clen;
+    noCacheReq = (method === "GET" || method === "HEAD") && NOCACHE.has(path);
+  };
+  const onClient = () => {
+    for (;;) {
+      if (bodyLeft > 0) {
+        const take = Math.min(buf.length, bodyLeft);
+        if (take > 0) { up.write(buf.subarray(0, take)); buf = buf.subarray(take); bodyLeft -= take; }
+        if (bodyLeft > 0) return;
+      }
+      const i = buf.indexOf("\r\n\r\n");
+      if (i === -1) { if (buf.length > 65536) { up.write(buf); buf = Buffer.alloc(0); } return; }
+      const head = buf.subarray(0, i);
+      buf = buf.subarray(i + 4);
+      forwardHead(head);
+      if (closed) return;
+    }
+  };
+  sock.on("data", (d) => { buf = Buffer.concat([buf, d]); onClient(); });
+  sock.on("end", () => { onClient(); });
+  up.on("data", (d) => {
+    if (rbuf === null && !noCacheReq) { sock.write(d); return; }
+    if (rbuf === null) rbuf = Buffer.alloc(0);
+    rbuf = Buffer.concat([rbuf, d]);
+    const j = rbuf.indexOf("\r\n\r\n");
+    if (j === -1) { if (rbuf.length > 65536) { sock.write(rbuf); rbuf = null; } return; }
+    const head = rbuf.subarray(0, j).toString("latin1").split("\r\n")
+      .filter((l) => !/^\s*cache-control:/i.test(l));
+    head.push("Cache-Control: no-cache");
+    sock.write(Buffer.from(head.join("\r\n") + "\r\n\r\n", "latin1"));
+    const tail = rbuf.subarray(j + 4);
+    if (tail.length) sock.write(tail);
+    rbuf = null; noCacheReq = false;
+  });
+  up.on("end", () => { if (rbuf) { sock.write(rbuf); rbuf = null; } sock.end(); });
+  up.on("error", () => sock.destroy());
+  sock.on("error", () => up.destroy());
+  sock.on("close", () => up.destroy());
+}).listen(PORT, "127.0.0.1", () => console.log("auth-front v3 up on", PORT));
+FRONTEOF
     # The serve password is STABLE across boots: regenerated once, persisted on
     # the home volume thereafter (measured f16: a per-boot rotation made every
     # restart silently invalidate the browser's cached Basic credentials, and
@@ -2293,8 +2246,20 @@ OPENCODE_WEB_PORT=$${OPENCODE_WEB_PORT}
 ENVEOF
     nohup env "$(cat /home/coder/.config/dokploy/opencode-web.env | grep OPENCODE_SERVER_PASSWORD)" \
       opencode serve --hostname 127.0.0.1 --port "$OPENCODE_SERVE_PORT" >/tmp/opencode-web.log 2>&1 &
-    if ! pgrep -f 'opencode-auth-shim.py' >/dev/null 2>&1; then
-      setsid nohup python3 /home/coder/.local/share/dokploy/opencode-auth-shim.py >>/tmp/opencode-web.log 2>&1 < /dev/null &
+    # f19 (measured 2026-12-10): the python http.server shim is retired. It
+    # answered HTTP/1.0 with a forced close, and coder's app proxy races its
+    # connection pool against that close — half of all tile requests died in
+    # the window (measured: stable 50/50 timeouts across colos, tunnel
+    # transports, and container restarts; the hermes tile, a Node front on the
+    # SAME agent lane, never split). The Node front also fixes the header
+    # itself: one Authorization line (the double-prefixed variant silently
+    # 401'd the API realm and resurrected opencode 2.2.5's pairing screen),
+    # and it 302s a bare / to /?auth_token="opencode:<password>" — the client
+    # consumes the token and strips it, so even a fresh browser profile is
+    # click-through with no pairing step.
+    if ! pgrep -f 'opencode-auth-front.cjs' >/dev/null 2>&1; then
+      pkill -f 'opencode-auth-shim.py' >/dev/null 2>&1 || true
+      setsid nohup node /home/coder/.local/share/dokploy/opencode-auth-front.cjs >>/tmp/opencode-web.log 2>&1 < /dev/null &
     fi
 
     NESQ_DIR=/home/coder/.cache/hermes-webui-src

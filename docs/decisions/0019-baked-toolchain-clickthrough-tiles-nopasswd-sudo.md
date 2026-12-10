@@ -283,3 +283,77 @@ Measured after hand-running the corrected line on the reference box:
 `opencode v2.2.5` on PATH, serve restarted on the stable password, the
 shim answers the API lane 200 with a deliberately wrong (or absent)
 browser password, and the gateway catalog registers 86 models.
+
+## Addendum (2026-12-10, f19): the Python shim is retired — a Node auth-front restores both the lane and the click-through
+
+The evening after f17b the tile went intermittently blind: the same asset
+request answered 200 with the full payload or died silently, a rock-steady
+50/50 that survived cloudflared restarts, workspace stop/start cycles, the
+coderd restart, and a mid-debug tunnel transport flip (QUIC → `http2`;
+`TUNNEL_TRANSPORT_PROTOCOL` accepts `auto|quic|http2` — there is no `tcp`
+value, that attempt crash-looped the tunnel into 530s). Layer bisection
+closed it: Traefik held exactly one UP upstream; direct curls inside the
+workspace (serve and shim both) never stalled; the hermes tile — a Node
+front-proxy on the SAME agent lane — measured 8/8 clean; only routes proxied
+to the Python shim split. The stall reproduced on a purely local path
+(curl → Traefik → coderd → agent → :4096), which exonerated Cloudflare
+entirely and returned the parked QUIC tunnel to service (`.quicbak` renamed
+back, the `cloudflared-tcp` sidecar removed): the wizard's tunnel generation
+stays transport-agnostic, as `git log --all -S` confirms it always was.
+
+Root cause: the stdlib shim answered `HTTP/1.0` with `close_connection = True`
+while coder's agent pools app-proxy connections per port. Requests landing
+in the close/reuse window never got a response. Threading did not matter —
+the race is between the agent's pool and the shim's close, not inside the
+shim. The hermes front never split because it closes explicitly and
+per-request (`Connection: close` on both legs), so the agent never reuses a
+dying socket.
+
+The replacement is `opencode-auth-front.cjs`, a ~60-line `node:net` proxy on
+$OPENCODE_WEB_PORT: it parses the request head, strips client
+Authorization/Connection, injects the stored Basic credential, forwards
+`Connection: close`, and pipes everything else — bodies, upgrades, SSE
+includuing keep-alive-less re-parsing for the second request on one
+connection. Two measured notes for anyone editing it:
+
+- **One Authorization line.** `const AUTH = "Authorization: Basic …"` plus
+  `lines.push("Authorization: " + AUTH)` emits
+  `Authorization: Authorization: Basic …`; bun answers that 401, and the web
+  client treats a 401 on its connect probe as unpaired — the failure looks
+  exactly like the old pairing screen, not like a header bug. The tests pin
+  `lines.push(AUTH, "Connection: close")` and forbid the double-prefix form.
+- **The pairing screen returns on fresh browser state at v2.2.5.** The
+  click-through doctrine at 2.2.5 needs the documented handoff: the client
+  parses `?auth_token=` as JSON (`K()` → `JSON.parse`), takes the substring
+  after the first `:` as the password, sends `Basic btoa("opencode:"+pw)`
+  itself, and strips the query. The front therefore answers a bare `GET /`
+  (no `auth_token` in the query) with `302 → /?auth_token=` +
+  `encodeURIComponent(JSON.stringify("opencode:"+<env password>))`. The
+  password is the same machine secret the front already injects; the browser
+  sees what any pairing handoff would have handed it. A fresh Camoufox
+  profile reaches the session list with zero clicks and zero failed
+  requests; the same profile at v2.5.1 reached it only via the shim's
+  blanket injection — the redirect is strictly more honest (client-side
+  state is real, not masked).
+
+- **A request head and its body can arrive in one TCP segment.** The first
+  front cut (v1/v2) parsed the head, then treated any leftover bytes as the
+  *next* request whenever a body was pending — so chat POSTs reached serve
+  truncated. GETs have no body, so documents, assets, and the event stream
+  all looked perfectly healthy while the UI sat on "working" and then
+  reported "cannot find the session"; a `POST /session` probe answered 405
+  with and without the front, which is how the relay was exonerated and the
+  parser convicted. The shipped parser drains body bytes before looking for
+  the next head. Because opencode web flakiness keeps escaping grep-level
+  assertions, `test_auth_front_runtime_contract` now **runs** the extracted
+  heredoc against a stub upstream and pins all three lessons on the wire:
+  single overridden Authorization line, whole-segment body delivery, and the
+  302 token handoff with the JSON-encoded token.
+
+Verification: asset/document lane x12 twice + document x6 through the public
+lane, all 200 with byte-exact payloads (first fully green 12/12 sequences
+recorded for this lane); Camoufox click-through pass through Cloudflare with
+zero ≥400 responses; the workspace autostart lane starts the front on boot
+with the persisted password (no operator-visible secret anywhere, doctrine
+unchanged). The boot script `pkill -f opencode-auth-shim.py` migrates old
+volumes.
