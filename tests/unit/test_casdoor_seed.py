@@ -28,6 +28,7 @@ from dokploy_wizard.casdoor.seed import (
     CasdoorSurfaceClient,
     cert_fingerprint,
     derived_secret,
+    desired_application,
     desired_organization,
     seed_casdoor,
 )
@@ -980,6 +981,75 @@ def test_build_parses_the_mfa_flag_like_every_other_truthy_key() -> None:
 
     off = _build(_seed_env(CASDOOR_REQUIRE_MFA="0"))
     assert off is not None and off.require_mfa is False
+
+
+def test_build_parses_the_front_door_flag_like_every_other_truthy_key() -> None:
+    # ADR 0020 front-door addendum: one env line, lenient truthy spelling,
+    # unset means the historical side-by-side posture (and it also lands in
+    # the desired state, so flipping it is drift by construction).
+    on = _build(_seed_env(CASDOOR_FRONT_DOOR="1"))
+    assert on is not None and on.front_door is True
+
+    off = _build(_seed_env(CASDOOR_FRONT_DOOR="0"))
+    assert off is not None and off.front_door is False
+
+    unset = _build(_seed_env())
+    assert unset is not None and unset.front_door is False
+
+
+def test_front_door_app_row_carries_the_real_single_login_pair() -> None:
+    # The mechanism at v4.35.0 is enableSigninSession + enableAutoSignin; the
+    # "affiliates" list the rung-E lane used to send is silently DROPPED at
+    # the pin (no such field on the Application struct — measured), so the
+    # row must not carry it at all. Portal tiles deep-link into the surface
+    # (the callback's origin), not back at the door.
+    client = CasdoorSurfaceClient(surface="coder", redirect_uris=(CODER_CALLBACK,))
+    body = desired_application(
+        client, _seed_config(front_door=True), client_id="cid", client_secret="csecret"
+    )
+
+    assert body["enableSigninSession"] is True
+    assert body["enableAutoSignin"] is True
+    assert body["homepageUrl"] == "https://coder.example.com"
+    assert "affiliates" not in body
+
+    off = desired_application(client, _seed_config(), client_id="cid", client_secret="csecret")
+    assert off["enableSigninSession"] is False
+    # Social rows still drive auto-signin without the flag (rung E behavior).
+    assert off["enableAutoSignin"] is False
+    # The tile deep-link is posture-independent: a portal tile should always
+    # go where it points; only the SHARED SESSION half of the story is gated.
+    assert off["homepageUrl"] == "https://coder.example.com"
+    assert "affiliates" not in off
+
+
+def test_coder_wizard_token_document_round_trips_at_0600(tmp_path: Path) -> None:
+    # ADR 0020 front-door addendum: the minted API token is a secret-bearing
+    # state document like the provisioner pair — same format gate, same 0600,
+    # optional label/expires fields survive the trip.
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    document = CoderWizardTokenDocument(
+        format_version=STATE_FORMAT_VERSION,
+        updated_at="2026-12-10T00:00:00+00:00",
+        login="admin",
+        token="pat-abcdefghijklmnop",
+        expires_at="2027-01-09T00:00:00+00:00",
+    )
+    write_coder_wizard_token(tmp_path, document)
+
+    assert load_coder_wizard_token(tmp_path) == document
+    path = tmp_path / "coder-wizard-token.json"
+    assert path.stat().st_mode & 0o777 == 0o600
+
+    with pytest.raises(StateValidationError):
+        CoderWizardTokenDocument(
+            format_version=STATE_FORMAT_VERSION,
+            updated_at="2026-12-10T00:00:00+00:00",
+            login="admin",
+            token="",
+        )
 
 
 def test_build_reuses_the_coder_collaborator_password_keys() -> None:

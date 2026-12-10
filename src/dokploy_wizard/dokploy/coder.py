@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import datetime
 import hashlib
 import http.client
 import json
@@ -72,6 +73,7 @@ if TYPE_CHECKING:
     # dokploy_wizard.casdoor imports this module (via seed_config), so a
     # top-level runtime import here would be a cycle.
     from dokploy_wizard.casdoor.seed import CasdoorRuntimeApi, CasdoorSeedConfig
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
 
 
 class DokployCoderApi(Protocol):
@@ -169,6 +171,7 @@ class DokployCoderBackend:
         # The shared-core casdoor plan's hostname ("" = not planned) and the
         # stack root domain — the inputs the render-time re-read needs.
         casdoor_hostname: str = "",
+        casdoor_front_door: bool = False,
         root_domain: str = "",
         # ADR 0020 rung F roster pivot: the seed-lane input + an Api to run
         # it with. Present = the identity lanes read the ROSTER from the IdP
@@ -243,6 +246,11 @@ class DokployCoderBackend:
         self._workspace_sudo_password = bool(workspace_sudo_password)
         self._oidc_env = dict(oidc_env or {})
         self._casdoor_hostname = casdoor_hostname
+        self._casdoor_front_door = casdoor_front_door
+        # Set when this process minted the wizard API token, so the phase
+        # re-applies the compose once (delivering CODER_DISABLE_PASSWORD_AUTH
+        # in the SAME pass instead of waiting for the next modify).
+        self._wizard_token_minted = False
         self._root_domain = root_domain
         self._litellm_admin_api = litellm_admin_api
         self._state_dir = state_dir
@@ -266,6 +274,15 @@ class DokployCoderBackend:
         phase. An empty build-time map is therefore re-read from the state
         directory at compose render time, so the same process bakes the flip;
         a box that never federates keeps rendering the pre-ADR-0020 compose.
+
+        Front-door deferral (ADR 0020 addendum): CODER_DISABLE_PASSWORD_AUTH
+        only ships once the wizard's API-token document exists in state. The
+        flag welds the password door shut for EVERYONE (userauth.go at
+        v2.39.4), so a render ordering where the flag deploys before the
+        first mint would lock the lane that owns the mint; with the deferral
+        the box converges in one pass — mint over the still-live password
+        session inside `ensure_application_ready`, re-apply the compose right
+        there, and every later render ships the flag from the start.
         """
         if not self._oidc_env:
             from dokploy_wizard.casdoor.clients import federated_surface_values
@@ -276,8 +293,60 @@ class DokployCoderBackend:
                 casdoor_hostname=self._casdoor_hostname,
                 root_domain=self._root_domain,
                 enabled_packs=("coder",),
+                front_door=self._casdoor_front_door,
             )
-        return self._oidc_env
+        values = dict(self._oidc_env)
+        from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
+        from dokploy_wizard.state.store import load_coder_wizard_token
+
+        if (
+            values.get(CODER_DISABLE_PASSWORD_AUTH_KEY)
+            and load_coder_wizard_token(self._state_dir) is None
+        ):
+            values.pop(CODER_DISABLE_PASSWORD_AUTH_KEY)
+        return values
+
+    def _coder_session_token(self) -> str:
+        """The admin credential the wizard's own Coder calls ride (ADR 0020).
+
+        Password login while the door exists; the stored personal API token
+        once the front door has shipped it (or is shipping it this pass).
+        A token inside the re-mint window rotates over its own still-live
+        session — after the flip the password door is welded shut, and the
+        lane must never need it again.
+        """
+        from dokploy_wizard.state.store import (
+            load_coder_wizard_token,
+            write_coder_wizard_token,
+        )
+
+        document = load_coder_wizard_token(self._state_dir)
+        if document is not None and not _wizard_token_expiring(document):
+            return document.token
+        if document is None and not self._casdoor_front_door:
+            return _coder_login(
+                hostname=self._hostname,
+                email=self._admin_email,
+                password=self._admin_password,
+            )
+        mint_session = (
+            document.token
+            if document is not None
+            else _coder_login(
+                hostname=self._hostname,
+                email=self._admin_email,
+                password=self._admin_password,
+            )
+        )
+        fresh = _mint_coder_wizard_token(
+            hostname=self._hostname,
+            session_token=mint_session,
+            login=username_from_email(self._admin_email),
+        )
+        write_coder_wizard_token(self._state_dir, fresh)
+        if document is None:
+            self._wizard_token_minted = True
+        return fresh.token
 
     def _filex_provisioner_state(self) -> FilexProvisionerState | None:
         """The provisioner record to bake, re-reading state when needed.
@@ -544,11 +613,24 @@ class DokployCoderBackend:
             )
             first_user_provisioned = True
             notes.append(f"Provisioned initial Coder admin for '{self._admin_email}'.")
-        session_token = _coder_login(
-            hostname=self._hostname,
-            email=self._admin_email,
-            password=self._admin_password,
-        )
+        session_token = self._coder_session_token()
+        if self._wizard_token_minted:
+            # The token document now exists, so the deferral in
+            # `_federated_oidc_values` lifts: re-render and re-apply to ship
+            # CODER_DISABLE_PASSWORD_AUTH inside this same pass (the re-apply
+            # is skipped only on the fresh-install first boot, where the next
+            # modify delivers it — two-pass doctrine for the one cold box).
+            self._wizard_token_minted = False
+            notes.append(
+                "Minted the wizard Coder API token; re-applying the compose to deliver "
+                "the front-door password-auth disable."
+            )
+            self._ensure_compose_applied()
+            # The re-apply restarts the server with the flag baked in; the
+            # rest of this pass drives it through the stored token, so the
+            # same bootstrap wait the fresh install rides applies here.
+            _wait_for_coder_bootstrap_api_ready(self._hostname)
+            session_token = self._coder_session_token()
         container_name = _coder_container_name(_service_name(self._stack_name))
         if container_name is None:
             raise CoderError("Coder container is not running; cannot finish application bootstrap.")
@@ -1023,11 +1105,7 @@ class DokployCoderBackend:
                     passed=False,
                     detail=f"Coder first user '{self._admin_email}' is not provisioned.",
                 )
-            session_token = _coder_login(
-                hostname=self._hostname,
-                email=self._admin_email,
-                password=self._admin_password,
-            )
+            session_token = self._coder_session_token()
             workspace_name = _default_workspace_name(self._hostname)
             missing_templates: list[str] = []
             workspace_missing = False
@@ -1421,6 +1499,88 @@ def _create_coder_first_user(
     raise CoderError(f"Coder bootstrap first-user creation failed at POST {path}.")
 
 
+CODER_WIZARD_TOKEN_LABEL = "dokploy-wizard"
+CODER_WIZARD_TOKEN_LIFETIME_SECONDS = 30 * 86400
+_CODER_WIZARD_TOKEN_REMINT_WINDOW_SECONDS = 7 * 86400
+
+
+def _wizard_token_expiring(document: object) -> bool:
+    """True when a stored wizard token has no usable expiry horizon left.
+
+    Unknown expiry (`expires_at` empty) is treated as durable: an adopted
+    token rotates on the next explicit modify rather than on a guess.
+    """
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+
+    if not isinstance(document, CoderWizardTokenDocument) or not document.expires_at:
+        return False
+    try:
+        expires = datetime.datetime.fromisoformat(document.expires_at)
+    except ValueError:
+        return True
+    remaining = (expires - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+    return remaining < _CODER_WIZARD_TOKEN_REMINT_WINDOW_SECONDS
+
+
+def _mint_coder_wizard_token(
+    *,
+    hostname: str,
+    session_token: str,
+    login: str,
+) -> CoderWizardTokenDocument:
+    """Create the wizard's personal API token over a live admin session.
+
+    `POST /api/v2/users/{user}/pattern` is Coder's mint verb at v2.39.4
+    (the same one `coder tokens create` rides); the response carries the key
+    under `key`. Lifetime stays under the server's default
+    CODER_MAX_TOKEN_LIFETIME (8640h), so the deploy never needs to raise it.
+    """
+    from dokploy_wizard.state.models import STATE_FORMAT_VERSION, CoderWizardTokenDocument
+
+    response = _coder_request(
+        hostname=hostname,
+        method="POST",
+        path=f"/api/v2/users/{parse.quote(login, safe='')}/pattern",
+        payload={
+            "name": CODER_WIZARD_TOKEN_LABEL,
+            "lifetime_seconds": CODER_WIZARD_TOKEN_LIFETIME_SECONDS,
+        },
+        expected_statuses={200, 201},
+        session_token=session_token,
+    )
+    token = str(response.get("key") or "")
+    if token == "":
+        raise CoderError("Coder returned no key for the wizard API token mint.")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    expires_at = now + datetime.timedelta(seconds=CODER_WIZARD_TOKEN_LIFETIME_SECONDS)
+    return CoderWizardTokenDocument(
+        format_version=STATE_FORMAT_VERSION,
+        updated_at=now.isoformat(timespec="seconds"),
+        login=login,
+        token=token,
+        label=CODER_WIZARD_TOKEN_LABEL,
+        expires_at=expires_at.isoformat(timespec="seconds"),
+    )
+
+
+def _coder_password_auth_enabled(*, hostname: str) -> bool:
+    """True unless the server itself reports password login switched off.
+
+    `GET /api/v2/users/login-type` is Coder's unauthenticated capability
+    door (userauth.go at v2.39.4 answers enabled = !DisablePasswordAuth).
+    Anything other than a clean `enabled: false` — including a request miss
+    — keeps the historical behavior: skipping the align lane on an unknowable
+    oracle is as much a guess as aligning on one.
+    """
+    try:
+        response = _coder_request(
+            hostname=hostname, method="GET", path="/api/v2/users/login-type"
+        )
+    except Exception:  # noqa: BLE001 - capability probes default to old behavior
+        return True
+    return bool(response.get("enabled", True))
+
+
 def _coder_login(*, hostname: str, email: str, password: str) -> str:
     response = _coder_request(
         hostname=hostname,
@@ -1755,6 +1915,12 @@ def _align_coder_passwords(
     """
     notes: list[str] = []
     ids: dict[str, str] | None = None
+    if collaborator_passwords and not _coder_password_auth_enabled(hostname=hostname):
+        # ADR 0020 front-door: the oracle IS a login, and under
+        # CODER_DISABLE_PASSWORD_AUTH every probe 403s — a lane that "aligned"
+        # on that signal would PUT every declared row on every pass. The
+        # server's own capability door settles it; silence, not guesses.
+        return notes
     for login in sorted(collaborator_passwords):
         email = coder_users.get(login)
         if email is None:
@@ -2842,9 +3008,22 @@ def sync_stack_identities(
     pass must not pile them up (measured: each login row shows in the Coder
     access tokens UI).
     """
-    from dokploy_wizard.state.store import load_filex_provisioner, load_gitea_provisioner
+    from dokploy_wizard.state.store import (
+        load_coder_wizard_token,
+        load_filex_provisioner,
+        load_gitea_provisioner,
+    )
 
-    session_token = _coder_login(hostname=coder_hostname, email=admin_email, password=admin_password)
+    # ADR 0020 front-door: the timer lane rides the stored wizard API token
+    # when one exists — on a federated box the password door may already be
+    # welded shut, and a token read is cheaper than a login session anyway
+    # (the session-leak doctrine this lane already follows gets it for free).
+    wizard_token = load_coder_wizard_token(state_dir)
+    session_token = (
+        wizard_token.token
+        if wizard_token is not None
+        else _coder_login(hostname=coder_hostname, email=admin_email, password=admin_password)
+    )
     notes: list[str] = []
     try:
         casdoor_roster, casdoor_groups, casdoor_notes = _casdoor_identity_pass(

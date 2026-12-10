@@ -117,6 +117,9 @@ _CODER_OIDC_KEYS = (
     "CODER_OIDC_CLIENT_SECRET",
     "CODER_OIDC_SCOPES",
     "CODER_OIDC_SIGN_IN_TEXT",
+    # ADR 0020 front-door addendum (literals pinned by the contract test).
+    "CODER_DISABLE_PASSWORD_AUTH",
+    "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
 )
 _GITEA_OIDC_KEYS = (
     "GITEA__openid-connect__casdoor__ENDPOINT",
@@ -128,6 +131,10 @@ _GITEA_OIDC_KEYS = (
     "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
     "GITEA__openid-connect__casdoor__AUTO_PROVISION",
     "GITEA__openid-connect__casdoor__BUTTON_TEXT",
+    # ADR 0020 front-door addendum: the REAL [service] keys (env-to-ini
+    # section names without hyphens, so they actually materialize).
+    "GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM",
+    "GITEA__service__ENABLE_PASSKEY_AUTHENTICATION",
 )
 _FILEX_OIDC_KEYS = (
     "FILEX_AUTH_DRIVERS",
@@ -137,6 +144,8 @@ _FILEX_OIDC_KEYS = (
     "FILEX_OIDC_REDIRECT_URL",
     "FILEX_OIDC_TRUST_EMAIL",
     "FILEX_OIDC_LOGOUT",
+    # ADR 0020 front-door addendum: the login-page bounce.
+    "FILEX_OIDC_AUTO_REDIRECT",
 )
 # The env-to-ini keys carry a hyphen (`openid-connect`), which is not a valid
 # compose interpolation name, so the secret pair rides neutral payload names —

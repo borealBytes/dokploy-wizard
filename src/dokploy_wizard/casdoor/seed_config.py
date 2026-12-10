@@ -102,6 +102,7 @@ def build_casdoor_seed_config(
         smtp=smtp,
         social=social,
         require_mfa=_truthy(raw_env.values.get("CASDOOR_REQUIRE_MFA")),
+        front_door=_truthy(raw_env.values.get("CASDOOR_FRONT_DOOR")),
         collaborator_passwords=parse_collaborator_passwords(raw_env.values),
         previous_cert_fingerprint=previous_fingerprint,
     )

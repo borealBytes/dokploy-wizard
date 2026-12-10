@@ -137,14 +137,51 @@ def test_only_enabled_surfaces_are_emitted(tmp_path: Path) -> None:
 
     gitea_only = _values(tmp_path, enabled_packs=("gitea", "seaweedfs"))
     assert all(key.startswith("GITEA__") for key in gitea_only)
-    assert set(gitea_only) == set(GITEA_OIDC_ENV_ORDER)
+    # The render order also carries the front-door-only [service] pair; the
+    # default (flag-off) posture emits the nine rung-F keys exactly.
+    assert set(gitea_only) == set(GITEA_OIDC_ENV_ORDER) - {
+        "GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM",
+        "GITEA__service__ENABLE_PASSKEY_AUTHENTICATION",
+    }
     # The surface hostname is a required parameter for the FileX block (the
     # redirect URI is the callback the seed lane registered on its own
     # origin); without it the surface emits nothing even when enabled.
     assert _values(tmp_path, enabled_packs=("filex",)) == {}
     assert set(
         _values(tmp_path, enabled_packs=("filex",), filex_hostname="filex.example.com")
-    ) == set(FILEX_OIDC_ENV_ORDER)
+    ) == set(FILEX_OIDC_ENV_ORDER) - {"FILEX_OIDC_AUTO_REDIRECT"}
+
+
+def test_front_door_flag_swaps_the_form_hide_keys(tmp_path: Path) -> None:
+    """CASDOOR_FRONT_DOOR is one env line per surface, additive on coder/filex
+    and a replacement on gitea (the inert nine step down for the two REAL
+    [service] keys — ADR 0020 front-door addendum)."""
+    _seed(
+        tmp_path,
+        _record("coder", client_id="cid", client_secret="csecret"),
+        _record("gitea", client_id="gid", client_secret="gsecret"),
+        _record("filex", client_id="fid", client_secret="fsecret"),
+    )
+
+    coder = _values(tmp_path, enabled_packs=("coder",), front_door=True)
+    assert coder["CODER_DISABLE_PASSWORD_AUTH"] == "true"
+    assert coder["CODER_OIDC_IGNORE_EMAIL_VERIFIED"] == "true"
+    assert coder["CODER_OIDC_CLIENT_ID"] == "cid"  # the base block is untouched
+
+    filex = _values(
+        tmp_path,
+        enabled_packs=("filex",),
+        filex_hostname="filex.example.com",
+        front_door=True,
+    )
+    assert filex["FILEX_OIDC_AUTO_REDIRECT"] == "true"
+    assert filex["FILEX_AUTH_DRIVERS"] == "local,oidc"  # local stays (break-glass)
+
+    gitea = _values(tmp_path, enabled_packs=("gitea",), front_door=True)
+    assert gitea == {
+        "GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM": "false",
+        "GITEA__service__ENABLE_PASSKEY_AUTHENTICATION": "false",
+    }
 
 
 def test_credentials_pass_through_verbatim_under_server_wins(tmp_path: Path) -> None:

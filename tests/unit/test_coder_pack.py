@@ -5084,6 +5084,9 @@ def test_align_coder_passwords_repairs_only_refused_logins(
     monkeypatch.setattr(coder_module, "_coder_login", fake_login)
     monkeypatch.setattr(coder_module, "_coder_logout", lambda **kwargs: None)
     monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: True
+    )
+    monkeypatch.setattr(
         coder_module, "_coder_user_ids", lambda **kwargs: {"carol": "uuid-carol"}
     )
 
@@ -5118,6 +5121,9 @@ def test_align_coder_passwords_spares_unreadable_probes(
         raise coder_module._CoderHTTPError(status=503)
 
     monkeypatch.setattr(coder_module, "_coder_login", refusing)
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: True
+    )
 
     notes = coder_module._align_coder_passwords(
         hostname="coder.example.com",
@@ -5127,6 +5133,32 @@ def test_align_coder_passwords_spares_unreadable_probes(
     )
 
     assert notes == ["Skipped Coder password align for 'carol': login probe answered HTTP 503."]
+
+
+def test_align_coder_passwords_falls_silent_when_password_auth_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Front-door addendum: under CODER_DISABLE_PASSWORD_AUTH every login
+    oracle 403s for EVERY row, and a lane that read refusals as drift would
+    PUT the whole roster on every pass. The server's own capability door is
+    the only signal, and it closes the lane."""
+
+    def login_never_runs(**kwargs: object) -> str:
+        raise AssertionError("align must not probe logins once password auth is disabled")
+
+    monkeypatch.setattr(coder_module, "_coder_login", login_never_runs)
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: False
+    )
+
+    notes = coder_module._align_coder_passwords(
+        hostname="coder.example.com",
+        session_token="admin-session",
+        coder_users={"carol": "carol@example.com"},
+        collaborator_passwords={"carol": "Declared2"},
+    )
+
+    assert notes == []
 
 
 def test_align_gitea_passwords_patches_refused_basic_auth(
@@ -5511,3 +5543,201 @@ def test_auth_front_runtime_contract(tmp_path: Path) -> None:
         proc.terminate()
         upstream.shutdown()
         upstream.server_close()
+
+
+# --- ADR 0020 front-door addendum -------------------------------------------
+
+
+def _front_door_backend(tmp_path: Path, *, casdoor_hostname: str = "auth.example.com") -> Any:
+    return DokployCoderBackend(
+        api_url="https://dokploy.example.com/api",
+        api_key="key-123",
+        stack_name="wizard-stack",
+        hostname="coder.example.com",
+        wildcard_hostname="*.coder.example.com",
+        admin_email="admin@example.com",
+        admin_password="ChangeMeSoon",
+        postgres_service_name="wizard-stack-shared-postgres",
+        postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_coder",
+            user_name="wizard_stack_coder",
+            password_secret_ref="wizard-stack-coder-postgres-password",
+        ),
+        casdoor_hostname=casdoor_hostname,
+        casdoor_front_door=True,
+        root_domain="example.com",
+        state_dir=tmp_path,
+        client=cast(DokployCoderApi, object()),
+    )
+
+
+def test_front_door_defers_password_disable_until_the_token_exists(tmp_path: Path) -> None:
+    # CODER_DISABLE_PASSWORD_AUTH welds the door the MINT knocks (403 for
+    # everyone at v2.39.4), so a render that ships the flag before the token
+    # document exists would lock the lane that owns the mint. The deferral
+    # lifts the moment the document lands — one modify converges it.
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="coder",
+                    app_name="app-coder",
+                    client_id="cid",
+                    client_secret="csecret",
+                    redirect_uris=("https://coder.example.com/api/v2/users/oidc/callback",),
+                ),
+            ),
+        ),
+    )
+    backend = _front_door_backend(tmp_path)
+
+    values = backend._federated_oidc_values()
+    assert values["CODER_OIDC_IGNORE_EMAIL_VERIFIED"] == "true"
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in values  # deferred, not dropped
+
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at="2026-12-10T00:00:00+00:00",
+            login="admin",
+            token="pat-abcdef",
+        ),
+    )
+    assert backend._federated_oidc_values()["CODER_DISABLE_PASSWORD_AUTH"] == "true"
+
+
+def test_session_token_keeps_password_lane_when_front_door_is_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Pre-flip boxes are untouched: logins stay, nothing is minted.
+    backend = _front_door_backend(tmp_path)
+    backend._casdoor_front_door = False
+    monkeypatch.setattr(
+        coder_module, "_coder_login", lambda **kwargs: "session-password"
+    )
+
+    assert backend._coder_session_token() == "session-password"
+
+    from dokploy_wizard.state.store import load_coder_wizard_token
+
+    assert load_coder_wizard_token(tmp_path) is None
+
+
+def test_session_token_mints_the_wizard_pat_under_front_door(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _front_door_backend(tmp_path)
+    monkeypatch.setattr(coder_module, "_coder_login", lambda **kwargs: "session-password")
+
+    calls: list[dict[str, object]] = []
+
+    def fake_request(**kwargs: object) -> dict[str, object]:
+        calls.append(dict(kwargs))
+        return {"key": "pat-minted-token"}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    assert backend._coder_session_token() == "pat-minted-token"
+    # The mint rides the still-live password session, at Coder's pattern
+    # endpoint, under the label that makes it findable in the UI.
+    assert calls[0]["method"] == "POST"
+    assert calls[0]["path"] == "/api/v2/users/admin/pattern"
+    assert calls[0]["session_token"] == "session-password"
+    assert calls[0]["payload"] == {
+        "name": "dokploy-wizard",
+        "lifetime_seconds": coder_module.CODER_WIZARD_TOKEN_LIFETIME_SECONDS,
+    }
+    # The fresh flag tells `ensure_application_ready` to re-apply the compose
+    # in THIS pass — the front-door posture converges in one modify.
+    assert backend._wizard_token_minted is True
+
+    from dokploy_wizard.state.store import load_coder_wizard_token
+
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None
+    assert document.login == "admin"
+    assert document.token == "pat-minted-token"
+    assert document.expires_at  # 30-day horizon recorded, not left unknown
+
+
+def test_session_token_rides_a_fresh_document_without_touching_the_door(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import datetime
+
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at=now.isoformat(timespec="seconds"),
+            login="admin",
+            token="pat-live-token",
+            expires_at=(now + datetime.timedelta(days=29)).isoformat(timespec="seconds"),
+        ),
+    )
+    backend = _front_door_backend(tmp_path)
+
+    def never(**kwargs: object) -> str:
+        raise AssertionError("a live wizard token must not re-login or re-mint")
+
+    monkeypatch.setattr(coder_module, "_coder_login", never)
+    monkeypatch.setattr(coder_module, "_coder_request", never)
+
+    assert backend._coder_session_token() == "pat-live-token"
+    assert backend._wizard_token_minted is False
+
+
+def test_session_token_rotates_an_expiring_document_over_its_own_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import datetime
+
+    from dokploy_wizard.state.models import CoderWizardTokenDocument
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    write_coder_wizard_token(
+        tmp_path,
+        CoderWizardTokenDocument(
+            format_version=1,
+            updated_at=now.isoformat(timespec="seconds"),
+            login="admin",
+            token="pat-expiring-soon",
+            expires_at=(now + datetime.timedelta(days=3)).isoformat(timespec="seconds"),
+        ),
+    )
+    backend = _front_door_backend(tmp_path)
+
+    def login_never(**kwargs: object) -> str:
+        raise AssertionError("post-flip rotation rides the old token, not the password door")
+
+    monkeypatch.setattr(coder_module, "_coder_login", login_never)
+    seen: list[dict[str, object]] = []
+
+    def fake_request(**kwargs: object) -> dict[str, object]:
+        seen.append(dict(kwargs))
+        return {"key": "pat-rotated-token"}
+
+    monkeypatch.setattr(coder_module, "_coder_request", fake_request)
+
+    assert backend._coder_session_token() == "pat-rotated-token"
+    assert seen[0]["session_token"] == "pat-expiring-soon"
+    # The document existed before this pass: this is a rotation, not the
+    # first mint, so the compose re-apply flag stays down.
+    assert backend._wizard_token_minted is False
+    assert load_coder_wizard_token(tmp_path).token == "pat-rotated-token"

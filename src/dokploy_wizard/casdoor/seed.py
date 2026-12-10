@@ -98,6 +98,11 @@ class CasdoorSeedConfig:
     smtp: CasdoorSmtp | None = None
     social: Sequence[CasdoorSocial] = ()
     require_mfa: bool = False
+    # ADR 0020 front-door addendum: consumer app rows gain the shared-signin
+    # session + auto-signin pair (the real single-login mechanism at
+    # v4.35.0 — the "affiliates" field this lane used to send is not on the
+    # Application struct anymore, silently dropped).
+    front_door: bool = False
     # Silent carryover (ADR 0016): declared collaborator passwords seed the
     # people as casdoor users so the roster page is complete from hour zero.
     collaborator_passwords: Mapping[str, str] = field(default_factory=dict)
@@ -194,6 +199,19 @@ def _desired_person(
     }
 
 
+def _surface_origin(client: CasdoorSurfaceClient) -> str:
+    """Scheme+host of the client's first callback — the surface's own origin."""
+
+    from urllib.parse import urlsplit
+
+    if not client.redirect_uris:
+        return ""
+    parts = urlsplit(client.redirect_uris[0])
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return ""
+
+
 def desired_application(
     client: CasdoorSurfaceClient,
     config: CasdoorSeedConfig,
@@ -233,7 +251,11 @@ def desired_application(
         "organization": config.organization,
         "displayName": f"{client.surface.title()} (dokploy-wizard)",
         "logo": "",
-        "homepageUrl": config.origin,
+        # The surface's own origin (first callback's scheme+host), so the
+        # Casdoor portal tile deep-links INTO the app instead of back at the
+        # door (front-door addendum; falls back to the shared origin when a
+        # client carries no parseable callback).
+        "homepageUrl": _surface_origin(client) or config.origin,
         "category": "Login",
         # PKCE + code flow only: the exact posture every consumer surface
         # (Coder, Gitea, FileX, LiteLLM) speaks natively. Key spelling
@@ -249,12 +271,13 @@ def desired_application(
         # self-signup OFF, the wizard's lanes are the only door.
         "enableSignUp": False,
         "disableSelfSignup": True,
-        # Affiliate apps share the single-sign-on state across surfaces: one
-        # login at auth.<root>, every surface adopts the session.
-        "affiliates": [
-            f"app-{other.surface}" for other in config.clients if other.surface != client.surface
-        ],
-        "enableAutoSignin": bool(social_rows),
+        # ADR 0020 front-door addendum: single login across surfaces is the
+        # shared SIGNIN SESSION plus auto-signin (application.go at v4.35.0:
+        # enableSigninSession must be on before enableAutoSignin bites). The
+        # "affiliates" list this lane used to send is silently dropped at
+        # the pin — no such field on the Application struct (measured).
+        "enableSigninSession": config.front_door,
+        "enableAutoSignin": bool(social_rows) or config.front_door,
         "providers": social_rows,
         # signinMethods is a list of {name, displayName, rule} objects at the
         # pin (measured), and the email-OTP method is spelled exactly

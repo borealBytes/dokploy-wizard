@@ -70,6 +70,7 @@ def resolve_desired_state(raw_env: RawEnvInput) -> DesiredState:
         tailscale_subnet_routes=_resolve_tailscale_csv(values, key="TAILSCALE_SUBNET_ROUTES"),
         cloudflare_access_otp_emails=_resolve_access_otp_emails(values),
         litellm_model_access_allow_new_users=_resolve_litellm_model_access_flag(values),
+        casdoor_front_door=casdoor_front_door_enabled(values),
         litellm_model_access_allowed_users=_resolve_litellm_model_access_users(values),
         enabled_features=pack_selection.enabled_features,
         selected_packs=pack_selection.selected_packs,
@@ -380,6 +381,20 @@ def _resolve_litellm_model_access_users(values: dict[str, str]) -> tuple[str, ..
     raw_value = _get_configured_value(values, "ALLOWED_LITELLM_ADDITIONAL_USERS") or ""
     users = {item.strip().lower() for item in raw_value.split(",") if item.strip()}
     return tuple(sorted(users))
+
+
+def casdoor_front_door_enabled(values: dict[str, str]) -> bool:
+    """CASDOOR_FRONT_DOOR (ADR 0020 front-door addendum): one env line bounces
+    every federated surface's login page at the Casdoor door (Coder's password
+    auth and the FileX/Gitea sign-in forms hide; the shared IdP session does
+    the rest). Lenient like its sibling CASDOOR_REQUIRE_MFA: only the usual
+    truthy spellings flip it; unset or anything else keeps the side-by-side
+    login posture this stack shipped with through rung F.
+    """
+    raw_value = _get_configured_value(values, "CASDOOR_FRONT_DOOR")
+    if raw_value is None:
+        return False
+    return raw_value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_access_otp_emails(values: dict[str, str]) -> tuple[str, ...]:

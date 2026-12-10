@@ -240,3 +240,56 @@ clients.py comment block). Also on record: the compose
 needs `_0X2D_` escapes and sources are DB rows anyway — the in-container CLI
 lane stays authoritative), and seed.py's `"affiliates"` app field is a no-op
 drop at v4.35.0.
+
+## Addendum (2026-12-10, later same day): the front door ships behind `CASDOOR_FRONT_DOOR`
+
+The rung-G evaluation above is implemented. `CASDOOR_FRONT_DOOR` (default
+OFF; lenient truthy parse, like its siblings) is part of `DesiredState`, so
+flipping it is drift by construction: the classifier folds `shared_core` plus
+every applicable federated pack into one plan, and the fingerprint moves with
+the state doc. What the flag renders:
+
+- **Coder** adds `CODER_DISABLE_PASSWORD_AUTH` and
+  `CODER_OIDC_IGNORE_EMAIL_VERIFIED` to the OIDC block. The email-verified
+  pair ships immediately (belt-and-braces: the claim rides the lowercase
+  `email` userinfo field carrying the row's `emailVerified`, product rows
+  seed true); the password-disable key **defers** until the wizard's API-token
+  document exists in state — the flag 403s `POST /api/v2/users/login` for
+  everyone including owners at v2.39.4, and a render ordering that deployed
+  the flag before the first mint would lock the lane that owns the mint.
+- **FileX** adds `FILEX_OIDC_AUTO_REDIRECT=true` (docs at v0.61.2); the
+  `?local=1` query still reaches the password form, so break-glass stays.
+  `FILEX_AUTH_DRIVERS` keeps `local` in the list for the same reason.
+- **Gitea** stops rendering the nine provably-inert
+  `GITEA__openid-connect__casdoor__*` keys and renders the two REAL [service]
+  keys instead: `ENABLE_PASSWORD_SIGNIN_FORM=false` and
+  `ENABLE_PASSKEY_AUTHENTICATION=false`. Passkeys must go with the form:
+  `EnablePasskeyAuth` defaults true, its button blocks the built-in
+  `performAutoLoginOAuth2` bounce, and the bounce is what makes the door
+  single-click. The in-container CLI lane remains the only source of truth
+  for the provider row (28.4 measurement, above).
+- **Casdoor app rows** carry the mechanism that actually exists at v4.35.0:
+  `enableSigninSession` + `enableAutoSignin` (the `"affiliates"` field the
+  rung-E row sent is silently dropped — it is removed from the body, not
+  gated). Each row's `homepageUrl` points at its surface's own origin (the
+  first callback's scheme+host), so the portal tile deep-links INTO the app
+  instead of back at the door.
+
+The wizard's own Coder credential moves with the door. `coder-wizard-token.json`
+(a 0600 state document) holds a personal API token labeled `dokploy-wizard`,
+minted over the still-live password session via
+`POST /api/v2/users/{login}/pattern` (the same verb `coder tokens create`
+rides) with a 30-day lifetime under the server's default max. On the pass
+that first mints, `ensure_application_ready` re-applies the compose right
+there — the flag and the token land in the SAME modify — waits for bootstrap
+readiness again, and continues on the token. Inside the 7-day window the lane
+rotates over its own token (the password door is gone post-flip and must
+never be needed again); the align lane falls silent on the server's own
+capability door (`GET /api/v2/users/login-type`), because a lane whose only
+signal is a refused login must not PUT the roster when every refusal is the
+flag. `sync-identities` and the verification lane prefer the stored token
+when one exists, which also makes the 5-minute timer immune to the flip.
+Dokploy itself stays local-auth: the door needs an anchor that is not the
+door.
+
+Pending box measurements live as the ledger in the work spec's §H.

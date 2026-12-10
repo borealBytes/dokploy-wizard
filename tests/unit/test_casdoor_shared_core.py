@@ -881,6 +881,9 @@ def test_casdoor_shared_config_env_key_contract() -> None:
         "CASDOOR_GITHUB_CLIENT_ID",
         "CASDOOR_GITHUB_CLIENT_SECRET",
         "CASDOOR_REQUIRE_MFA",
+        # ADR 0020 front-door addendum: the one-line posture flip re-runs the
+        # seed (app rows carry the signin-session pair under it).
+        "CASDOOR_FRONT_DOOR",
     }
     # The human admin password rides the seed's server-wins doctrine: after the
     # first seed it lives in Casdoor, so DOKPLOY_ADMIN_PASSWORD never forces a

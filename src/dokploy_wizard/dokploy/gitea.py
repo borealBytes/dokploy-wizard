@@ -153,6 +153,7 @@ class DokployGiteaBackend:
         # The shared-core casdoor plan's hostname ("" = not planned), needed
         # by that re-read.
         casdoor_hostname: str = "",
+        casdoor_front_door: bool = False,
         state_dir: Path = Path(".dokploy-wizard-state"),
         client: DokployGiteaApi | None = None,
         s3_client: object | None = None,
@@ -174,6 +175,7 @@ class DokployGiteaBackend:
         self._bucket = bucket
         self._oidc_env = dict(oidc_env or {})
         self._casdoor_hostname = casdoor_hostname
+        self._casdoor_front_door = casdoor_front_door
         self._secret_key_secret_ref = _secret_key_secret_ref(stack_name)
         self._state_dir = state_dir
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
@@ -801,6 +803,7 @@ class DokployGiteaBackend:
                 casdoor_hostname=self._casdoor_hostname,
                 root_domain="",
                 enabled_packs=("gitea",),
+                front_door=self._casdoor_front_door,
             )
         return self._oidc_env
 

@@ -23,6 +23,7 @@ from dokploy_wizard.state.models import (
     CasdoorClientsDocument,
     CasdoorImagePin,
     CasdoorProvisionerDocument,
+    CoderWizardTokenDocument,
     DesiredState,
     FilexProvisionerState,
     GiteaIdentityLedger,
@@ -578,6 +579,23 @@ def write_casdoor_provisioner(state_dir: Path, provisioner: CasdoorProvisionerDo
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / CASDOOR_PROVISIONER_FILE
     _write_document(path, provisioner.to_dict())
+    path.chmod(0o600)
+
+
+CODER_WIZARD_TOKEN_FILE = "coder-wizard-token.json"
+
+
+def load_coder_wizard_token(state_dir: Path) -> CoderWizardTokenDocument | None:
+    return _load_optional_document(
+        state_dir / CODER_WIZARD_TOKEN_FILE,
+        CoderWizardTokenDocument.from_dict,
+    )
+
+
+def write_coder_wizard_token(state_dir: Path, document: CoderWizardTokenDocument) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / CODER_WIZARD_TOKEN_FILE
+    _write_document(path, document.to_dict())
     path.chmod(0o600)
 
 

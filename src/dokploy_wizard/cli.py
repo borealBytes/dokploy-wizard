@@ -2444,6 +2444,7 @@ def _build_filex_backend(
             if desired_state.shared_core.casdoor is not None
             else ""
         ),
+        casdoor_front_door=desired_state.casdoor_front_door,
         client=_build_dokploy_api_client(
             raw_env=raw_env,
             api_url=api_url,
@@ -2473,6 +2474,7 @@ def _federated_pack_env_values(
         root_domain=desired_state.root_domain,
         enabled_packs=desired_state.enabled_packs,
         filex_hostname=desired_state.hostnames.get("filex") or "",
+        front_door=desired_state.casdoor_front_door,
     )
 
 
@@ -2530,6 +2532,7 @@ def _build_gitea_backend(
             if desired_state.shared_core.casdoor is not None
             else ""
         ),
+        casdoor_front_door=desired_state.casdoor_front_door,
         # The provisioner IS the deployer now: login derived from this email,
         # password is the stack admin password (no bot account anymore).
         admin_email=raw_env.values.get("DOKPLOY_ADMIN_EMAIL", "admin@example.com"),
@@ -2692,6 +2695,7 @@ def _build_coder_backend(
             if desired_state.shared_core.casdoor is not None
             else ""
         ),
+        casdoor_front_door=desired_state.casdoor_front_door,
         root_domain=desired_state.root_domain,
         # ADR 0020 F roster pivot: the identity block reads the Casdoor org
         # when this box is seeded (provisioner doc gates it regardless).

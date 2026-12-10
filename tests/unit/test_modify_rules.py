@@ -678,13 +678,16 @@ def test_modify_uses_explicit_pack_mutable_env_contract() -> None:
         "AI_DEFAULT_PROVIDER",
         # ADR 0020 rung F: the Casdoor OIDC blocks (synthesized from the
         # seed-lane document; spellings contract-tested).
+        "CODER_DISABLE_PASSWORD_AUTH",
         "CODER_OIDC_CLIENT_ID",
         "CODER_OIDC_CLIENT_SECRET",
         "CODER_OIDC_EMAIL_DOMAIN",
+        "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
         "CODER_OIDC_ISSUER_URL",
         "CODER_OIDC_SCOPES",
         "CODER_OIDC_SIGN_IN_TEXT",
         "FILEX_AUTH_DRIVERS",
+        "FILEX_OIDC_AUTO_REDIRECT",
         "FILEX_OIDC_CLIENT_ID",
         "FILEX_OIDC_CLIENT_SECRET",
         "FILEX_OIDC_ISSUER",
@@ -700,6 +703,9 @@ def test_modify_uses_explicit_pack_mutable_env_contract() -> None:
         "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
         "GITEA__openid-connect__casdoor__SCOPES",
         "GITEA__openid-connect__casdoor__USERNAME",
+        # ADR 0020 front-door addendum: the REAL [service] form-hide pair.
+        "GITEA__service__ENABLE_PASSKEY_AUTHENTICATION",
+        "GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM",
         "HERMES_DESKTOP_CHANNEL",
         "HERMES_INFERENCE_PROVIDER",
         "HERMES_MODEL",
@@ -1711,6 +1717,21 @@ def test_modify_casdoor_seed_input_change_reruns_federated_packs() -> None:
     plan = _classify_federated_modify(
         {**base, "CASDOOR_REQUIRE_MFA": "0"},
         {**base, "CASDOOR_REQUIRE_MFA": "1"},
+    )
+
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("shared_core", "filex", "gitea", "coder")
+
+
+def test_modify_front_door_flip_reruns_seed_and_all_surfaces() -> None:
+    # ADR 0020 front-door addendum: the one-line posture flip re-runs the
+    # seed (the app rows carry the shared-signin pair under it) and folds a
+    # recompose of every federated surface — each form-hide render reads the
+    # flag off the desired state.
+    base = {"ROOT_DOMAIN": "example.com", "PACKS": _FEDERATED_PACKS}
+    plan = _classify_federated_modify(
+        {**base, "CASDOOR_FRONT_DOOR": "0"},
+        {**base, "CASDOOR_FRONT_DOOR": "1"},
     )
 
     assert plan.mode == "modify"

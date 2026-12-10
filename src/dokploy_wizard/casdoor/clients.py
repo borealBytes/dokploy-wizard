@@ -49,6 +49,16 @@ CODER_OIDC_CLIENT_ID_KEY = "CODER_OIDC_CLIENT_ID"
 CODER_OIDC_CLIENT_SECRET_KEY = "CODER_OIDC_CLIENT_SECRET"
 CODER_OIDC_SCOPES_KEY = "CODER_OIDC_SCOPES"
 CODER_OIDC_SIGN_IN_TEXT_KEY = "CODER_OIDC_SIGN_IN_TEXT"
+# ADR 0020 front-door addendum: the form-hide pair, rendered ONLY under
+# CASDOOR_FRONT_DOOR. CODER_DISABLE_PASSWORD_AUTH 403s POST /users/login for
+# everyone including owners (userauth.go at v2.39.4), so the wizard drives
+# Coder with a long-lived API token (coder-wizard-token.json) minted BEFORE
+# this key first ships; CODER_OIDC_IGNORE_EMAIL_VERIFIED is belt-and-braces —
+# the claim rides the lowercase `email` userinfo field carrying the row's
+# emailVerified value (measured at the tag), and every door-seeded person is
+# true, but a stale row must never lock a person out of the front door.
+CODER_DISABLE_PASSWORD_AUTH_KEY = "CODER_DISABLE_PASSWORD_AUTH"
+CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY = "CODER_OIDC_IGNORE_EMAIL_VERIFIED"
 
 # Compose render order for the coder surface; the sensitive pair renders as
 # `${KEY:?...}` placeholders with Dokploy env specs (rung C eviction
@@ -60,6 +70,8 @@ CODER_OIDC_ENV_ORDER: tuple[str, ...] = (
     CODER_OIDC_CLIENT_SECRET_KEY,
     CODER_OIDC_SCOPES_KEY,
     CODER_OIDC_SIGN_IN_TEXT_KEY,
+    CODER_DISABLE_PASSWORD_AUTH_KEY,
+    CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY,
 )
 CODER_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
     {CODER_OIDC_CLIENT_ID_KEY, CODER_OIDC_CLIENT_SECRET_KEY}
@@ -85,6 +97,19 @@ GITEA_OIDC_LINK_EXISTING_USER_BY_EMAIL_KEY = (
 )
 GITEA_OIDC_AUTO_PROVISION_KEY = f"{GITEA_OPENID_CONNECT_CASDOOR_PREFIX}AUTO_PROVISION"
 GITEA_OIDC_BUTTON_TEXT_KEY = f"{GITEA_OPENID_CONNECT_CASDOOR_PREFIX}BUTTON_TEXT"
+# ADR 0020 front-door addendum: the two REAL [service] keys that hide the
+# form (app.example.ini at v28.4.0: "Show the password sign-in form…
+# otherwise, only show OAuth2 or passkey login methods"). Passkeys must go
+# off too: EnablePasskeyAuth defaults true and its button blocks the built-in
+# `performAutoLoginOAuth2` bounce (one enabled provider, nothing else
+# offering a form). Password BASIC auth is independent of the form
+# (ENABLE_BASIC_AUTHENTICATION, default true) — the provisioner Token lane
+# and every wizard probe keep working. The nine openid-connect keys above
+# are INERT at this pin (env-to-ini needs _0X2D_ escapes for hyphens, and
+# login sources are DB rows anyway): under the front-door flag we stop
+# rendering them and the CLI lane stands as the single source of truth.
+GITEA_DISABLE_PASSWORD_FORM_KEY = "GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM"
+GITEA_DISABLE_PASSKEY_KEY = "GITEA__service__ENABLE_PASSKEY_AUTHENTICATION"
 
 # The Gitea keys contain hyphens (`openid-connect`), and hyphens are not valid
 # in Docker Compose interpolation names — so the secret pair rides neutral,
@@ -103,6 +128,8 @@ GITEA_OIDC_ENV_ORDER: tuple[str, ...] = (
     GITEA_OIDC_LINK_EXISTING_USER_BY_EMAIL_KEY,
     GITEA_OIDC_AUTO_PROVISION_KEY,
     GITEA_OIDC_BUTTON_TEXT_KEY,
+    GITEA_DISABLE_PASSWORD_FORM_KEY,
+    GITEA_DISABLE_PASSKEY_KEY,
 )
 GITEA_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
     {GITEA_OIDC_CLIENT_ID_KEY, GITEA_OIDC_CLIENT_SECRET_KEY}
@@ -130,6 +157,10 @@ FILEX_OIDC_CLIENT_SECRET_KEY = "FILEX_OIDC_CLIENT_SECRET"
 FILEX_OIDC_REDIRECT_URL_KEY = "FILEX_OIDC_REDIRECT_URL"
 FILEX_OIDC_TRUST_EMAIL_KEY = "FILEX_OIDC_TRUST_EMAIL"
 FILEX_OIDC_LOGOUT_KEY = "FILEX_OIDC_LOGOUT"
+# ADR 0020 front-door addendum: bounce the login page at the door (docs/
+# SSO.md at v0.61.2). The `?local=1` query still reaches the password form —
+# the break-glass door stays open while the flag is on.
+FILEX_OIDC_AUTO_REDIRECT_KEY = "FILEX_OIDC_AUTO_REDIRECT"
 
 FILEX_OIDC_ENV_ORDER: tuple[str, ...] = (
     FILEX_AUTH_DRIVERS_KEY,
@@ -139,6 +170,7 @@ FILEX_OIDC_ENV_ORDER: tuple[str, ...] = (
     FILEX_OIDC_REDIRECT_URL_KEY,
     FILEX_OIDC_TRUST_EMAIL_KEY,
     FILEX_OIDC_LOGOUT_KEY,
+    FILEX_OIDC_AUTO_REDIRECT_KEY,
 )
 FILEX_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
     {FILEX_OIDC_CLIENT_ID_KEY, FILEX_OIDC_CLIENT_SECRET_KEY}
@@ -181,6 +213,7 @@ def federated_surface_values(
     root_domain: str,
     enabled_packs: tuple[str, ...],
     filex_hostname: str = "",
+    front_door: bool = False,
 ) -> dict[str, str]:
     """Synthesized pack env values for the surfaces this box federates (ADR 0020 rung F).
 
@@ -212,6 +245,14 @@ def federated_surface_values(
         values[CODER_OIDC_CLIENT_SECRET_KEY] = coder.client_secret
         values[CODER_OIDC_SCOPES_KEY] = _CODER_OIDC_SCOPES
         values[CODER_OIDC_SIGN_IN_TEXT_KEY] = _CODER_OIDC_SIGN_IN_TEXT
+        if front_door:
+            # CODER_DISABLE_PASSWORD_AUTH renders even here; the coder pack
+            # defers it (never this key, always the IGNORE pair) until the
+            # wizard's long-lived API token exists in state — the server
+            # must not come up with the password door welded shut while the
+            # lane that owns it can still only knock that way.
+            values[CODER_DISABLE_PASSWORD_AUTH_KEY] = _GITEA_OIDC_TRUE
+            values[CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY] = _GITEA_OIDC_TRUE
 
     filex = credentials.get("filex") if "filex" in enabled_packs else None
     if filex is not None and filex_hostname != "":
@@ -234,9 +275,19 @@ def federated_surface_values(
         )
         values[FILEX_OIDC_TRUST_EMAIL_KEY] = _GITEA_OIDC_TRUE
         values[FILEX_OIDC_LOGOUT_KEY] = _FILEX_OIDC_LOGOUT
+        if front_door:
+            values[FILEX_OIDC_AUTO_REDIRECT_KEY] = _GITEA_OIDC_TRUE
 
     gitea = credentials.get("gitea") if "gitea" in enabled_packs else None
     if gitea is not None:
+        if front_door:
+            # The inert nine step down (see the constants block): at the pin
+            # the CLI lane owns the provider row, and the compose carries
+            # only the two [service] keys that actually hide the form and
+            # let the built-in bounce fire.
+            values[GITEA_DISABLE_PASSWORD_FORM_KEY] = "false"
+            values[GITEA_DISABLE_PASSKEY_KEY] = "false"
+            return values
         # The provider metadata URL, not the bare origin: Gitea discovers the
         # token/userinfo endpoints from the well-known document.
         values[GITEA_OIDC_ENDPOINT_KEY] = (

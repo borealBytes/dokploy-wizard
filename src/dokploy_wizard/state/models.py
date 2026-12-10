@@ -413,6 +413,11 @@ class DesiredState:
     # keep pre-policy state documents loadable.
     litellm_model_access_allow_new_users: bool = False
     litellm_model_access_allowed_users: tuple[str, ...] = ()
+    # ADR 0020 front-door addendum: CASDOOR_FRONT_DOOR — bounce every
+    # federated surface's login at the Casdoor door (part of the desired
+    # state so flipping it is drift by construction: modify plans it, the
+    # fingerprint moves, no special-casing in the classifier's equality).
+    casdoor_front_door: bool = False
 
     def __post_init__(self) -> None:
         if self.format_version != STATE_FORMAT_VERSION:
@@ -484,6 +489,7 @@ class DesiredState:
             "cloudflare_access_otp_emails": list(self.cloudflare_access_otp_emails),
             "litellm_model_access_allow_new_users": self.litellm_model_access_allow_new_users,
             "litellm_model_access_allowed_users": list(self.litellm_model_access_allowed_users),
+            "casdoor_front_door": self.casdoor_front_door,
             "enabled_features": list(self.enabled_features),
             "selected_packs": list(self.selected_packs),
             "enabled_packs": list(self.enabled_packs),
@@ -525,6 +531,10 @@ class DesiredState:
             litellm_model_access_allowed_users=_optional_string_list(
                 payload, "litellm_model_access_allowed_users"
             ),
+            # ADR 0020 front-door addendum: same optional-with-default rule —
+            # docs written before the flag load unchanged and re-serialize as
+            # OFF, exactly the posture they were born in.
+            casdoor_front_door=_optional_bool(payload, "casdoor_front_door", default=False),
             enabled_features=_require_string_list(payload, "enabled_features"),
             selected_packs=_require_string_list(payload, "selected_packs"),
             enabled_packs=_require_string_list(payload, "enabled_packs"),
@@ -905,6 +915,61 @@ class CasdoorProvisionerDocument:
             organization=_require_string(payload, "organization"),
             username=_require_string(payload, "username"),
             init_password=_require_string(payload, "init_password"),
+        )
+
+
+@dataclass(frozen=True)
+class CoderWizardTokenDocument:
+    """The wizard's long-lived Coder API token (ADR 0020, front-door addendum).
+
+    Under CASDOOR_FRONT_DOOR the Coder server renders
+    CODER_DISABLE_PASSWORD_AUTH, and that flag 403s `POST /api/v2/users/login`
+    for EVERYONE — owners included (userauth.go at v2.39.4). The wizard's own
+    lanes (template push, secrets, verification, identity sync) therefore ride
+    a personal API token minted once, over the still-live password session,
+    BEFORE the flag first renders — the document's existence is exactly the
+    gate the coder pack uses to decide whether the flag may ship. Visible in
+    the Coder access-tokens UI under its label; rotation is a modify.
+    """
+
+    format_version: int
+    updated_at: str
+    login: str
+    token: str
+    label: str = "dokploy-wizard"
+    # ISO-8601 UTC expiry; empty means "no known expiry" (adopted token).
+    expires_at: str = ""
+
+    def __post_init__(self) -> None:
+        if self.format_version != STATE_FORMAT_VERSION:
+            msg = (
+                f"Unsupported format_version {self.format_version}; "
+                f"expected {STATE_FORMAT_VERSION}."
+            )
+            raise StateValidationError(msg)
+        if self.updated_at == "" or self.login == "" or self.token == "":
+            msg = "Coder wizard token document updated_at, login, and token are required."
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "format_version": self.format_version,
+            "updated_at": self.updated_at,
+            "login": self.login,
+            "token": self.token,
+            "label": self.label,
+            "expires_at": self.expires_at,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> CoderWizardTokenDocument:
+        return cls(
+            format_version=_require_format_version(payload),
+            updated_at=_require_string(payload, "updated_at"),
+            login=_require_string(payload, "login"),
+            token=_require_string(payload, "token"),
+            label=str(payload.get("label") or "dokploy-wizard"),
+            expires_at=str(payload.get("expires_at") or ""),
         )
 
 

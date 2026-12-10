@@ -189,6 +189,9 @@ _CODER_RUNTIME_ENV_KEYS = {
     "CODER_OIDC_CLIENT_SECRET",
     "CODER_OIDC_SCOPES",
     "CODER_OIDC_SIGN_IN_TEXT",
+    # ADR 0020 front-door addendum: the synthesized form-hide pair.
+    "CODER_DISABLE_PASSWORD_AUTH",
+    "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
 }
 # ADR 0020 rung F: the Gitea side of the same flip — the Casdoor
 # openid-connect provider block (spelled exactly as the catalog's gitea
@@ -205,6 +208,11 @@ _GITEA_FEDERATED_ENV_KEYS = {
     "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
     "GITEA__openid-connect__casdoor__AUTO_PROVISION",
     "GITEA__openid-connect__casdoor__BUTTON_TEXT",
+    # ADR 0020 front-door addendum: the two REAL [service] keys (the nine
+    # above stay listed so their retirement — the front-door flip renders
+    # them no more — folds the gitea phase like any other compose change).
+    "GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM",
+    "GITEA__service__ENABLE_PASSKEY_AUTHENTICATION",
 }
 # ADR 0020 rung F part 3: the FileX side of the same flip — the OIDC provider
 # env block (spelled exactly as the catalog's filex mutable_env_keys;
@@ -218,6 +226,8 @@ _FILEX_FEDERATED_ENV_KEYS = {
     "FILEX_OIDC_REDIRECT_URL",
     "FILEX_OIDC_TRUST_EMAIL",
     "FILEX_OIDC_LOGOUT",
+    # ADR 0020 front-door addendum: the login-page bounce.
+    "FILEX_OIDC_AUTO_REDIRECT",
 }
 # Pack phases whose compose carries the Casdoor OIDC flip (ADR 0020 rung F).
 # FileX reads the same seed document, so a reseed recomposes it too.
@@ -278,6 +288,11 @@ _CASDOOR_SHARED_CONFIG_ENV_KEYS = {
     "CASDOOR_GITHUB_CLIENT_ID",
     "CASDOOR_GITHUB_CLIENT_SECRET",
     "CASDOOR_REQUIRE_MFA",
+    # ADR 0020 front-door addendum: the one-line posture flip. Re-runs the
+    # seed (app rows carry the signin-session pair under it) and — via the
+    # existing fold of _federated_pack_phases into the same plan — every
+    # surface compose whose renderer consumes the flag.
+    "CASDOOR_FRONT_DOOR",
 }
 
 _SUPPORTED_MODIFY_KEYS |= (

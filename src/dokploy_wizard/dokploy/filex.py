@@ -352,6 +352,7 @@ class DokployFilexBackend:
         # compose render time (same mid-pass convergence as coder/gitea).
         oidc_env: Mapping[str, str] | None = None,
         casdoor_hostname: str = "",
+        casdoor_front_door: bool = False,
         client: DokployFilexApi | None = None,
         s3_client: S3Requester | None = None,
     ) -> None:
@@ -375,6 +376,7 @@ class DokployFilexBackend:
         self._state_dir = state_dir
         self._oidc_env = dict(oidc_env or {})
         self._casdoor_hostname = casdoor_hostname
+        self._casdoor_front_door = casdoor_front_door
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
         self._s3_client = s3_client
         self._applied_locator: _ComposeLocator | None = None
@@ -1194,6 +1196,7 @@ class DokployFilexBackend:
                 root_domain="",
                 enabled_packs=("filex",),
                 filex_hostname=self._hostname,
+                front_door=self._casdoor_front_door,
             )
         return self._oidc_env
 

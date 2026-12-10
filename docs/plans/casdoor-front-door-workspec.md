@@ -1,5 +1,9 @@
 # Casdoor as the single front door — rung-G work spec (fact-checked 2026-12-10)
 
+**Status: implemented on this branch** (flag `CASDOOR_FRONT_DOOR`, default OFF;
+see the same-day ADR 0020 addendum for the shipped shape). The §H ledger below
+is what still rides on the reference box after the flag deploys.
+
 Question verified: every app except Dokploy bounces unauthenticated visitors to
 the Casdoor door, and after ONE sign-in the person lands inside with no
 app-local username/password form. Local admin break-glass stays everywhere.
@@ -404,3 +408,23 @@ posture is one operator env line and reversible.
   field no longer exists on the row; the single-login story rests on the
   shared session + `enableSigninSession`/`enableAutoSignin` (and per-app
   auto-redirect), which DO exist.
+
+---
+
+## §H update (same day, pre-deploy measurements)
+
+- Measurement #2 CLOSED at the tag source: Casdoor v4.35.0 **does** bundle
+  `email_verified` with the (lowercase) `email` userinfo field, and the value
+  follows the user row's `emailVerified` — which the product's
+  `_desired_person` body seeds `true` (verified live on the reference box for
+  both test people). The `CODER_OIDC_IGNORE_EMAIL_VERIFIED=true` render under
+  the front-door flag stays as belt-and-braces, not as a required fix; no
+  tokenFields casing change ships in v1.
+- Measurement #11 CLOSED at the tag source: Gitea 28.4's auto-bounce gate
+  reads `ProviderList()` (any login provider), and the OAuth2 source's
+  `source_link` column is the literal `"oauth"` at the pin (provider name
+  rides only the callback path) — so an OpenID provider row would also count
+  toward the bounce, and the CLI update lane is
+  `gitea admin auth update-oauth --id <id> --source-link casdoor …`.
+- Still owed live after the flag deploys: #1 (Coder no-`code` 302), #4–#6,
+  #12–#14.
