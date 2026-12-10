@@ -125,6 +125,20 @@ stream costs an hour, the manual run costs seconds. The tombstone/cancel
 facts above remain true (they were all measured against the poisoned
 versions).
 
+**Workspace stop-wedge recovery ladder (measured same night).** A
+workspace stop can wedge with the stop job `running` and NO log lines (the
+third symptom of coder's state-blindness family). `docker rm -f` on the
+workspace container makes it strictly worse: the graceful-stop handshake
+never completes and only a coder-server restart clears it — so the ladder
+is: wait, then `docker restart <coder-container>` (the job converges to
+`failed` shortly after boot; no resurrection), then `coder start --yes`.
+HTTP cancel routes are absent at the pin (404 on `PUT
+/api/v2/builds/{id}/cancel` and `PATCH /api/v2/builds/{id}/status`); the DB
+last resort is `UPDATE provisioner_jobs SET status='canceled'` in coder's
+schema (lives in the shared-postgres cluster under the app role; the
+connection string scheme is `postgres://`; the pg_enum column is
+`enumlabel`, not `enum_label`).
+
 Two operational details, measured in the same window: graceful job
 cancellation does NOT kill a stalled `terraform init` — the orphan holds the
 shared plugin-dir lock and every later push queues behind it silently (a

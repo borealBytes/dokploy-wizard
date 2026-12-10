@@ -182,7 +182,10 @@ services. Availability and shapes below were measured on the reference box
     <coder-container> /opt/coder restart --yes <workspace-name>   # also: stop, start, templates push, versions
   ```
   Mutating subcommands (`stop`, `start`, `restart`) prompt and die on `EOF`
-  when stdin is not a tty — always pass `--yes`. `workspaces ls` has no
+  when stdin is not a tty — always pass `--yes`. A workspace stuck in
+  `stopping` with a log-less running job is recovered by restarting the
+  coder server container (see ADR 0019's stop-wedge ladder) — do NOT
+  `docker rm -f` the workspace container, that strands the handshake. `workspaces ls` has no
   `--output json` flag at the pinned version, and the raw
   `POST /api/v2/workspaces/{id}/stop|start` endpoints measured 404 at the
   pin — drive lifecycle through the CLI, not hand-rolled API calls.
