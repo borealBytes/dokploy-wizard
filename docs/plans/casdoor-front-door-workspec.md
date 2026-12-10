@@ -1,0 +1,406 @@
+# Casdoor as the single front door — rung-G work spec (fact-checked 2026-12-10)
+
+Question verified: every app except Dokploy bounces unauthenticated visitors to
+the Casdoor door, and after ONE sign-in the person lands inside with no
+app-local username/password form. Local admin break-glass stays everywhere.
+
+All statements below are checked against (a) this repo's code, (b) the pinned
+upstream artifacts at their exact tags/versions, or (c) marked **PENDING-BOX**
+(measure on the reference box before merging rung G).
+
+Pins under review: Casdoor `v4.35.0`, Coder `v2.39.4`, FileX `v0.61.2`,
+Gitea `v28.4.0` (image `gitea/gitea:28.4.0-rootless`), LiteLLM
+`v1.83.14-stable` (`DEFAULT_LITELLM_IMAGE_TAG`, shared_core.py:101).
+
+---
+
+## Verdict table for the five claims
+
+| # | Claim | Verdict at the pins |
+|---|---|---|
+| 1 | Coder: OIDC JIT + primary/only OIDC login via `--single`/`--disable-password-login`; CLI login survives; wizard email+password lane breaks | **Capability YES, flag names WRONG.** The real key is `CODER_DISABLE_PASSWORD_AUTH` (flag `--disable-password-auth`); no `--single`, no `--disable-password-login` exists. JIT is ON by default (`CODER_OIDC_ALLOW_SIGNUPS` defaults `true` at 2.39.4). `coder login` (pure browser `/authorize` hop, no password API) survives OIDC-only — YES. The wizard's `_coder_login` breaks **403 for everyone including owners** — YES (source-verified, see A). Long-lived PAT alternative exists — YES. |
+| 2 | FileX: auto-redirect key + bearer-token story | **CORRECT.** `FILEX_OIDC_AUTO_REDIRECT=true` exists at tag v0.61.2 (docs/SSO.md config table), `?local=1` still reaches the password form, and no loop on refusals. WebDAV/S3 clients authenticate with a password **or an API/S3 token in the same field** (docs/WEBDAV.md at the pin); mounts ride lane-minted S3 keypairs, not the login form. Button label is NOT an env key — it's the stored setting `branding.sso_label` (Admin → Branding), confirming ADR 0020's "no button-text env key" note with the actual lane named. |
+| 3 | LiteLLM: generic OIDC, redirect-URI + claim demands, email_verified blockage | **Generic OIDC YES; email_verified does NOT block — the premise's worry is refuted at this pin, replaced by a hidden license cliff.** ui_sso.py@v1.83.14 contains zero email-verification enforcement; JIT upsert creates the user row (default `internal_user`). Redirect URI is fixed `<PROXY_BASE_URL>/sso/callback`; `GENERIC_USER_ID_ATTRIBUTE` falls back to `preferred_username` when unset. The ≤5-user free tier counts **all DB user rows**, not SSO users — the align-lane roster alone trips it (PENDING-BOX confirm). |
+| 4 | Gitea: hide the password form via `LOGIN_OAUTH_AUTO_REDIRECT`/`DISABLE_FORM_AUTH` | **WRONG key names; capability YES via different keys, and zero-click bounce exists as built-in behavior with no key at all.** v28.4.0's app.example.ini contains neither key (`DISABLE_FORM_AUTH` is Woodpecker's). The key is `[service] ENABLE_PASSWORD_SIGNIN_FORM = false`; the zero-click auto-redirect is hardcoded in `performAutoLoginOAuth2` and fires **only when exactly one OAuth2 source exists AND password form, OpenID signin, passkey auth and SSPI are all off** (passkeys default ON — the trade-off is real). Also: the compose `GITEA__openid-connect__casdoor__*` keys are provably inert for two compounding reasons (see D). |
+| 5 | Casdoor: portal with app tiles + "apps bounce automatically" | **CORRECT, with one repo bug.** The user's Home page (`/`) lists the organization's applications as tiles and opens each tile's **Home URL** with `?silentSignin=1` (SSO docs). "Automatic bounce" is a per-app auto-redirect (FileX/Gitea/Coder keys above) riding the shared Casdoor session; on the Casdoor side the levers are `enableSigninSession` + `enableAutoSignin` (skips the "continue as" picker). Bug: seed.py sends an `"affiliates"` field that **does not exist on the v4.35.0 Application (or Organization) struct** — silently dropped; and `homepageUrl` currently points at the stack origin, not the surface, so tiles wouldn't deep-link. |
+
+---
+
+## A. Coder v2.39.4 — verified facts (source, tag `v2.39.4`)
+
+- `CODER_DISABLE_PASSWORD_AUTH=true` → `POST /api/v2/users/login`: password is
+  compared first, then **403 "Password authentication is disabled."** for ALL
+  users including owners (`coderd/userauth.go` postLogin, line ~599). The flag
+  also hides the form UI (`login-type` endpoint reports
+  `Enabled: !DisablePasswordAuth`, userauth.go:814).
+- JIT: `CODER_OIDC_ALLOW_SIGNUPS` (flag `--oidc-allow-signups`) **defaults
+  true** at 2.39.4 (docs/reference/cli/server index) — first OIDC login
+  creates the account automatically; nothing to add.
+- Email verification is STRICTER than the repo's code comment assumes:
+  `email_verified` is required to be **true**, and a **missing claim counts as
+  unverified** → 403 "Email not verified" page unless
+  `CODER_OIDC_IGNORE_EMAIL_VERIFIED=true` (userauth.go, `emailVerified :=
+  false; hasVerifiedClaim…; if !emailVerified && !IgnoreEmailVerified →
+  RenderStaticErrorPage`). Merged claims = id_token ∪ userinfo response
+  (Coder hits userinfo unless `CODER_OIDC_IGNORE_USERINFO`).
+- **Casdoor nuance that decides the flag:** at v4.35.0 the userinfo endpoint
+  returns `email_verified` **only bundled with the `Email` whitelist entry,
+  and the tokenFields whitelist keys are case-sensitive Go field names**
+  (`"Name"`, `"Email"`, `"Groups"`… — object/user.go GetUserInfo). seed.py:247
+  sends lowercase `["name","email","groups"]`, which does not match
+  `"Email"` → userinfo likely omits email/email_verified → **Coder's default
+  check can 403 our own seeded people.** Either fix tokenFields casing (add
+  `"Email"`, `"DisplayName"`, `"Groups"` per-app, and confirm the id_token
+  builder's own casing at the box) or set
+  `CODER_OIDC_IGNORE_EMAIL_VERIFIED=true` on the coder compose render.
+  PENDING-BOX: inspect `CODER_LOG_FILTER=".*got oidc claims.*"` output.
+- Zero-click bounce URL: `GET /api/v2/users/oidc/callback` with no `code`
+  302s to the IdP (ExtractOAuth2: "Any route that does not have a code URL
+  parameter will be redirected"), and honors `?redirect=<path>`. With the
+  flag set, Coder's `/login` shows a single OIDC button (no auto-redirect);
+  for a true bounce, edge-302 `coder.<root>/` → that route, or accept one
+  branded click. PENDING-BOX: confirm.
+- `coder login` (CLI): browser-only flow to `/authorize` (cli/login.go) — the
+  CLI never touches the password endpoint, so it **keeps working under
+  OIDC-only** (one extra click on the login page; `--no-browser` prints the
+  URL). Headless users can also browse `/cli-auth` to mint a session token.
+- **Wizard replacement lane (required before the flip):** long-lived API
+  tokens exist and are the sanctioned path — UI, REST, or `coder tokens
+  create --name <n> --user <u>` (v2.17+), with scopes (`--scope`).
+  Measured-compatible header spelling stays `Coder-Session-Token`
+  (measured, v2.39.4). ⚠ `CODER_MAX_TOKEN_LIFETIME` caps any PAT — the deploy
+  must leave it unset (default) or the wizard token needs a re-mint cadence.
+  Bootstrap ordering: a fresh box must render `CODER_DISABLE_PASSWORD_AUTH`
+  only **after** the first-user + token-mint pass (two-pass converge, the
+  LiteLLM-SSO pattern), because first-user creation and `_coder_login` ride
+  passwords; also `POST /api/v2/users` with `login_type=password` is rejected
+  while disabled (cusers.go:517) → identity-lane creates must switch to
+  `oidc`/`none` login types once flipped. PENDING-BOX: exact behavior of
+  `POST /api/v2/users/first` with a password under the flag.
+- Align lane: `PUT /api/v2/users/{id}/password` (admin, empty
+  old_password) has **no DisablePasswordAuth gate** (users.go) → survives the
+  flip; only the login-probe oracle breaks (replace with the PUT itself or a
+  token check).
+- `POST /api/v2/users/logout` stays the session-teardown verb (measured).
+
+## B. FileX v0.61.2 — verified facts (docs at tag v0.61.2)
+
+- **Auto-redirect key:** `FILEX_OIDC_AUTO_REDIRECT=true` — "makes the login
+  page start the OIDC flow straight away instead of showing the password
+  form; `?local=1` still reaches the form." No-loop protection on every
+  refusal page; skipped inside frames and after sign-outs (the signed_out
+  page does not re-trigger).
+- Break-glass math: keep `FILEX_AUTH_DRIVERS=local,oidc` (as today). The
+  password form stays functional but humans never see it (they land past it
+  via AUTO_REDIRECT); operator escape is
+  `https://files.<root>/admin/login?local=1` (or `drive/login`). Even
+  SSO-only mode keeps a bootstrap-admin recovery door at
+  `/admin/login?local=1` — but we stay `local,oidc`, so the align oracle and
+  pack probe (both `POST /api/auth/login` email+password) stay green.
+- Env → stored settings: the flip lands on first start; later env changes
+  need `filex settings reseed <key>` + restart (measured pattern in
+  ADR 0020's addendum). Adding `FILEX_OIDC_AUTO_REDIRECT` to the render is
+  the same two-line change as the original flip.
+- **Bearer story holds:** WEBDAV.md at the pin — the password field accepts
+  the account password **or** a FileX API token (password tried first, then
+  token); API keys are always accepted regardless of `FILEX_AUTH_DRIVERS`
+  ("the API-token driver is always on"); S3-door credentials are separately
+  minted access/secret pairs (`<login>-<workspace>`) — the ADR 0018 addendum
+  box proof. SSO-ing the web door therefore cannot break rclone/WebDAV/sync
+  mounts. One dependency to keep: the workspace-boot lane signs in at
+  `/api/auth/login` (main.tf step 2) to mint those S3 keys — that requires
+  `local` + a synced password, i.e. exactly why `local` stays in the driver
+  list. A future SSO-only FileX must mint via the admin route
+  (`POST /api/admin/ai-tokens` documented; the S3-key admin equivalent is
+  PENDING-BOX).
+- Cosmetic: SSO button label = stored setting `branding.sso_label`
+  (Admin → Branding, ≤60 chars). No env key at the pin — the ADR's gallery
+  note resolves: click it in the UI or fold it into the branding seed lane.
+- Sign-out option unlocked: `FILEX_OIDC_LOGOUT` default is `idp`
+  (RP-initiated). We ship `local`; flipping to `idp` needs Casdoor to accept
+  the post-logout redirect (PENDING-BOX — v4.35.0's Application struct has
+  `backchannelLogoutUri` but no `formPostLogout` list; check whether
+  `post_logout_redirect_uri` validates against `redirectUris`; FileX wants
+  `…/admin/login?signed_out=1` and `…/drive/login?signed_out=1` or `/*`).
+
+## C. LiteLLM v1.83.14-stable — verified facts (source at the tag)
+
+- Generic OIDC UI sign-in exists (NOT Google-only): `GENERIC_CLIENT_ID/
+  SECRET`, `GENERIC_AUTHORIZATION_ENDPOINT`, `GENERIC_TOKEN_ENDPOINT`,
+  `GENERIC_USERINFO_ENDPOINT`, `GENERIC_CLIENT_USE_PKCE` (ui_sso.py:776),
+  `GENERIC_SCOPE`, `GENERIC_STATE_PARAMETER` (leave unset with PKCE).
+  Routes `/sso/key/generate` → IdP → `/sso/callback`; redirect URI is fixed
+  **`<PROXY_BASE_URL>/sso/callback`** (register exactly that on the Casdoor
+  `app-litellm` row — seed_config already seeds that callback).
+  Debug pair `/sso/debug/login|callback` gated by `ENABLE_SSO_DEBUG` exists
+  at the pin (ui_sso.py:3684/3734).
+- Claims: response is read as a dict; `GENERIC_USER_ID_ATTRIBUTE`
+  (**default `preferred_username` — set it explicitly**, ui_sso.py:456),
+  `GENERIC_USER_EMAIL_ATTRIBUTE` (default `email`),
+  `GENERIC_USER_DISPLAY_NAME_ATTRIBUTE`; dot-paths supported. Adoption of
+  existing rows also matches by email, so align-lane rows (`user_id=login`)
+  are found via the email attribute (PENDING-BOX confirm with
+  `ENABLE_SSO_DEBUG` capture).
+- **email_verified does NOT block user creation at this pin** — the string
+  appears nowhere in the generic SSO path (only an id_token-signature
+  comment). JIT upsert (`upsert_sso_user`) creates the row on first login
+  with role `internal_user` by default. The claim-missing worry that forced
+  FileX's `TRUST_EMAIL` is a FileX-specific thing (FileX verifies the
+  id_token itself); it does not apply here.
+- ⚠ **License cliff is a user-COUNT, not a feature wall:** non-premium +
+  `GENERIC_CLIENT_ID` set → the proxy 403s once
+  `litellm_usertable.count() > 5` (ui_sso.py:349–370). The align lane
+  creates one internal user per person (plus dashboard rows) — a 6-person
+  roster turns UI SSO into a purchase **even with zero SSO users**. Count
+  the DB rows before flipping; treat Enterprise (or deleting orphan
+  dashboard keys) as part of the flip decision.
+- Break-glass: `/fallback/login` serves DB-password logins while SSO is on
+  (documented + present at the pin's code); the master-key API lane the
+  wizard uses never touches login at all — unaffected by anything here.
+- Gap in the repo today: the seed side supports `LITELLM_SSO_ENABLED`
+  (seed_config.py:71) but **no GENERIC_* rendering exists yet** in
+  shared_core's compose — the plan's two-pass converge (seed → re-render →
+  redeploy) is still to be written as part of rung G.
+
+## D. Gitea v28.4.0 — verified facts (app.example.ini + source at the tag)
+
+- Password-form key: **`[service] ENABLE_PASSWORD_SIGNIN_FORM = false`**
+  (app.example.ini line ~866 at the tag): "Show the password sign-in form…
+  otherwise, only show OAuth2 or passkey login methods." `POST /user/login`
+  answers 403 while off (auth.go SignInPost). `LOGIN_OAUTH_AUTO_REDIRECT`
+  and `DISABLE_FORM_AUTH` do **not** exist at this pin.
+- Zero-click bounce (no key): `performAutoLoginOAuth2` 302s `/user/login` to
+  `/user/oauth2/<DisplayName>` when the enabled-source count is exactly 1
+  AND `EnablePasswordSignInForm`, `EnableOpenIDSignIn` (default **false**),
+  `EnablePasskeyAuth` (default **true**), and SSPI are all off. So: render
+  `GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM='false'` and (decision)
+  `GITEA__service__ENABLE_PASSKEY_AUTHENTICATION='false'` — passkeys on
+  keeps a button page instead of a bounce. The bounce path uses the source
+  name; the CLI-lane name `casdoor` matches the seed-registered lowercase
+  callback URI. `?redirect_to=` is passed through by the bounce — the edge
+  can preserve deep links.
+- These are plain `[service]` keys — env-to-ini works for them (the pack
+  already ships `GITEA__service__DISABLE_REGISTRATION`).
+- **The compose openid-connect block is doubly dead**: (1) hyphens/dots in
+  env-to-ini section names must be written `_0X2D_`/`_0X2E_` (documented +
+  implemented at the tag, modules/setting/config_env.go) — the pack's
+  `GITEA__openid-connect__casdoor__*` spelling produces the unknown-section
+  junk the box measured; (2) modern Gitea login sources are **database
+  rows** — the admin CLI lane is the version-stable door (already the
+  pack's doctrine) and PENDING-BOX must confirm whether any correctly
+  escaped ini section is even ingested. Recommendation: drop the nine
+  `GITEA__openid-connect__casdoor__*` compose keys (and their classifier
+  entries) in favor of the CLI lane + documented env keys.
+- ⚠ **Migration keystone gap:** `gitea admin auth add-oauth` at v28.4.0 has
+  NO flags for link-existing-user-by-email, auto-provision, or
+  username/email claim mapping (full flag list checked: name, provider,
+  key, secret, auto-discover-url, custom urls, icon, skip-local-2fa,
+  scopes, claim-gating + group flags only). `LINK_EXISTING_USER_BY_EMAIL`
+  and Auto-Provision therefore currently sit at DB defaults — the plan's
+  keystone needs either one admin-UI click on the source, a one-time SQL
+  flip on the `oauth2_provider` row, or a new lane. PENDING-BOX: with the
+  keystone OFF, exercise a legacy-email first SSO sign-in and record which
+  account-linking flow the person sees (password-confirm link vs error).
+- Wizard lanes safe: password **basic auth is independent of the form**
+  (controlled by `[service] ENABLE_BASIC_AUTHENTICATION`, default true, and
+  its doc note says disabling it is what kills password-basic — hiding the
+  form does not). The provisioner `Authorization: Token` lane and minted
+  workspace tokens are unaffected. Gitea break-glass for a human = flip the
+  two env keys + restart, or a PAT basic-auth; there is no `?local=1`
+  escape at this pin.
+
+## E. Casdoor v4.35.0 — verified facts (source at the tag + SSO docs)
+
+- Portal tiles: the signed-in user's Home (`/`) lists the organization's
+  applications (docs Screenshot "Casdoor home page with the applications of
+  the organization"); a tile opens the app's **Home URL** with
+  `?silentSignin=1`. Repo fixes: `homepageUrl` must carry the **surface**
+  URL (today every app row gets `config.origin`), and third-party apps
+  ignore `silentSignin` — fine: each app's own auto-redirect (A–D) does the
+  silent bounce. Built-in-org admins don't see the list (operator note).
+- Picker/auto-signin: without Auto-signin, an already-signed-in person
+  clicking a second app sees the "continue as <user>?" picker. The levers
+  are `enableSigninSession` (must be on first) then `enableAutoSignin`
+  (both real fields at the tag, application.go:142–143). seed.py today sets
+  `enableAutoSignin: bool(social_rows)` and never sets
+  `enableSigninSession` → rung G sets both true for consumer rows under the
+  front-door flag.
+- **Dead field:** `"affiliates"` (seed.py:254) is not on the v4.35.0
+  Application struct (nor Organization) — silently ignored; remove or
+  replace with a comment. Cross-surface single-login works via the shared
+  session cookie + the two flags above.
+- `email_verified` rides the userinfo response bundled with `"Email"`
+  (see A) — a tokenFields casing decision.
+- Sign-out: Casdoor documents single sign-out (`/api/sso-logout`) and
+  RP-initiated logout; the v4 Application struct has no
+  `formPostLogout` list — post-logout redirect validation is PENDING-BOX
+  (drives FileX's `FILEX_OIDC_LOGOUT=idp` flip and the ADR's "register
+  post-logout URIs" precondition).
+- The door itself keeps its password form always (it IS the door): the
+  seed's `/api/login` form lane (client.py) is unaffected by everything in
+  this spec.
+
+---
+
+## F. Email+password inventory — every wizard lane and what the flip does to it
+
+Lanes that authenticate **email+password** to a surface, and the effect of
+disabling the password FORM (per-app) vs disabling password AUTH (Coder
+flag / FileX drivers list):
+
+| Lane | Where | Hides form (front door) | Password auth disabled for everyone |
+|---|---|---|---|
+| Coder admin login (bootstrap, verify, template push token) | `dokploy/coder.py:547,1026` (`_coder_login` → `POST /api/v2/users/login`) | survives (endpoint lives on) | **BREAKS (403, all users)** → move to stored PAT |
+| Coder first-user | `coder.py:1394` (`POST /api/v2/users/first`) | survives | creation with a password is suspect; must land before the flag (PENDING-BOX) |
+| Coder collaborator align **probe** | `coder.py:1763` (`_coder_login`) | survives | **BREAKS** → replace oracle with the admin `PUT /users/{id}/password` (verified ungated) |
+| Coder align PATCH | `coder.py:1786` | survives | survives (no gate on the route) |
+| FileX admin login probe (pack verify) | `dokploy/filex.py:961` (`POST /api/auth/login`) | survives (local stays in drivers) | breaks only if `local` is dropped from `FILEX_AUTH_DRIVERS` |
+| FileX align oracle | `coder.py:1927` (`_filex_login_matches`) | survives | same as above (strike-burn doctrine applies) |
+| FileX workspace-boot sign-in (S3-key mint) | `templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf:785` | survives | breaks for passwordless people → mount lane note, fail-safe, and admin-mint fallback later |
+| Gitea align probe (password basic) + PATCH | `coder.py:1805,1866` | survives (basic ≠ form) | breaks only with `ENABLE_BASIC_AUTHENTICATION=false` — keep default |
+| Gitea provisioner / workspace tokens | `Authorization: Token` lane (`coder.py:1527`, gitea.py, template mints) | unaffected | unaffected |
+| Casdoor seed sign-in (form door, built-in app) | `casdoor/client.py:92` (`/api/login`) | unaffected (IdP form always on) | n/a — this IS the door |
+| LiteLLM | `litellm/admin.py` — master-key Bearer only; `/v2/login` never called by the wizard | unaffected | unaffected; human `/fallback/login` keeps DB-password break-glass |
+| Dokploy | API key + local admin (`bootstrap_auth.py`) | outside the federation by doctrine (0020) | outside |
+
+**Break-glass that survives everywhere under the front door:** Dokploy local
+admin (the anchor); Casdoor's own password/OTP/MFA door; FileX `?local=1`
+password form (local driver kept); Gitea password **basic-auth** (API +
+git-over-HTTPS) and the two-key env flip for the form; Coder — NO human form
+once disabled (recovery = unset the flag + restart, `coder server
+create-admin-user` if needed, exactly as documented) mitigated by the
+wizard's stored PAT and Casdoor TOTP; LiteLLM `/fallback/login`.
+
+## G. Per-app change list (the rung-G diff shape)
+
+Gate: one new synthesized flip group (e.g. `CASDOOR_FRONT_DOOR=1`, default
+OFF, folded through `_FEDERATED_*_ENV_KEYS` per surface) so the whole
+posture is one operator env line and reversible.
+
+1. **Coder (pack render + client):** add
+   `CODER_DISABLE_PASSWORD_AUTH=true`; add
+   `CODER_OIDC_IGNORE_EMAIL_VERIFIED=true` (belt-and-braces — the
+   userinfo/tokenFields casing fix alone may suffice; measure first); keep
+   `CODER_OIDC_ALLOW_SIGNUPS` unset (default true = JIT); add
+   `CODER_MAX_TOKEN_LIFETIME` awareness. **Before rendering:** mint a
+   wizard PAT (label `dokploy-wizard`) via `POST /api/v2/users/{me}/pattern`
+   with the still-live password session, store as
+   `coder-wizard-token.json` beside the other state docs, rotate like every
+   mint; `_coder_login` callers switch to the stored token (keep the login
+   call as the fallback while the flag is off, so pre-flip boxes are
+   unchanged). Optional zero-click: Dokploy edge rule or compose-side
+   redirect of `/` → `/api/v2/users/oidc/callback?redirect=/` (measure).
+2. **FileX:** extend `FILEX_OIDC_ENV_ORDER` + `_FILEX_FEDERATED_ENV_KEYS`
+   with `FILEX_OIDC_AUTO_REDIRECT=true` (values in
+   `casdoor/clients.py:federated_surface_values`; compose render unchanged
+   otherwise). Keep `FILEX_AUTH_DRIVERS=local,oidc`, keep
+   `FILEX_OIDC_TRUST_EMAIL=true`. Decide `FILEX_OIDC_LOGOUT` after the
+   post-logout measurement; gallery pass: set `branding.sso_label`
+   ("Continue with Casdoor").
+3. **Gitea:** render `GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM='false'`
+   (+ decide `ENABLE_PASSKEY_AUTHENTICATION` off for the zero-click
+   bounce); DELETE the nine `GITEA__openid-connect__casdoor__*` compose keys
+   and their `_GITEA_FEDERATED_ENV_KEYS` entries (CLI lane is the source of
+   truth); close the keystone gap: set link-existing-by-email (and the
+   auto-provision decision) on the `casdoor` source row via a documented
+   one-time admin-UI click or a lane that SQL-flips
+   `oauth2_provider.is_link_existing_user_by_email`, recorded as a
+   box-measured note.
+4. **Casdoor seed:** consumer app rows get `enableSigninSession: true` +
+   `enableAutoSignin: true` and a per-surface `homepageUrl`
+   (`https://coder.<root>` etc.) so portal tiles deep-link; drop the dead
+   `"affiliates"` key; revisit `tokenFields` casing (`["DisplayName",
+   "Email", "Groups"]`) against the live id_token + userinfo outputs;
+   (optional, if LOGOUT→idp) register post-logout redirect URIs.
+5. **LiteLLM (when `LITELLM_SSO_ENABLED=1` flips):** render
+   `GENERIC_CLIENT_ID/SECRET` (from `casdoor-clients.json`, two-pass
+   converge), `GENERIC_AUTHORIZATION_ENDPOINT`/`TOKEN_ENDPOINT`/
+   `USERINFO_ENDPOINT` from issuer discovery
+   (`https://auth.<root>/login/oauth/authorize`, `/api/login/oauth/access_token`,
+   `/api/userinfo` — pin the exact trio from the discovery document, don't
+   hand-write), `PROXY_BASE_URL=https://litellm.<root>`,
+   `GENERIC_CLIENT_USE_PKCE=true`, `GENERIC_SCOPE="openid profile email"`,
+   `GENERIC_USER_ID_ATTRIBUTE="sub"` (or the claim the debug flow proves
+   immutable; adopt-by-email lands on align-lane rows anyway) and
+   `GENERIC_USER_EMAIL_ATTRIBUTE="email"`. Count DB users vs the 5-user
+   free cliff BEFORE flipping; state the Enterprise decision explicitly.
+6. **Dokploy:** nothing — stays local-auth (0020), the anchor.
+
+## H. Measurements still owed on the reference box (fence before rung-G merge)
+
+1. Coder: `POST /api/v2/users/login` with correct creds under
+   `CODER_DISABLE_PASSWORD_AUTH=true` (expect 403 "Password authentication
+   is disabled"); `/api/v2/users/first` and `POST /api/v2/users`
+   (`login_type=password`) behavior under the flag; PAT mint + reuse via
+   `Coder-Session-Token`; `/api/v2/users/logout` on a PAT (expect 404-ish —
+   must NOT delete the PAT; verify).
+2. Coder OIDC with the CURRENT lowercase `tokenFields`: capture
+   `CODER_LOG_FILTER=".*got oidc claims.*"`; does a seeded person's first
+   OIDC login land (userinfo email_verified present?) — then decide the
+   casing fix vs the IGNORE flag. Same capture confirms `preferred_username`
+   shape for JIT usernames.
+3. FileX: `FILEX_OIDC_AUTO_REDIRECT=true` behavior (bounce, `?local=1`,
+   refusal no-loop, signed_out no-restart); Casdoor `post_logout_redirect_
+   uri` acceptance at v4.35.0 (enables the `LOGOUT=idp` decision);
+   `branding.sso_label` effect.
+4. Gitea: with the two `[service]` keys off and one source — confirm
+   `/user/login` 302s to `/user/oauth2/casdoor` (and `?redirect_to=`
+   passthrough); legacy-email first-SSO behavior with the keystone still
+   unset (which link flow appears); admin-UI keystone click → adoption on
+   the deployer's existing row; env `_0X2D_` probe (does an escaped
+   `[openid-connect.casdoor]` ini section do ANYTHING at 28.4 — expect no,
+   record it).
+5. Casdoor: portal tile list renders for an org user (with fixed
+   homepageUrl); picker skip with `enableSigninSession+enableAutoSignin`;
+   tokenFields casing on both id_token and userinfo.
+6. LiteLLM: `ENABLE_SSO_DEBUG` round-trip against Casdoor (claim shapes,
+   row adoption onto the align-lane `user_id`), and the >5-user 403 gate
+   reproduced deliberately.
+7. IdP-down drill at the front door (expect: FileX `?local=1` works, Gitea
+   shows redirect-but-failing (no form), Coder shows the button page that
+   dead-ends, Dokploy unaffected) — the honest degraded-UX note lands in
+   docs/verification.md next to checklist 9.
+
+## I. The two operational risks (unchanged doctrine, now with specifics)
+
+- **Casdoor is a single point of LOGIN failure (not of session failure).**
+  Everything in this spec removes typed fallbacks from the human path while
+  existing sessions keep working. Mitigations already shipped or specced:
+  Dokploy anchor; FileX `?local=1` + local driver; Gitea basic-auth +
+  env-flip recovery; Coder unset-flag recovery + `create-admin-user`
+  (measured docs text says exactly "unset, restart, then
+  create-admin-user"); LiteLLM `/fallback/login` + master key; the wizard's
+  own lanes move from passwords to long-lived tokens so **automation never
+  depends on the door being reachable** (Casdoor's failed-login freeze and
+  the FileX 5-strike lockout also stop mattering to the timer once align
+  oracles stop typing passwords at Coder).
+- **Sign-out is not unified — Casdoor centralizes sign-in only.**
+  Per-surface sessions end independently today (ADR 0020's gap list, which
+  this pass strengthens): with `FILEX_OIDC_LOGOUT=local` even FileX leaves
+  the IdP session alive; flipping it to `idp` (now the docs-default) ends
+  FileX+Casdoor but not Coder/Gitea/LiteLLM. Casdoor's `/api/sso-logout`
+  exists upstream (docs) but no consumer at our pins calls it — do NOT
+  promise SLO in the gallery pass; document "close every tab, then sign out
+  at auth.<root>" as the complete logout, and keep
+  `cookieExpireInHours`/session-duration hygiene on the IdP rows as the
+  practical bound.
+
+## J. Claims from the brief that are WRONG at the pinned versions (summary)
+
+- Coder flag names `--single` / `--disable-password-login`: **wrong** —
+  `CODER_DISABLE_PASSWORD_AUTH` (`--disable-password-auth`).
+- Gitea `LOGIN_OAUTH_AUTO_REDIRECT` / `DISABLE_FORM_AUTH`: **wrong** —
+  v28.4.0 uses `[service] ENABLE_PASSWORD_SIGNIN_FORM` plus a built-in,
+  keyless single-provider auto-redirect gated on passkey/OpenID/SSPI being
+  off too.
+- "LiteLLM might block user creation without email_verified": **wrong at
+  v1.83.14** — no verification check in the generic path; the real blocker
+  is the >5-user license gate (user-COUNT, DB-wide).
+- FileX "always renders its own login page with an SSO button": **wrong** —
+  `FILEX_OIDC_AUTO_REDIRECT` bounces automatically (with `?local=1`
+  escape); and its button label has a setting (`branding.sso_label`), just
+  not an env key.
+- ADR-0020's app-row `"affiliates"` mechanism: **wrong at v4.35.0** — the
+  field no longer exists on the row; the single-login story rests on the
+  shared session + `enableSigninSession`/`enableAutoSignin` (and per-app
+  auto-redirect), which DO exist.

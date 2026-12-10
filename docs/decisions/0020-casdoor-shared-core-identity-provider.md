@@ -220,3 +220,23 @@ Operator recipe (box-side, after enabling the `password` grant on a dedicated
 `casdoor users list --owner <stack-org> -o json`. Revisit when the CLI matures
 (checklist: pin it against the image then) or when a verb lands that the REST
 lane lacks.
+
+## Addendum (2026-12-10): front-door evaluation archived; claim-emission pending first login
+
+The "Casdoor as the single front door for every app except Dokploy" idea was
+fact-checked at the pins and archived as
+[docs/plans/casdoor-front-door-workspec.md](../plans/casdoor-front-door-workspec.md)
+(rung-G candidate, gated behind a `CASDOOR_FRONT_DOOR` flag; key names for
+Coder/FileX/Gitea form-hides corrected there, plus the LiteLLM free-tier
+user-row cliff). Box-measured today, on the seed's own app rows: consumer
+`tokenFields` ship lowercase `["name", "email", "groups"]` and person rows
+carry `emailVerified: true` (the product's `_desired_person` body; the ad-hoc
+test people were brought to parity). Whether v4.35.0 therefore emits
+`email_verified` in the id_token rides on the FIRST federated person login —
+checklist 11's moment; if Coder answers "email not verified", the doctrine
+already names the fix (`CODER_OIDC_IGNORE_EMAIL_VERIFIED=true`, see the
+clients.py comment block). Also on record: the compose
+`GITEA__openid-connect__casdoor__*` keys are provably inert at 28.4 (env-to-ini
+needs `_0X2D_` escapes and sources are DB rows anyway — the in-container CLI
+lane stays authoritative), and seed.py's `"affiliates"` app field is a no-op
+drop at v4.35.0.

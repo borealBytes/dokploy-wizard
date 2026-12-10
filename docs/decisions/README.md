@@ -67,4 +67,8 @@ Rungs **A**, **B**, **C**, **D**, and **E** have landed; their records carry
 Ladder rungs **E** (Casdoor seeding) and **G** (docs/gallery) are implementation
 of 0020 and 0014 respectively — no separate ADR until a real choice splits.
 The full design, measured facts, verification checklist (1–25), and addenda:
-[`docs/plans/casdoor-idp-pack.md`](../plans/casdoor-idp-pack.md).
+[`docs/plans/casdoor-idp-pack.md`](../plans/casdoor-idp-pack.md). The
+single-front-door proposal (bounce every app to the Casdoor door) is
+fact-checked at the pins in
+[`docs/plans/casdoor-front-door-workspec.md`](../plans/casdoor-front-door-workspec.md)
+— rung-G candidate, nothing flips until it says so.
