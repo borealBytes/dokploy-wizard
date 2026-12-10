@@ -391,18 +391,33 @@ def seed_casdoor(api: CasdoorApi, config: CasdoorSeedConfig) -> CasdoorSeedResul
             )
             continue
         # Server-wins adoption (rung-B doctrine): the values Casdoor carries
-        # are the values consumers must use, recorded in state. Only redirect
-        # URIs converge toward the wizard's desired list — they are config,
-        # not credentials.
+        # are the values consumers must use, recorded in state. Redirect URIs
+        # converge toward the wizard's desired list, and so does the CONFIG
+        # surface of the row — the pre-door fixpoint only compared redirects
+        # and token plumbing, which meant the front-door fields (signin
+        # session, auto-signin, deep-link homepage, signup pair) could never
+        # reach a row that already matched on redirects. Box-measured: the
+        # reseed after the door shipped skipped its own update. Credentials
+        # (clientId/clientSecret) stay server-wins, as always.
         server_id = str(existing.get("clientId") or client_id)
         server_secret = str(existing.get("clientSecret") or client_secret)
         current_uris = [str(uri) for uri in (existing.get("redirectUris") or [])]
         wanted = [str(uri) for uri in application["redirectUris"]]
-        if sorted(set(wanted) - set(current_uris)) or any(
-            existing.get(key) != application[key]
-            for key in ("grantTypes", "responseTypes", "tokenFormat")
-            if key in existing
-        ):
+        config_keys = (
+            "grantTypes",
+            "responseTypes",
+            "tokenFormat",
+            "tokenFields",
+            "homepageUrl",
+            "enableSignUp",
+            "disableSelfSignup",
+            "enableSigninSession",
+            "enableAutoSignin",
+        )
+        config_drift = any(
+            key in existing and existing.get(key) != application[key] for key in config_keys
+        )
+        if sorted(set(wanted) - set(current_uris)) or config_drift:
             api.update_application(
                 application["name"],
                 {**existing, **application, "clientId": server_id, "clientSecret": server_secret},

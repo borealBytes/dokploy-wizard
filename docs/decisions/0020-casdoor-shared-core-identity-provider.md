@@ -404,3 +404,15 @@ half that owns the user-visible problem:
 `authmethods.github.enabled` — never exists). The residual injected
 external-auth provider is git-token plumbing no login page shows; re-add the
 second key when the upstream fix ships (or Coder renames the env).
+
+### Box-measured correction 7 (post-flip battery): the seed's update gate could not deliver its own new fields
+
+The battery read `enableSigninSession=False` + bare-origin `homepageUrl` on
+all three app rows AFTER two seeded passes — the rows were right, the lane
+was silent: the reconcile gate re-PUT an existing app only when redirect
+URIs or the token-plumbing triple drifted, so a pre-door row that already
+matched there never received the door's fields (signin session, auto-signin,
+deep-link homepage, signup pair). The compared set is now every CONFIG key
+the payload sends — credentials stay server-wins, and a fully-matched row is
+still a noop (test-pinned both ways). Delivered by
+`dokploy-wizard-remote modify --force-phase shared_core`.

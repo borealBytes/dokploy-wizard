@@ -1400,3 +1400,44 @@ def test_casdoor_identity_pass_stays_silent_on_non_federated_boxes() -> None:
         state_dir=Path("/unused"), api=None, seed=None
     )
     assert (roster, groups, notes) == (None, None, [])
+
+
+def test_front_door_row_fields_reach_a_pre_door_row_even_when_redirects_match() -> None:
+    # Box-measured on the flip: the pre-door fixpoint compared only redirects
+    # and token plumbing, so a row that already matched there never received
+    # the door's fields — the reseed after the flip skipped its own update
+    # and the row kept enableSigninSession=False with the bare-origin homepage.
+    api = _FakeCasdoorApi()
+    config = _seed_config(front_door=True)
+    api.organizations["acme"] = desired_organization(config)
+    api.users["acme"] = {"ops": {"owner": "acme", "name": "ops", "password": "server-hash"}}
+    api.applications["app-coder"] = {
+        "owner": "admin",
+        "name": "app-coder",
+        "organization": "acme",
+        "clientId": "server-id",
+        "clientSecret": "server-secret",
+        "redirectUris": [CODER_CALLBACK],  # already converged
+        "grantTypes": ["authorization_code", "refresh_token"],
+        "responseTypes": ["code"],
+        "tokenFormat": "JWT",
+        "tokenFields": ["name", "email", "groups"],
+        "homepageUrl": "https://auth.example.com",  # bare origin, pre-door
+        "enableSignUp": True,
+        "disableSelfSignup": False,
+        "enableSigninSession": False,
+        "enableAutoSignin": False,
+    }
+
+    seed_casdoor(api, config)
+
+    updates = [payload for name, payload in api.calls if name == "update_application"]
+    assert len(updates) == 1
+    body = updates[0]["body"]
+    assert body["enableSigninSession"] is True
+    assert body["enableAutoSignin"] is True
+    # The portal tile deep-links into the surface, not back at the door.
+    assert body["homepageUrl"] == "https://coder.example.com"
+    assert body["disableSelfSignup"] is True
+    assert body["enableSignUp"] is False
+    assert updates[0]["body"]["clientId"] == "server-id"  # credentials still server-wins
