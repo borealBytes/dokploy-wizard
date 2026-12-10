@@ -23,6 +23,7 @@ from dokploy_wizard.uninstall import (
     collect_confirmation_lines,
     compute_remaining_completed_steps,
 )
+from dokploy_wizard.uninstall import executor as _executor_module
 from dokploy_wizard.uninstall.planner import (
     MY_FARM_ADVISOR_SERVICE_RESOURCE_TYPE,
     NEXTCLOUD_SERVICE_RESOURCE_TYPE,
@@ -36,6 +37,11 @@ from dokploy_wizard.uninstall.planner import (
     SURFSENSE_DATA_RESOURCE_TYPE,
     SURFSENSE_SERVICE_RESOURCE_TYPE,
 )
+
+# The root conftest seals executor._systemctl_noinput for the whole suite;
+# this test SCRIPTS the systemctl commands, so it restores the real wrapper
+# (captured at import time, before the autouse fixture applies).
+_REAL_SYSTEMCTL_NOINPUT = _executor_module._systemctl_noinput
 
 
 def _raw(values: dict[str, str]) -> RawEnvInput:
@@ -824,6 +830,9 @@ def test_remove_identity_timer_units_disables_unlinks_and_survives_absence(
         calls.append(list(command))
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
+    monkeypatch.setattr(
+        "dokploy_wizard.uninstall.executor._systemctl_noinput", _REAL_SYSTEMCTL_NOINPUT
+    )
     monkeypatch.setattr("dokploy_wizard.uninstall.executor.subprocess.run", fake_run)
     unit_dir = tmp_path / "systemd"
     unit_dir.mkdir()
