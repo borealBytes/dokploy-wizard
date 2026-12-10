@@ -386,3 +386,21 @@ enforcing the 168h default. The lane now blocks on the server's own oracle —
 `max_token_lifetime` can hold the ask (transport hiccups during the roll are
 transient; a ceiling that never lifts fails loud with the number actually
 enforced). Same-pass convergence restored: apply, wait, mint, re-apply.
+
+### Box-measured correction 6 (second flip, crash-loop addendum): one of the two GitHub env spellings is poison at this pin
+
+Correction 4's second half was wrong, and the box paid for it in a boot loop:
+`CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE` — the documented spelling
+for the injected-provider half — makes `coder server` EXIT at startup with
+"parse number". Upstream issue #32721 (open, Backlog): the env reader in
+cli/server.go parses every `CODER_EXTERNAL_AUTH_*` variable as a numbered
+provider (`CODER_EXTERNAL_AUTH_<N>_*`) and Atoi's the first segment, so ANY
+value of the documented flag crashes boot — only the CLI flag or YAML key
+works, which a compose env contract cannot ship. The render keeps only the
+half that owns the user-visible problem:
+`CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE=false` (verified at the tag:
+`getGithubOAuth2ConfigParams` answers nil params when the default is off, so
+`GithubOAuth2Config` — and with it the login-page button and
+`authmethods.github.enabled` — never exists). The residual injected
+external-auth provider is git-token plumbing no login page shows; re-add the
+second key when the upstream fix ships (or Coder renames the env).

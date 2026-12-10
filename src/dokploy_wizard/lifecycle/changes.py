@@ -193,10 +193,10 @@ _CODER_RUNTIME_ENV_KEYS = {
     "CODER_DISABLE_PASSWORD_AUTH",
     "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
     # 2.40 injects a default GitHub provider out of the box (box-measured);
-    # the front door renders both halves false, and an env override of either
-    # has to re-run the lane that renders them.
+    # the front door renders the login-button half false (the ExternalAuth
+    # env spelling crashes boot at the pin — upstream #32721), and an env
+    # override of it has to re-run the lane that renders it.
     "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE",
-    "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE",
     # The image pin (correction 4): a tag bump is a deliberate coder redeploy.
     "CODER_IMAGE",
     "CODER_IMAGE_TAG",

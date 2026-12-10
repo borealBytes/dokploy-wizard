@@ -5859,17 +5859,18 @@ def test_render_coder_compose_pins_the_image_and_token_ceiling() -> None:
 def test_render_coder_compose_floors_the_default_github_provider() -> None:
     # 2.40 injects a default GitHub external-auth provider with zero config
     # (box-logged at boot), and authmethods then answers github.enabled=true
-    # — under the front door both halves of the default render false so the
-    # login page shows one provider, not two.
+    # — under the front door the LOGIN-BUTTON half (CODER_OAUTH2_...) renders
+    # false. The CODER_EXTERNAL_AUTH_... half is unrenderable at this pin:
+    # its prefix is Atoi'd as a numbered provider and any value crashes boot
+    # (upstream #32721, box-measured as a crash loop on the flip pass).
     values = _coder_oidc_values() | {
         "CODER_DISABLE_PASSWORD_AUTH": "true",
         "CODER_OIDC_IGNORE_EMAIL_VERIFIED": "true",
         "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE": "false",
-        "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE": "false",
     }
     compose = _render_coder_compose(oidc_values=values).compose_file
     assert '      CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE: "false"' in compose
-    assert '      CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE: "false"' in compose
+    assert "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT" not in compose
 
 
 def test_watchdog_rewrites_the_owner_type_once_the_conversion_lands(

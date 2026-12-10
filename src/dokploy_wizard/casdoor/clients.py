@@ -62,12 +62,19 @@ CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY = "CODER_OIDC_IGNORE_EMAIL_VERIFIED"
 # Box-measured on the second flip: Coder 2.40 SHIPS a built-in default GitHub
 # provider — with zero CODER_GITHUB_* env the container logged "injecting
 # default github external auth provider" and authmethods answered
-# github.enabled=true. Two deployment values own it at the tag
-# (codersdk/deployment.go): the OAuth2 half paints the login-page button, the
-# ExternalAuth half is the injected provider row. The front door turns both
-# off so the door shows exactly one way in.
+# github.enabled=true. The front door kills the LOGIN-PAGE half with
+# CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE (cli/server.go at the tag:
+# getGithubOAuth2ConfigParams answers nil params when the default is off, so
+# GithubOAuth2Config — and with it the button — never exists). The
+# ExternalAuth half is deliberately NOT rendered: its documented env spelling
+# POISONS the boot at this pin (upstream issue #32721 —
+# parseExternalAuthProvidersFromEnv Atoi's every CODER_EXTERNAL_AUTH_*
+# segment, so any value of CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_*
+# crashes coder server with "parse number"; only the CLI flag/YAML works,
+# which the compose env contract cannot ship). The residual injected provider
+# is git-token plumbing that no login page shows; re-add when the upstream
+# fix ships.
 CODER_OAUTH2_GITHUB_DEFAULT_KEY = "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE"
-CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_KEY = "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE"
 
 # Compose render order for the coder surface; the sensitive pair renders as
 # `${KEY:?...}` placeholders with Dokploy env specs (rung C eviction
@@ -82,7 +89,6 @@ CODER_OIDC_ENV_ORDER: tuple[str, ...] = (
     CODER_DISABLE_PASSWORD_AUTH_KEY,
     CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY,
     CODER_OAUTH2_GITHUB_DEFAULT_KEY,
-    CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_KEY,
 )
 CODER_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
     {CODER_OIDC_CLIENT_ID_KEY, CODER_OIDC_CLIENT_SECRET_KEY}
@@ -278,7 +284,6 @@ def federated_surface_values(
             values[CODER_DISABLE_PASSWORD_AUTH_KEY] = _GITEA_OIDC_TRUE
             values[CODER_OIDC_IGNORE_EMAIL_VERIFIED_KEY] = _GITEA_OIDC_TRUE
             values[CODER_OAUTH2_GITHUB_DEFAULT_KEY] = "false"
-            values[CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_KEY] = "false"
 
     filex = credentials.get("filex") if "filex" in enabled_packs else None
     if filex is not None and filex_hostname != "":

@@ -125,10 +125,10 @@ _CODER_OIDC_KEYS = (
     # ADR 0020 front-door addendum (literals pinned by the contract test).
     "CODER_DISABLE_PASSWORD_AUTH",
     "CODER_OIDC_IGNORE_EMAIL_VERIFIED",
-    # 2.40's built-in default GitHub provider (login button + injected
-    # external-auth row); the front door renders both halves false.
+    # 2.40's built-in default GitHub provider: the login-button half renders
+    # false under the door; the ExternalAuth half's env spelling is unusable
+    # at the pin (upstream #32721 crash) and is deliberately not rendered.
     "CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE",
-    "CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE",
 )
 _GITEA_OIDC_KEYS = (
     "GITEA__openid-connect__casdoor__ENDPOINT",
