@@ -161,8 +161,11 @@ services. Availability and shapes below were measured on the reference box
   `coder login` is needed:
   ```bash
   docker exec -e CODER_URL=http://127.0.0.1:3000 -e CODER_SESSION_TOKEN=<token> \
-    <coder-container> /opt/coder stop <workspace-name>   # also: start, restart, templates push, versions
+    <coder-container> /opt/coder restart --yes <workspace-name>   # also: stop, start, templates push, versions
   ```
+  Mutating subcommands (`stop`, `start`, `restart`) prompt and die on `EOF`
+  when stdin is not a tty — always pass `--yes`. `workspaces ls` has no
+  `--output json` flag at the pinned version.
   A host-side `coder` CLI exists (`/usr/local/bin`, v2.38.5) but the box pins
   v2.39.4 — use the in-container copy for anything parse-sensitive. Get the
   token from the login recipe below; the wizard's own state dir does not store it.
