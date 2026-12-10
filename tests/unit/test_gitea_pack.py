@@ -36,8 +36,10 @@ from dokploy_wizard.state import (
     RawEnvInput,
     load_gitea_provisioner,
     resolve_desired_state,
+    write_casdoor_clients,
     write_gitea_provisioner,
 )
+from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
 
 
 def _raw(values: dict[str, str]) -> RawEnvInput:
@@ -405,6 +407,10 @@ def test_render_gitea_env_specs_carry_real_secrets_and_hash_anchor() -> None:
         "GITEA_S3_ACCESS_KEY",
         "GITEA_S3_SECRET_KEY",
     ]
+    # ADR 0020 rung F: no casdoor values means NO provider lines at all —
+    # the local-only render is byte-for-byte the pre-identity-provider
+    # compose (the equality pin below already proves value-independence).
+    assert "openid-connect" not in rendered.compose_file
     values = {spec.variable.name: spec.variable.value for spec in rendered.env_specs}
     assert values["GITEA_DB_PASSWORD"] == "change-me"
     assert values["GITEA_S3_ACCESS_KEY"] == "ak"
@@ -418,6 +424,125 @@ def test_render_gitea_env_specs_carry_real_secrets_and_hash_anchor() -> None:
     assert {spec.variable.name: spec.variable.value for spec in rotated.env_specs}[
         "GITEA_S3_ACCESS_KEY"
     ] == "rotated"
+
+
+def _gitea_oidc_values() -> dict[str, str]:
+    return {
+        "GITEA__openid-connect__casdoor__ENDPOINT": (
+            "https://auth.example.com/.well-known/openid-configuration"
+        ),
+        "GITEA__openid-connect__casdoor__CLIENT_ID": "gitea-casdoor-client-id",
+        "GITEA__openid-connect__casdoor__CLIENT_SECRET": "gitea-casdoor-client-secret",
+        "GITEA__openid-connect__casdoor__SCOPES": "openid profile email",
+        "GITEA__openid-connect__casdoor__USERNAME": "preferred_username",
+        "GITEA__openid-connect__casdoor__EMAIL": "email",
+        "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL": "true",
+        "GITEA__openid-connect__casdoor__AUTO_PROVISION": "true",
+        "GITEA__openid-connect__casdoor__BUTTON_TEXT": "Sign in with Casdoor",
+    }
+
+
+def test_render_gitea_compose_bakes_the_casdoor_provider_block() -> None:
+    # ADR 0020 rung F: the lowercase `casdoor` subsection IS the provider
+    # name in the callback path (/user/oauth2/casdoor/callback) the seed lane
+    # registered. The hyphenated env-to-ini keys are not valid compose
+    # interpolation names, so the pair rides neutral GITEA_CASDOOR_* payload
+    # names — the same placeholder pattern GITEA__database__PASSWD ships.
+    rendered = _render(oidc_values=_gitea_oidc_values())
+    compose = rendered.compose_file
+
+    assert (
+        'GITEA__openid-connect__casdoor__ENDPOINT: '
+        '"https://auth.example.com/.well-known/openid-configuration"' in compose
+    )
+    assert 'GITEA__openid-connect__casdoor__SCOPES: "openid profile email"' in compose
+    assert 'GITEA__openid-connect__casdoor__USERNAME: "preferred_username"' in compose
+    assert 'GITEA__openid-connect__casdoor__EMAIL: "email"' in compose
+    assert 'GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL: "true"' in compose
+    assert 'GITEA__openid-connect__casdoor__AUTO_PROVISION: "true"' in compose
+    assert 'GITEA__openid-connect__casdoor__BUTTON_TEXT: "Sign in with Casdoor"' in compose
+    assert (
+        'GITEA__openid-connect__casdoor__CLIENT_ID: '
+        '"${GITEA_CASDOOR_CLIENT_ID:?GITEA_CASDOOR_CLIENT_ID is required}"' in compose
+    )
+    assert (
+        'GITEA__openid-connect__casdoor__CLIENT_SECRET: '
+        '"${GITEA_CASDOOR_CLIENT_SECRET:?GITEA_CASDOOR_CLIENT_SECRET is required}"' in compose
+    )
+    # The pass-through lines carry the payload names, mirroring the
+    # GITEA_DB_PASSWORD pattern.
+    assert (
+        'GITEA_CASDOOR_CLIENT_ID: "${GITEA_CASDOOR_CLIENT_ID:?GITEA_CASDOOR_CLIENT_ID is required}"'
+        in compose
+    )
+    # Secrets never appear as raw compose scalars...
+    assert "gitea-casdoor-client-id" not in compose
+    assert "gitea-casdoor-client-secret" not in compose
+    # ...and ride gitea-owned required env specs onto the gitea service.
+    specs = {spec.variable.name: spec for spec in rendered.env_specs}
+    assert list(specs) == [
+        "GITEA_DB_PASSWORD",
+        "GITEA_SECRET_KEY",
+        "GITEA_S3_ACCESS_KEY",
+        "GITEA_S3_SECRET_KEY",
+        "GITEA_CASDOOR_CLIENT_ID",
+        "GITEA_CASDOOR_CLIENT_SECRET",
+    ]
+    for name in ("GITEA_CASDOOR_CLIENT_ID", "GITEA_CASDOOR_CLIENT_SECRET"):
+        assert specs[name].owner == "gitea"
+        assert specs[name].sensitive is True
+        assert specs[name].target_services == ("wizard-stack-gitea",)
+        assert specs[name].source == f"casdoor-client-{name.lower()}"
+    assert specs["GITEA_CASDOOR_CLIENT_ID"].value == "gitea-casdoor-client-id"
+    assert specs["GITEA_CASDOOR_CLIENT_SECRET"].value == "gitea-casdoor-client-secret"
+    # An explicit empty map is the same render as no map at all.
+    assert _render(oidc_values={}).compose_file == _render().compose_file
+
+
+def test_gitea_backend_rereads_the_seed_document_mid_pass(tmp_path: Path) -> None:
+    # Fresh installs build the backend before the shared-core phase seeds;
+    # the empty build-time map is re-read from state at render time (same
+    # mid-pass convergence as the coder backend and the provisioner docs).
+    backend = DokployGiteaBackend(
+        api_url="https://127.0.0.1:3000",
+        api_key="key",
+        stack_name="wizard-stack",
+        hostname="gitea.example.com",
+        admin_email="clayton@example.com",
+        admin_password="StackPw!23",
+        postgres_service_name="wizard-stack-shared-postgres",
+        postgres=_gitea_desired_state().shared_core.allocations[0].postgres,
+        s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+        s3_internal_host="wizard-stack-s3.internal",
+        s3_access_key="ak",
+        s3_secret_key="sk",
+        casdoor_hostname="auth.example.com",
+        state_dir=tmp_path,
+    )
+
+    assert backend._federated_oidc_values() == {}
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-09T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="gitea",
+                    app_name="app-gitea",
+                    client_id="gid",
+                    client_secret="gsecret",
+                    redirect_uris=("https://gitea.example.com/user/oauth2/casdoor/callback",),
+                ),
+            ),
+        ),
+    )
+
+    assert backend._federated_oidc_values() == {
+        **_gitea_oidc_values(),
+        "GITEA__openid-connect__casdoor__CLIENT_ID": "gid",
+        "GITEA__openid-connect__casdoor__CLIENT_SECRET": "gsecret",
+    }
 
 
 # -- Dokploy backend: bucket provisioning ---------------------------------------

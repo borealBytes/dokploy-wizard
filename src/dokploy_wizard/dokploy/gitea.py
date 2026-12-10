@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -140,6 +141,17 @@ class DokployGiteaBackend:
         admin_email: str = "",
         admin_password: str = "",
         bucket: str = GITEA_BUCKET,
+        # ADR 0020 rung F: synthesized Casdoor OIDC env values for this
+        # surface (casdoor/clients.federated_surface_values). Empty is the
+        # local-only render — and empty at construction is the NORMAL fresh-
+        # install case, because the seed lane runs mid-pass inside shared-core
+        # (which applies before every pack): the map is re-read from the state
+        # directory at compose render time, so the flip bakes in the same pass
+        # that seeds (same pattern as the coder backend's provisioner docs).
+        oidc_env: Mapping[str, str] | None = None,
+        # The shared-core casdoor plan's hostname ("" = not planned), needed
+        # by that re-read.
+        casdoor_hostname: str = "",
         state_dir: Path = Path(".dokploy-wizard-state"),
         client: DokployGiteaApi | None = None,
         s3_client: object | None = None,
@@ -159,6 +171,8 @@ class DokployGiteaBackend:
         self._admin_email = admin_email
         self._admin_password = admin_password
         self._bucket = bucket
+        self._oidc_env = dict(oidc_env or {})
+        self._casdoor_hostname = casdoor_hostname
         self._secret_key_secret_ref = _secret_key_secret_ref(stack_name)
         self._state_dir = state_dir
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
@@ -681,6 +695,27 @@ class DokployGiteaBackend:
 
     # -- compose application ----------------------------------------------------
 
+    def _federated_oidc_values(self) -> Mapping[str, str]:
+        """The Casdoor provider env block, re-reading state when needed.
+
+        Same mid-run convergence as the coder backend: lifecycle builds the
+        backend before the shared-core phase seeds, so an empty build-time
+        map is re-read from the state directory at compose render time. The
+        root domain only feeds Coder's email-domain pin, so the re-read of
+        this surface passes it empty.
+        """
+        if not self._oidc_env:
+            from dokploy_wizard.casdoor.clients import federated_surface_values
+
+            self._oidc_env = federated_surface_values(
+                self._state_dir,
+                casdoor_planned=self._casdoor_hostname != "",
+                casdoor_hostname=self._casdoor_hostname,
+                root_domain="",
+                enabled_packs=("gitea",),
+            )
+        return self._oidc_env
+
     def _find_compose_locator(self) -> _ComposeLocator | None:
         if self._applied_locator is not None:
             return self._applied_locator
@@ -717,6 +752,7 @@ class DokployGiteaBackend:
             smtp_host=self._smtp_host,
             smtp_port=self._smtp_port,
             smtp_from_address=self._smtp_from_address,
+            oidc_values=self._federated_oidc_values(),
         )
         try:
             if self._applied_locator is not None:
@@ -1019,7 +1055,17 @@ def _render_compose_file(
     smtp_host: str | None = None,
     smtp_port: int | None = None,
     smtp_from_address: str | None = None,
+    oidc_values: Mapping[str, str] | None = None,
 ) -> RenderedCompose:
+    # ADR 0020 rung F: the Casdoor provider block. Lazy import: the casdoor
+    # package's seed_config imports dokploy.coder, so dokploy modules keep
+    # casdoor off their import tail (planner doctrine).
+    from dokploy_wizard.casdoor.clients import (
+        GITEA_OIDC_ENV_ORDER,
+        GITEA_OIDC_PLACEHOLDER_NAMES,
+        GITEA_OIDC_SENSITIVE_KEYS,
+    )
+
     service_name = _service_name(stack_name)
     data_name = _data_name(stack_name)
     health_url = _health_url(hostname)
@@ -1045,6 +1091,41 @@ def _render_compose_file(
         ]
     else:
         mailer_lines = ["      GITEA__mailer__ENABLED: 'false'\n"]
+    # ADR 0020 rung F: the Casdoor openid-connect provider block. Empty is
+    # the local-only render (casdoor off, or a pre-seed box): the exact
+    # compose every Gitea had before the flip. The secret pair follows the
+    # GITEA_DB_PASSWORD pattern — the env-to-ini key itself carries a hyphen
+    # (`openid-connect`), which is not a valid compose interpolation name,
+    # so the Dokploy env payload rides the neutral GITEA_CASDOOR_* names and
+    # the GITEA__ line interpolates from them. The subsection is deliberately
+    # lowercase `casdoor`: it is the provider name in the callback path,
+    # /user/oauth2/casdoor/callback, matching the URI the seed lane
+    # registered. First-measure (F-checklist): grep the materialized [section
+    # name] in app.ini inside the container — if Gitea capitalizes sections
+    # the callback spelling shifts and the seed-registered URI needs the
+    # reconciliation note; we do not guess it here.
+    oidc = oidc_values or {}
+    oidc_lines: list[str] = []
+    oidc_specs: list[DokployEnvSpec] = []
+    for key in GITEA_OIDC_ENV_ORDER:
+        value = oidc.get(key, "")
+        if value == "":
+            continue
+        if key in GITEA_OIDC_SENSITIVE_KEYS:
+            placeholder = GITEA_OIDC_PLACEHOLDER_NAMES[key]
+            oidc_lines.append(f'      {placeholder}: "{_required_placeholder(placeholder)}"\n')
+            oidc_lines.append(f'      {key}: "{_required_placeholder(placeholder)}"\n')
+            oidc_specs.append(
+                _gitea_env_spec(
+                    name=placeholder,
+                    value=value,
+                    target_services=(service_name,),
+                    source=f"casdoor-client-{placeholder.lower()}",
+                )
+            )
+        else:
+            # Endpoint, claim mapping, and the button text are public.
+            oidc_lines.append(f"      {key}: {_yaml_quote(value)}\n")
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
@@ -1100,7 +1181,7 @@ def _render_compose_file(
         f"      GITEA__storage.minio__MINIO_ACCESS_KEY_ID: \"{_required_placeholder(s3_access_env)}\"\n"
         f"      {s3_secret_env}: \"{_required_placeholder(s3_secret_env)}\"\n"
         f"      GITEA__storage.minio__MINIO_SECRET_ACCESS_KEY: \"{_required_placeholder(s3_secret_env)}\"\n"
-        + "".join(mailer_lines) +
+        + "".join(mailer_lines) + "".join(oidc_lines) +
         "    labels:\n"
         '      traefik.enable: "true"\n'
         f'      traefik.http.routers.{service_name}.entrypoints: "websecure"\n'
@@ -1161,6 +1242,7 @@ def _render_compose_file(
                 target_services=(service_name,),
                 source="gitea-s3-secret-key",
             ),
+            *oidc_specs,
         ),
     )
 

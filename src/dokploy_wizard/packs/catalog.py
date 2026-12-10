@@ -180,7 +180,23 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
                 env_key="GITEA_SUBDOMAIN",
             ),
         ),
-        mutable_env_keys=(),
+        # ADR 0020 rung F: the Casdoor openid-connect provider block. Values
+        # are synthesized from the seed-lane state document (never operator
+        # env), and the spellings are pinned to casdoor/clients constants by
+        # a contract test. Listed as mutable so a hand-edited override maps to
+        # the gitea phase in the modify classifier and the specs surface in
+        # the inspect-state env view.
+        mutable_env_keys=(
+            "GITEA__openid-connect__casdoor__ENDPOINT",
+            "GITEA__openid-connect__casdoor__CLIENT_ID",
+            "GITEA__openid-connect__casdoor__CLIENT_SECRET",
+            "GITEA__openid-connect__casdoor__SCOPES",
+            "GITEA__openid-connect__casdoor__USERNAME",
+            "GITEA__openid-connect__casdoor__EMAIL",
+            "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
+            "GITEA__openid-connect__casdoor__AUTO_PROVISION",
+            "GITEA__openid-connect__casdoor__BUTTON_TEXT",
+        ),
         mutable_resource_keys=(),
         enabled_features=(),
         # Rootless image, repos on the data volume, LFS/attachments in the
@@ -232,6 +248,17 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
             "NVIDIA_BASE_URL",
             "OPENCODE_GO_API_KEY",
             "OPENCODE_GO_BASE_URL",
+            # ADR 0020 rung F: the Casdoor OIDC block (issuer, email-domain
+            # pin, client pair, scopes, button text). Synthesized from the
+            # seed-lane state document; spellings contract-tested against
+            # casdoor/clients. Mutable so a hand-edit re-runs the coder lane
+            # and the specs surface in the inspect-state env view.
+            "CODER_OIDC_ISSUER_URL",
+            "CODER_OIDC_EMAIL_DOMAIN",
+            "CODER_OIDC_CLIENT_ID",
+            "CODER_OIDC_CLIENT_SECRET",
+            "CODER_OIDC_SCOPES",
+            "CODER_OIDC_SIGN_IN_TEXT",
         ),
         mutable_resource_keys=(),
         enabled_features=(),

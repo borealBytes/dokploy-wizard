@@ -15,6 +15,7 @@ from dokploy_wizard.core.planner import build_shared_core_plan
 from dokploy_wizard.dokploy.cloudflared import _render_compose_file as render_cloudflared_compose
 from dokploy_wizard.dokploy.coder import _render_compose_file as render_coder_compose
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, RenderedCompose
+from dokploy_wizard.dokploy.gitea import _render_compose_file as render_gitea_compose
 from dokploy_wizard.dokploy.seaweedfs import _render_compose_file as render_seaweedfs_compose
 from dokploy_wizard.dokploy.shared_core import _render_compose_file as render_shared_core_compose
 from dokploy_wizard.state.models import LiteLLMGeneratedKeys
@@ -83,6 +84,33 @@ _SENTINEL_SECRETS = (
         ),
         expected_owner="docuseal",
         expected_target_services=("wizard-stack-docuseal",),
+    ),
+    # ADR 0020 rung F: the Casdoor-issued client pairs must never reach the
+    # compose text raw — the client ID rides the placeholder channel too, so
+    # an adoption-time rotation stays invisible in the public artifact.
+    _SentinelSecret(
+        key="CODER_OIDC_CLIENT_ID",
+        value="SECRET_TEST_CODER_OIDC_CLIENT_ID_VALUE",
+        expected_owner="coder-oidc",
+        expected_target_services=("wizard-stack-coder",),
+    ),
+    _SentinelSecret(
+        key="CODER_OIDC_CLIENT_SECRET",
+        value="SECRET_TEST_CODER_OIDC_CLIENT_SECRET_VALUE",
+        expected_owner="coder-oidc",
+        expected_target_services=("wizard-stack-coder",),
+    ),
+    _SentinelSecret(
+        key="GITEA_CASDOOR_CLIENT_ID",
+        value="SECRET_TEST_GITEA_CASDOOR_CLIENT_ID_VALUE",
+        expected_owner="gitea-oidc",
+        expected_target_services=("wizard-stack-gitea",),
+    ),
+    _SentinelSecret(
+        key="GITEA_CASDOOR_CLIENT_SECRET",
+        value="SECRET_TEST_GITEA_CASDOOR_CLIENT_SECRET_VALUE",
+        expected_owner="gitea-oidc",
+        expected_target_services=("wizard-stack-gitea",),
     ),
 )
 
@@ -171,6 +199,59 @@ def _representative_artifacts() -> tuple[_RenderedArtifact, ...]:
                 wildcard_hostname="*.coder.example.com",
                 postgres_service_name="wizard-stack-shared-postgres",
                 postgres=_postgres_allocation("coder"),
+            ),
+        ),
+        # ADR 0020 rung F: the same two surfaces WITH the Casdoor-seeded OIDC
+        # block — the placeholder channel must hold for the client pair too.
+        _artifact_from_rendered(
+            owner="coder-oidc",
+            service_names=("wizard-stack-coder",),
+            rendered=render_coder_compose(
+                stack_name="wizard-stack",
+                hostname="coder.example.com",
+                wildcard_hostname="*.coder.example.com",
+                postgres_service_name="wizard-stack-shared-postgres",
+                postgres=_postgres_allocation("coder"),
+                oidc_values={
+                    "CODER_OIDC_ISSUER_URL": "https://auth.example.com",
+                    "CODER_OIDC_EMAIL_DOMAIN": "example.com",
+                    "CODER_OIDC_CLIENT_ID": "SECRET_TEST_CODER_OIDC_CLIENT_ID_VALUE",
+                    "CODER_OIDC_CLIENT_SECRET": "SECRET_TEST_CODER_OIDC_CLIENT_SECRET_VALUE",
+                    "CODER_OIDC_SCOPES": "openid,profile,email",
+                    "CODER_OIDC_SIGN_IN_TEXT": "Sign in with Casdoor",
+                },
+            ),
+        ),
+        _artifact_from_rendered(
+            owner="gitea-oidc",
+            service_names=("wizard-stack-gitea",),
+            rendered=render_gitea_compose(
+                stack_name="wizard-stack",
+                hostname="gitea.example.com",
+                postgres_service_name="wizard-stack-shared-postgres",
+                postgres=_postgres_allocation("gitea"),
+                s3_endpoint_url="http://wizard-stack-seaweedfs:8333",
+                bucket="gitea",
+                s3_access_key="seaweed-access",
+                s3_secret_key="SECRET_TEST_SEAWEEDFS_SECRET_VALUE",
+                secret_key_secret_ref="wizard-stack-gitea-secret-key",
+                oidc_values={
+                    "GITEA__openid-connect__casdoor__ENDPOINT": (
+                        "https://auth.example.com/.well-known/openid-configuration"
+                    ),
+                    "GITEA__openid-connect__casdoor__CLIENT_ID": (
+                        "SECRET_TEST_GITEA_CASDOOR_CLIENT_ID_VALUE"
+                    ),
+                    "GITEA__openid-connect__casdoor__CLIENT_SECRET": (
+                        "SECRET_TEST_GITEA_CASDOOR_CLIENT_SECRET_VALUE"
+                    ),
+                    "GITEA__openid-connect__casdoor__SCOPES": "openid profile email",
+                    "GITEA__openid-connect__casdoor__USERNAME": "preferred_username",
+                    "GITEA__openid-connect__casdoor__EMAIL": "email",
+                    "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL": "true",
+                    "GITEA__openid-connect__casdoor__AUTO_PROVISION": "true",
+                    "GITEA__openid-connect__casdoor__BUTTON_TEXT": "Sign in with Casdoor",
+                },
             ),
         ),
         _artifact_from_rendered(

@@ -80,6 +80,14 @@ def test_catalog_exposes_expected_pack_metadata() -> None:
         "OUTBOUND_SMTP_HOSTNAME",
         "OUTBOUND_SMTP_FROM_ADDRESS",
     )
+    # ADR 0020 rung F: the Casdoor OIDC flip values are pack-mutable on both
+    # federated surfaces (synthesized from the seed-lane document; exact
+    # spellings contract-tested in test_casdoor_clients.py).
+    assert "CODER_OIDC_ISSUER_URL" in get_pack_definition("coder").mutable_env_keys
+    assert "CODER_OIDC_CLIENT_SECRET" in get_pack_definition("coder").mutable_env_keys
+    assert "GITEA__openid-connect__casdoor__ENDPOINT" in (
+        get_pack_definition("gitea").mutable_env_keys
+    )
 
 
 def test_pack_env_metadata_covers_catalog_and_explicit_classifications() -> None:
@@ -192,6 +200,57 @@ def test_pack_env_specs_use_redaction_classification_and_target_services() -> No
     assert mail_hostname.sensitive is False
     assert mail_hostname.owner == "shared-mail-relay"
     assert mail_hostname.target_services == ("wizard-stack-shared-postfix",)
+
+
+def test_pack_env_specs_surface_the_casdoor_oidc_flip_values() -> None:
+    # ADR 0020 rung F: when the caller merges the seed-lane values (the
+    # cli-side chokepoint), the env-spec view carries the OIDC block: the
+    # pair is sensitive, every line targets its own pack's service, and the
+    # hyphenated Gitea keys surface under the placeholder names the compose
+    # renderer actually emits.
+    specs = build_pack_env_specs(
+        "wizard-stack",
+        ("coder", "gitea", "seaweedfs"),
+        {
+            "CODER_OIDC_ISSUER_URL": "https://auth.example.com",
+            "CODER_OIDC_EMAIL_DOMAIN": "example.com",
+            "CODER_OIDC_CLIENT_ID": "cid",
+            "CODER_OIDC_CLIENT_SECRET": "csecret",
+            "CODER_OIDC_SCOPES": "openid,profile,email",
+            "CODER_OIDC_SIGN_IN_TEXT": "Sign in with Casdoor",
+            "GITEA__openid-connect__casdoor__ENDPOINT": (
+                "https://auth.example.com/.well-known/openid-configuration"
+            ),
+            "GITEA__openid-connect__casdoor__CLIENT_ID": "gid",
+            "GITEA__openid-connect__casdoor__CLIENT_SECRET": "gsecret",
+            "GITEA__openid-connect__casdoor__BUTTON_TEXT": "Sign in with Casdoor",
+        },
+    )
+    specs_by_name = {spec.name: spec for spec in specs}
+
+    issuer = specs_by_name["CODER_OIDC_ISSUER_URL"]
+    assert issuer.sensitive is False
+    assert issuer.owner == "coder"
+    assert issuer.target_services == ("wizard-stack-coder",)
+    assert issuer.placeholder is None
+    assert specs_by_name["CODER_OIDC_CLIENT_ID"].sensitive is True
+    assert specs_by_name["CODER_OIDC_CLIENT_SECRET"].sensitive is True
+    assert specs_by_name["CODER_OIDC_CLIENT_SECRET"].owner == "coder"
+
+    endpoint = specs_by_name["GITEA__openid-connect__casdoor__ENDPOINT"]
+    assert endpoint.sensitive is False
+    assert endpoint.owner == "gitea"
+    assert endpoint.target_services == ("wizard-stack-gitea",)
+    gitea_id = specs_by_name["GITEA_CASDOOR_CLIENT_ID"]
+    assert gitea_id.sensitive is True
+    assert gitea_id.value == "gid"
+    assert gitea_id.target_services == ("wizard-stack-gitea",)
+    assert specs_by_name["GITEA_CASDOOR_CLIENT_SECRET"].sensitive is True
+
+    # Pre-seed (values absent): the view stays exactly the local-only shape —
+    # no OIDC keys materialize out of nowhere.
+    pre_seed = build_pack_env_specs("wizard-stack", ("coder", "gitea"), {})
+    assert all("OIDC" not in spec.name and "casdoor" not in spec.name.lower() for spec in pre_seed)
 
 
 def test_resolver_keeps_explicit_selection_separate_from_expanded_packs() -> None:

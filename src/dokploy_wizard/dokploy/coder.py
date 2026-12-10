@@ -145,6 +145,18 @@ class DokployCoderBackend:
         filex_hostname: str = "",
         filex_shared_folders: str = "",
         workspace_sudo_password: bool = False,
+        # ADR 0020 rung F: synthesized Casdoor OIDC env values for this
+        # surface (casdoor/clients.federated_surface_values). Empty is the
+        # local-only render — and empty at construction is the NORMAL fresh-
+        # install case, because the seed lane runs mid-pass inside shared-core
+        # (which applies before every pack): like the FileX/Gitea provisioner
+        # documents above, the map is re-read from the state directory at
+        # compose render time, so the flip bakes in the same pass that seeds.
+        oidc_env: Mapping[str, str] | None = None,
+        # The shared-core casdoor plan's hostname ("" = not planned) and the
+        # stack root domain — the inputs the render-time re-read needs.
+        casdoor_hostname: str = "",
+        root_domain: str = "",
         litellm_admin_api: LiteLLMAdminApi | None = None,
         state_dir: Path = Path(".dokploy-wizard-state"),
         client: DokployCoderApi | None = None,
@@ -207,6 +219,9 @@ class DokployCoderBackend:
         # stack password anywhere in the bake; on bakes it once so the boot
         # lane can chpasswd + flip sudoers and pipe the value it holds.
         self._workspace_sudo_password = bool(workspace_sudo_password)
+        self._oidc_env = dict(oidc_env or {})
+        self._casdoor_hostname = casdoor_hostname
+        self._root_domain = root_domain
         self._litellm_admin_api = litellm_admin_api
         self._state_dir = state_dir
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
@@ -217,6 +232,28 @@ class DokployCoderBackend:
         # harvest before any apply reads as "nothing claimed", not an
         # AttributeError.
         self._apply_time_owned_resources: list[OwnedResource] = []
+
+    def _federated_oidc_values(self) -> Mapping[str, str]:
+        """The Casdoor OIDC env block to render, re-reading state when needed.
+
+        Same mid-run convergence as the FileX/Gitea provisioner documents:
+        lifecycle builds backends up front, but on a fresh install the seed
+        lane only writes casdoor-clients.json later, inside the shared-core
+        phase. An empty build-time map is therefore re-read from the state
+        directory at compose render time, so the same process bakes the flip;
+        a box that never federates keeps rendering the pre-ADR-0020 compose.
+        """
+        if not self._oidc_env:
+            from dokploy_wizard.casdoor.clients import federated_surface_values
+
+            self._oidc_env = federated_surface_values(
+                self._state_dir,
+                casdoor_planned=self._casdoor_hostname != "",
+                casdoor_hostname=self._casdoor_hostname,
+                root_domain=self._root_domain,
+                enabled_packs=("coder",),
+            )
+        return self._oidc_env
 
     def _filex_provisioner_state(self) -> FilexProvisionerState | None:
         """The provisioner record to bake, re-reading state when needed.
@@ -763,6 +800,7 @@ class DokployCoderBackend:
             wildcard_hostname=self._wildcard_hostname,
             postgres_service_name=self._postgres_service_name,
             postgres=self._postgres,
+            oidc_values=self._federated_oidc_values(),
         )
         try:
             if self._applied_locator is not None:
@@ -1102,7 +1140,13 @@ def _render_compose_file(
     wildcard_hostname: str,
     postgres_service_name: str,
     postgres: SharedPostgresAllocation,
+    oidc_values: Mapping[str, str] | None = None,
 ) -> RenderedCompose:
+    # ADR 0020 rung F: the Casdoor OIDC block. Imported lazily because the
+    # casdoor package's seed_config imports this module — the same doctrine
+    # as the planner's deferred shared-core import.
+    from dokploy_wizard.casdoor.clients import CODER_OIDC_ENV_ORDER, CODER_OIDC_SENSITIVE_KEYS
+
     service_name = _service_name(stack_name)
     data_name = _data_name(stack_name)
     shared_network = _shared_network_name(stack_name)
@@ -1113,6 +1157,32 @@ def _render_compose_file(
         f"postgres://{postgres.user_name}:change-me@{postgres_service_name}:5432/"
         f"{postgres.database_name}?sslmode=disable"
     )
+    # Empty (or absent) is the local-only render: casdoor off, or pre-seed —
+    # exactly the byte-for-byte compose every box had before ADR 0020.
+    oidc = oidc_values or {}
+    oidc_lines: list[str] = []
+    oidc_specs: list[DokployEnvSpec] = []
+    for key in CODER_OIDC_ENV_ORDER:
+        value = oidc.get(key, "")
+        if value == "":
+            continue
+        if key in CODER_OIDC_SENSITIVE_KEYS:
+            # Rung C eviction doctrine: the client credentials are secrets, so
+            # the compose text carries the placeholder and the Dokploy env
+            # spec (owner: the coder lane) carries the value — the same
+            # contract CODER_PG_CONNECTION_URL ships on.
+            oidc_lines.append(f'      {key}: "{_required_placeholder(key)}"\n')
+            oidc_specs.append(
+                _coder_env_spec(
+                    name=key,
+                    value=value,
+                    target_services=(service_name,),
+                    source=f"casdoor-client-{key.lower()}",
+                )
+            )
+        else:
+            # Issuer, email domain, scopes, and the button text are public.
+            oidc_lines.append(f"      {key}: {_yaml_quote(value)}\n")
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
@@ -1128,6 +1198,7 @@ def _render_compose_file(
         f"      CODER_PROXY_TRUSTED_HEADERS: {_yaml_quote('X-Forwarded-For')}\n"
         f"      CODER_PROXY_TRUSTED_ORIGINS: {_yaml_quote('10.0.0.0/8,172.16.0.0/12,192.168.0.0/16')}\n"
         f"      CODER_CACHE_DIRECTORY: {_yaml_quote('/home/coder/.cache')}\n"
+        + "".join(oidc_lines) +
         "    labels:\n"
         '      traefik.enable: "true"\n'
         f'      traefik.http.routers.{service_name}.entrypoints: "websecure"\n'
@@ -1173,6 +1244,7 @@ def _render_compose_file(
                 target_services=(service_name,),
                 source="coder-postgres-url",
             ),
+            *oidc_specs,
         ),
     )
 

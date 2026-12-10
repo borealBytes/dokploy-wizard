@@ -10,7 +10,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -28,7 +28,9 @@ from dokploy_wizard.state import (
     RawEnvInput,
     resolve_desired_state,
     write_applied_checkpoint,
+    write_casdoor_clients,
 )
+from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
 
 from .fake_dokploy import FakeDokployApiClient
 
@@ -510,6 +512,171 @@ def test_render_coder_compose_includes_root_and_wildcard_routes() -> None:
         )
         == 1
     )
+    # ADR 0020 rung F: no casdoor values means NO OIDC lines at all — the
+    # local-only render is byte-for-byte the pre-identity-provider compose.
+    assert "CODER_OIDC" not in compose
+    assert len(rendered.env_specs) == 1
+
+
+def _render_coder_compose(**overrides: object) -> Any:
+    kwargs: dict[str, object] = {
+        "stack_name": "wizard-stack",
+        "hostname": "coder.example.com",
+        "wildcard_hostname": "*.coder.example.com",
+        "postgres_service_name": "wizard-stack-shared-postgres",
+        "postgres": SharedPostgresAllocation(
+            database_name="wizard_stack_coder",
+            user_name="wizard_stack_coder",
+            password_secret_ref="wizard-stack-coder-postgres-password",
+        ),
+    }
+    kwargs.update(overrides)
+    return _render_compose_file(**kwargs)
+
+
+def _coder_oidc_values() -> dict[str, str]:
+    return {
+        "CODER_OIDC_ISSUER_URL": "https://auth.example.com",
+        "CODER_OIDC_EMAIL_DOMAIN": "example.com",
+        "CODER_OIDC_CLIENT_ID": "casdoor-client-id",
+        "CODER_OIDC_CLIENT_SECRET": "casdoor-client-secret",
+        "CODER_OIDC_SCOPES": "openid,profile,email",
+        "CODER_OIDC_SIGN_IN_TEXT": "Sign in with Casdoor",
+    }
+
+
+def test_render_coder_compose_bakes_the_casdoor_oidc_block() -> None:
+    # ADR 0020 rung F: with the seed-issued client in hand the surface offers
+    # "Sign in with Casdoor" — public lines literal, the client pair behind
+    # required placeholders with coder-owned env specs (rung C eviction
+    # doctrine), exactly like CODER_PG_CONNECTION_URL.
+    rendered = _render_coder_compose(oidc_values=_coder_oidc_values())
+    compose = rendered.compose_file
+
+    assert 'CODER_OIDC_ISSUER_URL: "https://auth.example.com"' in compose
+    assert 'CODER_OIDC_EMAIL_DOMAIN: "example.com"' in compose
+    assert 'CODER_OIDC_SCOPES: "openid,profile,email"' in compose
+    assert 'CODER_OIDC_SIGN_IN_TEXT: "Sign in with Casdoor"' in compose
+    assert (
+        'CODER_OIDC_CLIENT_ID: "${CODER_OIDC_CLIENT_ID:?CODER_OIDC_CLIENT_ID is required}"'
+        in compose
+    )
+    assert (
+        'CODER_OIDC_CLIENT_SECRET: '
+        '"${CODER_OIDC_CLIENT_SECRET:?CODER_OIDC_CLIENT_SECRET is required}"' in compose
+    )
+    # Secrets never appear as raw compose scalars...
+    assert "casdoor-client-id" not in compose
+    assert "casdoor-client-secret" not in compose
+    # ...and the pair carries through Dokploy env specs on the coder service.
+    specs = {spec.name: spec for spec in rendered.env_specs}
+    assert list(specs) == [
+        "CODER_PG_CONNECTION_URL",
+        "CODER_OIDC_CLIENT_ID",
+        "CODER_OIDC_CLIENT_SECRET",
+    ]
+    assert specs["CODER_OIDC_CLIENT_ID"].value == "casdoor-client-id"
+    assert specs["CODER_OIDC_CLIENT_SECRET"].value == "casdoor-client-secret"
+    for name in ("CODER_OIDC_CLIENT_ID", "CODER_OIDC_CLIENT_SECRET"):
+        assert specs[name].owner == "coder"
+        assert specs[name].sensitive is True
+        assert specs[name].target_services == ("wizard-stack-coder",)
+        assert specs[name].source == f"casdoor-client-{name.lower()}"
+    # Local password auth STAYS: the break-glass anchor is never disabled,
+    # and email-verified trust is the box first-measure, not a guess.
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in compose
+    assert "CODER_OIDC_IGNORE_EMAIL_VERIFIED" not in compose
+    # An explicit empty map is the same render as no map at all.
+    assert _render_coder_compose(oidc_values={}).compose_file == _render_coder_compose().compose_file
+
+
+def test_coder_backend_rereads_the_seed_document_mid_pass(tmp_path: Path) -> None:
+    # Fresh installs build every backend before the shared-core phase seeds,
+    # so an empty build-time map must be re-read from state at render time —
+    # same mid-pass convergence the FileX/Gitea provisioner documents ship.
+    backend = DokployCoderBackend(
+        api_url="https://dokploy.example.com/api",
+        api_key="key-123",
+        stack_name="wizard-stack",
+        hostname="coder.example.com",
+        wildcard_hostname="*.coder.example.com",
+        admin_email="admin@example.com",
+        admin_password="ChangeMeSoon",
+        postgres_service_name="wizard-stack-shared-postgres",
+        postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_coder",
+            user_name="wizard_stack_coder",
+            password_secret_ref="wizard-stack-coder-postgres-password",
+        ),
+        casdoor_hostname="auth.example.com",
+        root_domain="example.com",
+        state_dir=tmp_path,
+        client=cast(DokployCoderApi, object()),
+    )
+
+    assert backend._federated_oidc_values() == {}
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-09T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="coder",
+                    app_name="app-coder",
+                    client_id="cid",
+                    client_secret="csecret",
+                    redirect_uris=("https://coder.example.com/api/v2/users/oidc/callback",),
+                ),
+            ),
+        ),
+    )
+
+    assert backend._federated_oidc_values() == {
+        **_coder_oidc_values(),
+        "CODER_OIDC_CLIENT_ID": "cid",
+        "CODER_OIDC_CLIENT_SECRET": "csecret",
+    }
+
+
+def test_coder_backend_stays_local_when_casdoor_is_not_planned(tmp_path: Path) -> None:
+    # The opt-out gate lives in the plan, not the document: even with issued
+    # clients on disk, a box without the casdoor plan renders local-only.
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-09T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="coder",
+                    app_name="app-coder",
+                    client_id="cid",
+                    client_secret="csecret",
+                    redirect_uris=(),
+                ),
+            ),
+        ),
+    )
+    backend = DokployCoderBackend(
+        api_url="https://dokploy.example.com/api",
+        api_key="key-123",
+        stack_name="wizard-stack",
+        hostname="coder.example.com",
+        wildcard_hostname="*.coder.example.com",
+        admin_email="admin@example.com",
+        admin_password="ChangeMeSoon",
+        postgres_service_name="wizard-stack-shared-postgres",
+        postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_coder",
+            user_name="wizard_stack_coder",
+            password_secret_ref="wizard-stack-coder-postgres-password",
+        ),
+        state_dir=tmp_path,
+        client=cast(DokployCoderApi, object()),
+    )
+
+    assert backend._federated_oidc_values() == {}
 
 
 

@@ -1,0 +1,182 @@
+# ruff: noqa: E501
+"""ADR 0020 rung F: the surface OIDC flip contract (casdoor/clients.py).
+
+Two jobs. First, behavior: federated_surface_values emits a surface's OIDC
+env values ONLY when the box plans casdoor AND the seed lane issued that
+surface's client — every other combination renders exactly as the stack did
+before the identity provider existed. Second, the literal-pin: the pack
+catalog, pack env metadata, and the drift classifier spell the env keys as
+literals (import cycles keep them out of reach of casdoor.clients), so a
+contract test pins those literals to the constants the seed reader owns.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from dokploy_wizard.casdoor.clients import (
+    CODER_OIDC_ENV_ORDER,
+    CODER_OIDC_SENSITIVE_KEYS,
+    GITEA_OIDC_ENV_ORDER,
+    GITEA_OIDC_PLACEHOLDER_NAMES,
+    GITEA_OIDC_SENSITIVE_KEYS,
+    federated_surface_values,
+)
+from dokploy_wizard.lifecycle.changes import (
+    _CODER_RUNTIME_ENV_KEYS,
+    _FEDERATED_PACK_PHASES,
+    _GITEA_FEDERATED_ENV_KEYS,
+)
+from dokploy_wizard.packs.catalog import get_pack_definition
+from dokploy_wizard.packs.env_metadata import get_pack_env_metadata
+from dokploy_wizard.state import write_casdoor_clients
+from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
+
+_STATE_NOW = "2026-12-09T00:00:00+00:00"
+
+
+def _record(surface: str, *, client_id: str, client_secret: str) -> CasdoorClientRecord:
+    return CasdoorClientRecord(
+        surface=surface,
+        app_name=f"app-{surface}",
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uris=(f"https://{surface}.example.com/callback",),
+    )
+
+
+def _seed(
+    state_dir: Path, *records: CasdoorClientRecord, fingerprint: str | None = "ab12"
+) -> None:
+    write_casdoor_clients(
+        state_dir,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at=_STATE_NOW,
+            clients=tuple(records),
+            cert_fingerprint=fingerprint,
+        ),
+    )
+
+
+def _values(state_dir: Path, **overrides: Any) -> dict[str, str]:
+    kwargs: dict[str, Any] = {
+        "casdoor_planned": True,
+        "casdoor_hostname": "auth.example.com",
+        "root_domain": "example.com",
+        "enabled_packs": ("coder", "gitea"),
+    }
+    kwargs.update(overrides)
+    return federated_surface_values(state_dir, **kwargs)
+
+
+# --- behavior ----------------------------------------------------------------
+
+
+def test_casdoor_off_never_federates_even_with_a_stale_document(tmp_path: Path) -> None:
+    # An opted-out box keeps its old clients document in state; the plan gate,
+    # not the document, is what holds the flip off.
+    _seed(
+        tmp_path,
+        _record("coder", client_id="cid", client_secret="csecret"),
+        _record("gitea", client_id="gid", client_secret="gsecret"),
+    )
+
+    assert _values(tmp_path, casdoor_planned=False) == {}
+    # The hostname is the plan's only source: no plan, no lie.
+    assert _values(tmp_path, casdoor_planned=True, casdoor_hostname="") == {}
+
+
+def test_pre_seed_box_emits_nothing(tmp_path: Path) -> None:
+    # The normal fresh-install moment: casdoor is planned, the seed lane has
+    # not run yet (shared-core applies before packs), so every pack renders
+    # local-only until the document appears — mid-pass or on the next modify.
+    assert _values(tmp_path) == {}
+
+
+def test_federated_box_emits_both_surfaces_exactly(tmp_path: Path) -> None:
+    _seed(
+        tmp_path,
+        _record("coder", client_id="cid", client_secret="csecret"),
+        _record("gitea", client_id="gid", client_secret="gsecret"),
+    )
+
+    assert _values(tmp_path) == {
+        "CODER_OIDC_ISSUER_URL": "https://auth.example.com",
+        "CODER_OIDC_EMAIL_DOMAIN": "example.com",
+        "CODER_OIDC_CLIENT_ID": "cid",
+        "CODER_OIDC_CLIENT_SECRET": "csecret",
+        "CODER_OIDC_SCOPES": "openid,profile,email",
+        "CODER_OIDC_SIGN_IN_TEXT": "Sign in with Casdoor",
+        "GITEA__openid-connect__casdoor__ENDPOINT": (
+            "https://auth.example.com/.well-known/openid-configuration"
+        ),
+        "GITEA__openid-connect__casdoor__CLIENT_ID": "gid",
+        "GITEA__openid-connect__casdoor__CLIENT_SECRET": "gsecret",
+        "GITEA__openid-connect__casdoor__SCOPES": "openid profile email",
+        "GITEA__openid-connect__casdoor__USERNAME": "preferred_username",
+        "GITEA__openid-connect__casdoor__EMAIL": "email",
+        "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL": "true",
+        "GITEA__openid-connect__casdoor__AUTO_PROVISION": "true",
+        "GITEA__openid-connect__casdoor__BUTTON_TEXT": "Sign in with Casdoor",
+    }
+
+
+def test_only_enabled_surfaces_are_emitted(tmp_path: Path) -> None:
+    _seed(
+        tmp_path,
+        _record("coder", client_id="cid", client_secret="csecret"),
+        _record("gitea", client_id="gid", client_secret="gsecret"),
+        _record("filex", client_id="fid", client_secret="fsecret"),
+    )
+
+    gitea_only = _values(tmp_path, enabled_packs=("gitea", "seaweedfs"))
+    assert all(key.startswith("GITEA__") for key in gitea_only)
+    assert set(gitea_only) == set(GITEA_OIDC_ENV_ORDER)
+    # FileX's SSO rides the identity-roster workstream and is emitted nowhere.
+    assert _values(tmp_path, enabled_packs=("filex",)) == {}
+
+
+def test_credentials_pass_through_verbatim_under_server_wins(tmp_path: Path) -> None:
+    # The document carries what Casdoor actually holds (adoption doctrine):
+    # whatever the server won, that exact string is what surfaces compose.
+    _seed(
+        tmp_path,
+        _record("coder", client_id="server-rotated-id", client_secret="server-rotated-secret"),
+    )
+
+    values = _values(tmp_path, enabled_packs=("coder",))
+    assert values["CODER_OIDC_CLIENT_ID"] == "server-rotated-id"
+    assert values["CODER_OIDC_CLIENT_SECRET"] == "server-rotated-secret"
+
+
+# --- literal-pin contract -----------------------------------------------------
+
+
+def test_catalog_spellings_match_the_clients_constants() -> None:
+    coder_keys = set(get_pack_definition("coder").mutable_env_keys)
+    assert set(CODER_OIDC_ENV_ORDER) <= coder_keys
+    assert set(get_pack_definition("gitea").mutable_env_keys) == set(GITEA_OIDC_ENV_ORDER)
+
+
+def test_env_metadata_coverage_and_sensitivity_match() -> None:
+    for key in CODER_OIDC_ENV_ORDER:
+        metadata = get_pack_env_metadata("coder", key)
+        assert metadata.sensitive is (key in CODER_OIDC_SENSITIVE_KEYS)
+        assert metadata.owner == "coder"
+        assert metadata.target_service_suffixes == ("coder",)
+    for key in GITEA_OIDC_ENV_ORDER:
+        metadata = get_pack_env_metadata("gitea", key)
+        assert metadata.sensitive is (key in GITEA_OIDC_SENSITIVE_KEYS)
+        assert metadata.owner == "gitea"
+        assert metadata.target_service_suffixes == ("gitea",)
+        # Hyphenated env-to-ini keys cannot be compose interpolation names;
+        # the view carries exactly the placeholder the renderer emits.
+        assert metadata.canonical_placeholder_name == GITEA_OIDC_PLACEHOLDER_NAMES.get(key, key)
+
+
+def test_classifier_folds_the_oidc_keys_to_their_pack_phases() -> None:
+    assert set(CODER_OIDC_ENV_ORDER) <= _CODER_RUNTIME_ENV_KEYS
+    assert _GITEA_FEDERATED_ENV_KEYS == set(GITEA_OIDC_ENV_ORDER)
+    assert _FEDERATED_PACK_PHASES == {"coder", "gitea", "filex"}

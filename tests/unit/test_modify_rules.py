@@ -676,6 +676,23 @@ def test_modify_uses_explicit_pack_mutable_env_contract() -> None:
         "AI_DEFAULT_MODEL",
         "AI_DEFAULT_MODEL_PATTERN",
         "AI_DEFAULT_PROVIDER",
+        # ADR 0020 rung F: the Casdoor OIDC blocks (synthesized from the
+        # seed-lane document; spellings contract-tested).
+        "CODER_OIDC_CLIENT_ID",
+        "CODER_OIDC_CLIENT_SECRET",
+        "CODER_OIDC_EMAIL_DOMAIN",
+        "CODER_OIDC_ISSUER_URL",
+        "CODER_OIDC_SCOPES",
+        "CODER_OIDC_SIGN_IN_TEXT",
+        "GITEA__openid-connect__casdoor__AUTO_PROVISION",
+        "GITEA__openid-connect__casdoor__BUTTON_TEXT",
+        "GITEA__openid-connect__casdoor__CLIENT_ID",
+        "GITEA__openid-connect__casdoor__CLIENT_SECRET",
+        "GITEA__openid-connect__casdoor__EMAIL",
+        "GITEA__openid-connect__casdoor__ENDPOINT",
+        "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
+        "GITEA__openid-connect__casdoor__SCOPES",
+        "GITEA__openid-connect__casdoor__USERNAME",
         "HERMES_DESKTOP_CHANNEL",
         "HERMES_INFERENCE_PROVIDER",
         "HERMES_MODEL",
@@ -1610,3 +1627,159 @@ def test_modify_litellm_model_policy_default_valued_key_still_lands_one_rerun() 
     )
 
     assert second.mode == "noop"
+
+
+# --- ADR 0020 rung F: the Casdoor OIDC surface flip ---------------------------
+
+
+_FEDERATED_PACKS = "seaweedfs,coder,gitea,filex"
+
+
+def _classify_federated_modify(
+    existing_values: dict[str, str],
+    requested_values: dict[str, str],
+) -> LifecyclePlan:
+    existing_raw = _raw({"STACK_NAME": "wizard-stack", **existing_values})
+    requested_raw = _raw({"STACK_NAME": "wizard-stack", **requested_values})
+    existing_desired = resolve_desired_state(existing_raw)
+    requested_desired = resolve_desired_state(requested_raw)
+    return classify_modify_request(
+        existing_raw=existing_raw,
+        existing_desired=existing_desired,
+        existing_applied=AppliedStateCheckpoint(
+            format_version=1,
+            desired_state_fingerprint=existing_desired.fingerprint(),
+            completed_steps=tuple(applicable_phases_for(existing_desired)),
+        ),
+        existing_ledger=OwnershipLedger(format_version=1, resources=()),
+        requested_raw=requested_raw,
+        requested_desired=requested_desired,
+    )
+
+
+def test_modify_coder_oidc_env_override_reruns_coder() -> None:
+    # Rule (a): the synthesized OIDC block is catalog-mutable, so a
+    # hand-edited override (even the secret pair) must route to the lane
+    # whose compose renders it — never to "no phase models this change".
+    base = {
+        "ROOT_DOMAIN": "example.com",
+        "PACKS": _FEDERATED_PACKS,
+        "CODER_OIDC_SCOPES": "openid,profile,email",
+        "CODER_OIDC_CLIENT_SECRET": "server-won-a",
+    }
+    plan = _classify_federated_modify(
+        base,
+        {**base, "CODER_OIDC_SCOPES": "openid,profile", "CODER_OIDC_CLIENT_SECRET": "server-won-b"},
+    )
+
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("coder",)
+
+
+def test_modify_gitea_oidc_env_override_reruns_gitea() -> None:
+    base = {
+        "ROOT_DOMAIN": "example.com",
+        "PACKS": _FEDERATED_PACKS,
+        "GITEA__openid-connect__casdoor__BUTTON_TEXT": "Sign in with Casdoor",
+        "GITEA__openid-connect__casdoor__CLIENT_ID": "server-won-id",
+    }
+    plan = _classify_federated_modify(
+        base,
+        {
+            **base,
+            "GITEA__openid-connect__casdoor__BUTTON_TEXT": "Sign in with the IdP",
+            "GITEA__openid-connect__casdoor__CLIENT_ID": "server-won-rotated",
+        },
+    )
+
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("gitea",)
+
+
+def test_modify_casdoor_seed_input_change_reruns_federated_packs() -> None:
+    # Rule (b): every CASDOOR_* key re-runs shared_core, where the seed lane
+    # converges Casdoor — and the seed may rotate the server-won client
+    # credentials, so every surface carrying an OIDC block recomposes with it.
+    base = {"ROOT_DOMAIN": "example.com", "PACKS": _FEDERATED_PACKS}
+    plan = _classify_federated_modify(
+        {**base, "CASDOOR_REQUIRE_MFA": "0"},
+        {**base, "CASDOOR_REQUIRE_MFA": "1"},
+    )
+
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("shared_core", "filex", "gitea", "coder")
+
+
+def test_modify_casdoor_optin_reruns_federated_packs_and_networking() -> None:
+    # The migration's own env line (CASDOOR_ENABLED=1 on a legacy box): the
+    # service, its DNS/tunnel record, the seed, and one recompose of every
+    # federated surface all land in the same plan — this is the rung-F
+    # retrofit path converging in a single modify.
+    base = {"ROOT_DOMAIN": "example.com", "PACKS": _FEDERATED_PACKS}
+    plan = _classify_federated_modify(
+        {**base, "CASDOOR_ENABLED": "0"},
+        {**base, "CASDOOR_ENABLED": "1"},
+    )
+
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("networking", "shared_core", "filex", "gitea", "coder")
+
+
+def test_modify_casdoor_optout_recompose_drops_the_oidc_blocks() -> None:
+    # The mirror image: opting out strands the issued clients (the plan gate
+    # suppresses them), and the same rule schedules the surfaces so their
+    # composes go back to the local-only render on this pass.
+    base = {"ROOT_DOMAIN": "example.com", "PACKS": _FEDERATED_PACKS}
+    plan = _classify_federated_modify(
+        {**base, "CASDOOR_ENABLED": "1"},
+        {**base, "CASDOOR_ENABLED": "0"},
+    )
+
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("networking", "shared_core", "filex", "gitea", "coder")
+
+
+def test_modify_casdoor_projection_drift_reruns_federated_packs() -> None:
+    # A wizard upgrade brings the identity provider onto a box with zero env
+    # changes: the projection-only branch schedules shared_core (where the
+    # seed lane will write casdoor-clients.json) and the federated pack
+    # phases, so the flip lands in the same pass, not on some later edit.
+    requested_raw = _raw(
+        {"STACK_NAME": "wizard-stack", "ROOT_DOMAIN": "example.com", "PACKS": _FEDERATED_PACKS}
+    )
+    requested_desired = resolve_desired_state(requested_raw)
+    assert requested_desired.shared_core.casdoor is not None
+    existing_desired = replace(
+        requested_desired,
+        shared_core=replace(requested_desired.shared_core, casdoor=None),
+    )
+
+    plan = classify_modify_request(
+        existing_raw=requested_raw,
+        existing_desired=existing_desired,
+        existing_applied=AppliedStateCheckpoint(
+            format_version=1,
+            desired_state_fingerprint=existing_desired.fingerprint(),
+            completed_steps=tuple(applicable_phases_for(existing_desired)),
+        ),
+        existing_ledger=OwnershipLedger(format_version=1, resources=()),
+        requested_raw=requested_raw,
+        requested_desired=requested_desired,
+    )
+
+    assert plan.mode == "modify"
+    assert plan.raw_equivalent is True
+    assert plan.phases_to_run == ("shared_core", "filex", "gitea", "coder")
+
+
+def test_modify_casdoor_seed_change_leaves_surfaces_without_a_pack_alone() -> None:
+    # Rule (b) schedules only ENABLED surfaces: a coder-less box gets a
+    # shared_core pass and nothing else (filex/gitea/coder phases are not
+    # even applicable).
+    base = {"ROOT_DOMAIN": "example.com", "PACKS": "seaweedfs,docuseal"}
+    plan = _classify_federated_modify(
+        {**base, "CASDOOR_REQUIRE_MFA": "0"},
+        {**base, "CASDOOR_REQUIRE_MFA": "1"},
+    )
+
+    assert plan.phases_to_run == ("shared_core",)

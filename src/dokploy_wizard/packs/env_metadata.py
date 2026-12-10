@@ -47,6 +47,14 @@ _SENSITIVE_ENV_KEYS = frozenset(
         "LITELLM_OPENROUTER_API_KEY",
         "LITELLM_NVIDIA_API_KEY",
         "OPENCODE_GO_API_KEY",
+        # ADR 0020 rung F: the Casdoor-issued client pairs. The client ID is
+        # carried through the placeholder channel too — the pair is what the
+        # seed lane rotates together, and the compose text is a public
+        # artifact (rung C eviction doctrine).
+        "CODER_OIDC_CLIENT_ID",
+        "CODER_OIDC_CLIENT_SECRET",
+        "GITEA__openid-connect__casdoor__CLIENT_ID",
+        "GITEA__openid-connect__casdoor__CLIENT_SECRET",
     }
 )
 _REQUIRED_ENV_KEYS: frozenset[str] = frozenset()
@@ -92,6 +100,40 @@ _CODER_KEYS = (
     "OPENCODE_GO_API_KEY",
     "OPENCODE_GO_BASE_URL",
 )
+
+# ADR 0020 rung F — the Casdoor-seeded OIDC keys. These literals mirror the
+# constants in casdoor/clients.py; they are NOT imported because this module
+# sits in core/planner's import tail and casdoor/clients reaches the state
+# package, which imports the planner back (the same doctrine as the planner's
+# deferred shared-core import). A contract test (tests/unit/
+# test_casdoor_clients.py) pins the literals to the constants.
+_CASDOOR_SEEDED_SOURCE = "casdoor-seed"
+_CODER_OIDC_KEYS = (
+    "CODER_OIDC_ISSUER_URL",
+    "CODER_OIDC_EMAIL_DOMAIN",
+    "CODER_OIDC_CLIENT_ID",
+    "CODER_OIDC_CLIENT_SECRET",
+    "CODER_OIDC_SCOPES",
+    "CODER_OIDC_SIGN_IN_TEXT",
+)
+_GITEA_OIDC_KEYS = (
+    "GITEA__openid-connect__casdoor__ENDPOINT",
+    "GITEA__openid-connect__casdoor__CLIENT_ID",
+    "GITEA__openid-connect__casdoor__CLIENT_SECRET",
+    "GITEA__openid-connect__casdoor__SCOPES",
+    "GITEA__openid-connect__casdoor__USERNAME",
+    "GITEA__openid-connect__casdoor__EMAIL",
+    "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
+    "GITEA__openid-connect__casdoor__AUTO_PROVISION",
+    "GITEA__openid-connect__casdoor__BUTTON_TEXT",
+)
+# The env-to-ini keys carry a hyphen (`openid-connect`), which is not a valid
+# compose interpolation name, so the secret pair rides neutral payload names —
+# the same names dokploy/gitea.py's renderer emits and the env payload ships.
+_GITEA_OIDC_PLACEHOLDER_NAMES = {
+    "GITEA__openid-connect__casdoor__CLIENT_ID": "GITEA_CASDOOR_CLIENT_ID",
+    "GITEA__openid-connect__casdoor__CLIENT_SECRET": "GITEA_CASDOOR_CLIENT_SECRET",
+}
 
 
 def iter_pack_env_metadata(pack_name: str | None = None) -> tuple[PackEnvMetadata, ...]:
@@ -301,6 +343,42 @@ def _required_placeholder(name: str) -> str:
     return f"${{{name}:?{name} is required}}"
 
 
+def _oidc_pack_entries(
+    pack_name: str,
+    keys: tuple[str, ...],
+    *,
+    owner: str,
+    target_service_suffixes: tuple[str, ...],
+    placeholder_names: Mapping[str, str] | None = None,
+) -> tuple[PackEnvMetadata, ...]:
+    """Metadata for Casdoor-seeded OIDC values (ADR 0020 rung F).
+
+    Not operator input (the source names the seed lane), not shared (one
+    surface owns its client), and not required at spec-build time: the
+    renderers omit the whole block when the document is absent — a missing
+    value means local-only render, never a failed placeholder. Canonical
+    placeholder names equal the env spellings themselves; the hyphenated
+    Gitea pair overrides to the identifier-safe payload names the compose
+    renderer emits, so the inspect-state view matches the Dokploy env
+    payload apply ships, one-for-one.
+    """
+    overrides = placeholder_names or {}
+    return tuple(
+        PackEnvMetadata(
+            pack_name=pack_name,
+            env_key=key,
+            sensitive=key in _SENSITIVE_ENV_KEYS,
+            required=False,
+            shared=False,
+            source=f"{_CASDOOR_SEEDED_SOURCE}:{key}",
+            owner=owner,
+            target_service_suffixes=target_service_suffixes,
+            canonical_placeholder_name=overrides.get(key, key),
+        )
+        for key in keys
+    )
+
+
 _PACK_ENV_METADATA: tuple[PackEnvMetadata, ...] = (
     *_pack_entries(
         "moodle",
@@ -324,6 +402,21 @@ _PACK_ENV_METADATA: tuple[PackEnvMetadata, ...] = (
         owner="coder",
         target_service_suffixes=("coder",),
         shared_keys=_SHARED_AI_ENV_KEYS,
+    ),
+    # ADR 0020 rung F: Casdoor-seeded OIDC coverage (see the literals block
+    # above for why these are not imported from casdoor/clients).
+    *_oidc_pack_entries(
+        "coder",
+        _CODER_OIDC_KEYS,
+        owner="coder",
+        target_service_suffixes=("coder",),
+    ),
+    *_oidc_pack_entries(
+        "gitea",
+        _GITEA_OIDC_KEYS,
+        owner="gitea",
+        target_service_suffixes=("gitea",),
+        placeholder_names=_GITEA_OIDC_PLACEHOLDER_NAMES,
     ),
 )
 

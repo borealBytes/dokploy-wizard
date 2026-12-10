@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -26,6 +26,7 @@ from dokploy_wizard.bootstrap import (
     reconcile_dokploy,
 )
 from dokploy_wizard.casdoor import CasdoorClient, build_casdoor_seed_config
+from dokploy_wizard.casdoor.clients import federated_surface_values
 from dokploy_wizard.core import (
     SharedCoreBackend,
     SharedCoreError,
@@ -844,6 +845,9 @@ def _handle_inspect_state(args: argparse.Namespace) -> int:
             desired_state=desired_state,
             litellm_generated_keys=load_litellm_generated_keys(args.state_dir),
             seaweedfs_generated_secrets=load_seaweedfs_generated_secrets(args.state_dir),
+            federated_pack_env_values=_federated_pack_env_values(
+                desired_state=desired_state, state_dir=args.state_dir
+            ),
         )
         snapshot["live_drift"] = build_live_drift_report(
             desired_state=desired_state,
@@ -879,6 +883,7 @@ def _build_public_inspection_snapshot(
     desired_state: DesiredState,
     litellm_generated_keys: LiteLLMGeneratedKeys | None = None,
     seaweedfs_generated_secrets: SeaweedFsGeneratedSecrets | None = None,
+    federated_pack_env_values: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     snapshot = desired_state.to_dict()
     for key in ("seaweedfs_access_key", "seaweedfs_secret_key"):
@@ -900,7 +905,10 @@ def _build_public_inspection_snapshot(
     pack_env_specs = build_pack_env_specs(
         desired_state.stack_name,
         desired_state.enabled_packs,
-        raw_env.values,
+        # ADR 0020 rung F: the Casdoor-seeded OIDC values are part of the pack
+        # env projection even though they never enter the operator env file,
+        # so inspect-state shows exactly what the pack lanes apply.
+        {**raw_env.values, **(federated_pack_env_values or {})},
     )
     if pack_env_specs:
         snapshot["dokploy_env_specs"] = [
@@ -2407,6 +2415,28 @@ def _build_filex_backend(
     )
 
 
+def _federated_pack_env_values(
+    *, desired_state: DesiredState, state_dir: Path
+) -> dict[str, str]:
+    """Casdoor-seeded pack env values for this box (ADR 0020 rung F).
+
+    The pack-side twin of the casdoor_env pin chokepoint in
+    `_build_shared_core_backend`: one place merges the seed-lane credentials
+    into the values the pack lanes render with. The casdoor hostname comes
+    straight off the shared-core plan (no second derivation), so an opted-out
+    box hands the pack backends an empty map and every compose renders
+    exactly as it did before the identity provider existed.
+    """
+    casdoor = desired_state.shared_core.casdoor
+    return federated_surface_values(
+        state_dir,
+        casdoor_planned=casdoor is not None,
+        casdoor_hostname=casdoor.hostname if casdoor is not None else "",
+        root_domain=desired_state.root_domain,
+        enabled_packs=desired_state.enabled_packs,
+    )
+
+
 def _build_gitea_backend(
     *,
     raw_env: RawEnvInput,
@@ -2448,6 +2478,19 @@ def _build_gitea_backend(
         state_dir=state_dir,
         stack_name=desired_state.stack_name,
         hostname=hostname,
+        # ADR 0020 rung F: the Casdoor provider block, from the seed-lane
+        # state document through the one pack-side chokepoint. Empty here is
+        # the pre-seed fresh install — the backend re-reads the document at
+        # compose render time, after shared-core (and with it the seed) has
+        # applied in this very process.
+        oidc_env=_federated_pack_env_values(
+            desired_state=desired_state, state_dir=state_dir
+        ),
+        casdoor_hostname=(
+            desired_state.shared_core.casdoor.hostname
+            if desired_state.shared_core.casdoor is not None
+            else ""
+        ),
         # The provisioner IS the deployer now: login derived from this email,
         # password is the stack admin password (no bot account anymore).
         admin_email=raw_env.values.get("DOKPLOY_ADMIN_EMAIL", "admin@example.com"),
@@ -2567,6 +2610,20 @@ def _build_coder_backend(
         stack_name=desired_state.stack_name,
         hostname=hostname,
         wildcard_hostname=wildcard_hostname,
+        # ADR 0020 rung F: the Casdoor OIDC block, from the seed-lane state
+        # document through the one pack-side chokepoint (empty here = the
+        # pre-seed fresh install; the backend re-reads at compose render
+        # time, once shared-core — and with it the seed — has applied in
+        # this very process).
+        oidc_env=_federated_pack_env_values(
+            desired_state=desired_state, state_dir=state_dir
+        ),
+        casdoor_hostname=(
+            desired_state.shared_core.casdoor.hostname
+            if desired_state.shared_core.casdoor is not None
+            else ""
+        ),
+        root_domain=desired_state.root_domain,
         admin_email=raw_env.values.get("DOKPLOY_ADMIN_EMAIL", "admin@example.com"),
         admin_password=raw_env.values.get("DOKPLOY_ADMIN_PASSWORD", _DEFAULT_DOKPLOY_ADMIN_PASSWORD),
         postgres_service_name=desired_state.shared_core.postgres.service_name,

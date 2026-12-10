@@ -176,7 +176,40 @@ _CODER_RUNTIME_ENV_KEYS = {
     "LITELLM_NVIDIA_BASE_URL",
     "LITELLM_NVIDIA_MODELS",
     "NVIDIA_BASE_URL",
+    # ADR 0020 rung F: the Casdoor OIDC block baked into the coder compose.
+    # The values are synthesized from casdoor-clients.json, so they normally
+    # move when the SEED moves (see _CASDOOR_SHARED_CONFIG_ENV_KEYS below,
+    # which schedules the federated pack phases alongside the reseed) — but a
+    # hand-edited override in the env file is a supported change too, and the
+    # secret pair is included precisely so an override cannot reach the "no
+    # phase models this change" error.
+    "CODER_OIDC_ISSUER_URL",
+    "CODER_OIDC_EMAIL_DOMAIN",
+    "CODER_OIDC_CLIENT_ID",
+    "CODER_OIDC_CLIENT_SECRET",
+    "CODER_OIDC_SCOPES",
+    "CODER_OIDC_SIGN_IN_TEXT",
 }
+# ADR 0020 rung F: the Gitea side of the same flip — the Casdoor
+# openid-connect provider block (spelled exactly as the catalog's gitea
+# mutable_env_keys; contract-tested). Synthesized like the coder keys; the
+# pair maps here so any change — hand-edit or override — re-runs the lane
+# that renders it.
+_GITEA_FEDERATED_ENV_KEYS = {
+    "GITEA__openid-connect__casdoor__ENDPOINT",
+    "GITEA__openid-connect__casdoor__CLIENT_ID",
+    "GITEA__openid-connect__casdoor__CLIENT_SECRET",
+    "GITEA__openid-connect__casdoor__SCOPES",
+    "GITEA__openid-connect__casdoor__USERNAME",
+    "GITEA__openid-connect__casdoor__EMAIL",
+    "GITEA__openid-connect__casdoor__LINK_EXISTING_USER_BY_EMAIL",
+    "GITEA__openid-connect__casdoor__AUTO_PROVISION",
+    "GITEA__openid-connect__casdoor__BUTTON_TEXT",
+}
+# Pack phases whose compose carries the Casdoor OIDC flip (ADR 0020 rung F).
+# FileX rides its own SSO lane in the identity-roster workstream but reads
+# the same seed document, so a reseed has to recompose it too.
+_FEDERATED_PACK_PHASES = frozenset({"coder", "gitea", "filex"})
 _LITELLM_SHARED_CONFIG_ENV_KEYS = {
     "AI_DEFAULT_API_KEY",
     "AI_DEFAULT_BASE_URL",
@@ -419,6 +452,12 @@ def classify_modify_request(
         and "coder" in requested_desired.enabled_packs
     ):
         phases_to_run.add("coder")
+    if (
+        effective_changed_keys & _GITEA_FEDERATED_ENV_KEYS
+        and "gitea" in requested_desired.enabled_packs
+    ):
+        # ADR 0020 rung F: the Gitea compose carries the provider block.
+        phases_to_run.add("gitea")
     if (effective_changed_keys & _LITELLM_SHARED_CONFIG_ENV_KEYS) or litellm_desired_projection_changed:
         phases_to_run.add(_LITELLM_PHASE)
         phases_to_run.update(
@@ -463,8 +502,19 @@ def classify_modify_request(
         # plain modify with zero env changes, exactly like any other
         # shared-core addition.
         phases_to_run.add("shared_core")
+        # Rung F: that pass runs the seed lane, and the seed lane is what
+        # writes casdoor-clients.json — the surfaces must recompose in the
+        # same plan or the flip would wait for an unrelated env edit.
+        phases_to_run.update(_federated_pack_phases(requested_desired))
     if effective_changed_keys & _CASDOOR_SHARED_CONFIG_ENV_KEYS:
         phases_to_run.add("shared_core")
+        # ADR 0020 rung F: every key in this set re-runs shared_core, where
+        # the seed lane lives — and the seed may rotate the server-won client
+        # credentials (server-wins adoption) or, on a CASDOOR_ENABLED=0 opt-
+        # out, strand them entirely. Either way the surfaces carrying an OIDC
+        # block must recompose with it, so the federated pack phases fold
+        # into the same plan (their renders read the state document fresh).
+        phases_to_run.update(_federated_pack_phases(requested_desired))
         if effective_changed_keys & {"CASDOOR_ENABLED", "CASDOOR_SUBDOMAIN"}:
             # The hostname moves: networking owns the DNS record and the
             # tunnel ingress; the Access app exists only on OTP boxes.
@@ -758,6 +808,17 @@ def _casdoor_projection_drift_only(existing: SharedCorePlan, requested: SharedCo
     if existing.casdoor == requested.casdoor:
         return False
     return replace(existing, casdoor=None) == replace(requested, casdoor=None)
+
+
+def _federated_pack_phases(desired_state: DesiredState) -> set[str]:
+    """Pack phases whose compose may carry the Casdoor OIDC block (rung F).
+
+    Only enabled packs schedule: a surface that is not installed has no
+    compose to recompose, and an opted-out box's pack renders the block back
+    OUT through this same scheduling (the renderers read the state document
+    and the plan gate at apply time).
+    """
+    return set(desired_state.enabled_packs) & _FEDERATED_PACK_PHASES
 
 
 def _desired_diff_is_only_litellm_projection(
