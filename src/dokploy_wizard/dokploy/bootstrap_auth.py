@@ -233,14 +233,17 @@ class DokployBootstrapAuthClient:
     ) -> dict[str, Any]:
         self._authenticate(admin_email=admin_email, admin_password=admin_password)
         self._resolve_session()
+        # Same real procedure as the token lane (compose.DELETE — box-measured
+        # 2026-12-11): the cookie session authenticates it, and a missing
+        # compose answers 404 with data.path (see client.delete_compose).
         payload = self._request_json(
             "POST",
-            "/api/compose.remove",
+            "/api/compose.delete",
             {"composeId": compose_id},
         )
         if not isinstance(payload, dict):
             raise DokployBootstrapAuthError(
-                "Dokploy session compose.remove response must decode to a JSON object."
+                "Dokploy session compose.delete response must decode to a JSON object."
             )
         return payload
 

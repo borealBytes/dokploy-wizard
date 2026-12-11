@@ -1324,6 +1324,7 @@ def run_uninstall_flow(
         raw_input=loaded_state.raw_input,
         desired_state=loaded_state.desired_state,
         state_dir=state_dir,
+        destroy_data=destroy_data,
     )
     execution = execute_uninstall_plan(
         state_dir=state_dir,
@@ -1355,7 +1356,11 @@ def run_uninstall_flow(
 
 
 def _build_uninstall_backend(
-    *, raw_input: RawEnvInput, desired_state: DesiredState, state_dir: Path
+    *,
+    raw_input: RawEnvInput,
+    desired_state: DesiredState,
+    state_dir: Path,
+    destroy_data: bool = False,
 ) -> ShellUninstallBackend:
     """Compose-deletion-aware uninstall backend (ADR 0006 correction 15).
 
@@ -1400,6 +1405,7 @@ def _build_uninstall_backend(
         cloudflare_backend=cloudflare_backend,
         compose_deleter=compose_deleter,
         coder_teardown=coder_teardown,
+        destroy_data=destroy_data,
     )
 
 
@@ -1438,9 +1444,19 @@ def _build_uninstall_compose_deleter(
                 text = str(exc).lower()
                 if any(
                     needle in text
-                    for needle in ("status 404", "not found", "no such", "does not exist")
+                    for needle in (
+                        "status 404",
+                        "not found",
+                        "no such",
+                        "does not exist",
+                        "endpoint-unavailable",
+                    )
                 ):
-                    # Already gone upstream: an uninstall pass converges.
+                    # Already gone upstream: an uninstall pass converges. A
+                    # 404 cannot distinguish a missing compose from a missing
+                    # route, so this is only safe because the route string is
+                    # box-proven (compose.DELETE at the pinned Dokploy; a
+                    # wrong procedure name would converge silently forever).
                     return
                 last_error = exc
         raise DokployApiError(f"Unable to remove Dokploy compose '{compose_id}': {last_error}")

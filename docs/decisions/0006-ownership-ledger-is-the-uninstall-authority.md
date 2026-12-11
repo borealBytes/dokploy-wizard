@@ -79,3 +79,46 @@ Ten unit tests cover the lanes: dedupe across sibling rows, coder hook
 ordering, warn-not-claim, scope parsing for zone/account rows, drain-then
 return, loud survivors, missing-CLI skip, and notes propagation through
 the result payload.
+
+## Addendum 2 (2026-12-11, from-zero pass 3): the real procedures, the tolerant
+loop, and the tailnet logout the loop needs
+
+The first field test of the physical teardown (reference box, pass 3) died
+exactly where doctrine should learn, and the ledger's resumability held:
+
+- **`compose.remove` is not the procedure — `compose.DELETE` is.** The addendum
+  1 text said "remove" on the strength of the client's method name, never a
+  route table. A box probe with the wizard's own token answered 404 for
+  `.remove`, `/compose/delete`, and REST `DELETE /api/compose/{id}`, and 200 +
+  the full row for `POST /api/compose.delete`. `project.remove` and
+  `schedule.delete` measured real in the same pass. The auth shape matters
+  too: the token lane rides the **`x-api-key`** header (a `Bearer` spelling
+  401s everything, controls included — the probe that first "proved" the
+  route wrong was authenticated wrong).
+- **404s are ambiguous, and the convergence needle depends on the route
+  being proven.** A route-level miss answers bare `{"code":"NOT_FOUND"}` with
+  no `data.path`; a missing row at the real route answers the same 404
+  **with** `data.path`. The uninstall lane treats any 404 as already-gone,
+  which is only safe because the route strings are now box-proven — with a
+  wrong procedure the lane would converge silently forever, so the needle
+  keeps `endpoint-unavailable` (session lane's 404 mapping) in its
+  convergence set with that caveat written at the call site.
+- **One flaky lane must not strand its siblings.** The deletion loop now
+  attempts every planned deletion, keeps failed rows in the ledger (rows
+  drop per-SUCCESSFUL deletion, so the retry pass resumes exactly at the
+  failure — pass 3 proved the ledger intact and resumable), tolerates the
+  quiescence survivors that failed lanes leave running, and raises one
+  aggregate `uninstall completed with N failed resource(s)` after the
+  reclaim sweep, carrying both the per-row errors and the backend's
+  teardown notes.
+- **`tailscale down` is not enough for destroy-data.** It stops the node but
+  leaves it AUTHENTICATED, and pass 3 measured the consequence: the from-zero
+  reinstall refused adoption ("existing unowned Tailscale node") and both
+  proofs died in the tailnet phase — the loop can never terminate without the
+  logout. destroy-data now runs `tailscale logout` after `down` and notes it;
+  retain keeps the registration, which is exactly what the retained ledger's
+  adoption lane re-claims.
+
+Five more unit tests cover the lesson: one failing compose lane still
+attempts every sibling and retains exactly its own row in the written
+ledger; destroy-data logs out (down+logout, receipted); retain does not.

@@ -112,11 +112,13 @@ class ShellUninstallBackend:
         cloudflare_backend: Any | None = None,
         compose_deleter: Callable[[str], None] | None = None,
         coder_teardown: Callable[[], list[str]] | None = None,
+        destroy_data: bool = False,
     ) -> None:
         values = raw_input.values
         self._cloudflare_backend = cloudflare_backend
         self._compose_deleter = compose_deleter
         self._coder_teardown = coder_teardown
+        self._destroy_data = destroy_data
         self._removed_composes: set[str] = set()
         self._coder_torndown = False
         self.teardown_notes: list[str] = []
@@ -168,6 +170,29 @@ class ShellUninstallBackend:
                 if stderr:
                     msg = f"{msg}: {stderr}"
                 raise UninstallExecutionError(msg)
+            if self._destroy_data:
+                # Pass 3 of the from-zero loop measured why this is needed:
+                # `down` leaves the node AUTHENTICATED, so the surviving
+                # registration made the next from-zero install refuse adoption
+                # ("Refusing to adopt existing unowned Tailscale node") —
+                # destroy-data must unregister, or the loop can never terminate
+                # without manual tailnet surgery. Retain keeps the registration
+                # (a reinstall adopts it back through the retained ledger).
+                logout = subprocess.run(
+                    ["tailscale", "logout"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if logout.returncode != 0:
+                    stderr = logout.stderr.strip()
+                    msg = "tailscale logout failed during destroy-data uninstall"
+                    if stderr:
+                        msg = f"{msg}: {stderr}"
+                    raise UninstallExecutionError(msg)
+                self.teardown_notes.append(
+                    "Logged the node out of the tailnet: the next install registers fresh."
+                )
             return
         if resource.resource_type in _CLOUDFLARE_DELETION_TYPES:
             self._delete_cloudflare_resource(resource)
@@ -373,6 +398,7 @@ def execute_uninstall_plan(
         )
 
     deleted_resources: list[PlannedDeletion] = []
+    deletion_failures: list[str] = []
     current_ledger = ownership_ledger
     remaining_completed_steps = _cap_completed_steps(
         compute_remaining_completed_steps(
@@ -383,7 +409,14 @@ def execute_uninstall_plan(
         plan.completed_steps_ceiling,
     )
     for deletion in plan.deletions:
-        backend.delete(deletion)
+        try:
+            backend.delete(deletion)
+        except Exception as exc:  # noqa: BLE001 - attempt every lane, report the aggregate
+            # The failed row stays in the ledger (this loop only drops rows on
+            # success), so the next uninstall pass resumes exactly here; one
+            # flaky lane must not strand the sibling deletions behind it.
+            deletion_failures.append(f"{deletion.resource.resource_id}: {exc}")
+            continue
         deleted_resources.append(deletion)
         current_ledger = OwnershipLedger(
             format_version=current_ledger.format_version,
@@ -426,7 +459,15 @@ def execute_uninstall_plan(
         # tasks drain) and fail loudly on survivors — the ledger is already
         # gone, so a stranded container must be this run's loud problem, not
         # the next install's puzzling drift-gate rejection.
-        _await_stack_quiescence(stack_name=plan.environment)
+        try:
+            _await_stack_quiescence(stack_name=plan.environment)
+        except UninstallExecutionError as exc:
+            if not deletion_failures:
+                raise
+            # Failed lanes keep their containers running by design; the
+            # survivors are evidence for the aggregate failure below, not a
+            # second error to propagate.
+            deletion_failures.append(f"stack quiescence: {exc}")
 
     # The Traefik HTTPS-edge drop-in is wizard-owned file state on the box.
     # Dokploy's own teardown usually removes the whole dynamic directory, but
@@ -457,6 +498,15 @@ def execute_uninstall_plan(
     state_cleared = not current_ledger.resources
     if state_cleared:
         clear_state_documents(state_dir)
+    if deletion_failures:
+        notes = getattr(backend, "teardown_notes", ()) or ()
+        detail = "; ".join(deletion_failures)
+        if notes:
+            detail = f"{detail} (notes: {'; '.join(str(note) for note in notes)})"
+        raise UninstallExecutionError(
+            f"uninstall completed with {len(deletion_failures)} failed resource(s); "
+            f"the ledger retains them for the retry pass: {detail}"
+        )
 
     return UninstallExecutionResult(
         deleted_resources=tuple(deleted_resources),

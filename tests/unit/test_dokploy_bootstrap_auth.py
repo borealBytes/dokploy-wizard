@@ -703,7 +703,7 @@ def test_bootstrap_auth_delete_compose_posts_expected_payload() -> None:
             return {"ok": True}
         if req.full_url.endswith("/api/user.session"):
             return {"session": {"activeOrganizationId": "org-1"}}
-        if req.full_url.endswith("/api/compose.remove"):
+        if req.full_url.endswith("/api/compose.delete"):
             body = req.data
             assert isinstance(body, bytes)
             requests_seen.append((req.full_url, json.loads(body.decode("utf-8"))))
@@ -720,4 +720,4 @@ def test_bootstrap_auth_delete_compose_posts_expected_payload() -> None:
     )
 
     assert payload == {"composeId": "cmp-1"}
-    assert requests_seen == [("http://127.0.0.1:3000/api/compose.remove", {"composeId": "cmp-1"})]
+    assert requests_seen == [("http://127.0.0.1:3000/api/compose.delete", {"composeId": "cmp-1"})]

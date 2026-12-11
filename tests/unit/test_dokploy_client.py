@@ -866,5 +866,5 @@ def test_dokploy_client_deletes_compose_with_json_payload() -> None:
 
     client.delete_compose(compose_id="cmp-1")
 
-    assert captured["url"] == "https://dokploy.example.com/api/compose.remove"
+    assert captured["url"] == "https://dokploy.example.com/api/compose.delete"
     assert json.loads(str(captured["body"])) == {"composeId": "cmp-1"}

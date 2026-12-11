@@ -204,9 +204,14 @@ class DokployApiClient:
         return DokployCreatedProject(project_id=project_id, environment_id=environment_id)
 
     def delete_compose(self, *, compose_id: str) -> None:
+        # Box-measured 2026-12-11 (the first real run of this lane): the
+        # procedure is compose.DELETE, not compose.remove — .remove answers a
+        # route-level NOT_FOUND (no data.path field), while a missing compose
+        # at the real route answers 404 WITH data.path, which is what the
+        # uninstall lane treats as already-gone convergence.
         payload = self._request_json(
             "POST",
-            "/api/compose.remove",
+            "/api/compose.delete",
             {"composeId": compose_id},
         )
         if not isinstance(payload, dict):

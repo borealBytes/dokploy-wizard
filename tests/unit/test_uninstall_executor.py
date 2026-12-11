@@ -472,3 +472,133 @@ def test_teardown_notes_reach_the_result_payload() -> None:
         )
     assert result.teardown_notes == ("kept honest",)
     assert result.to_dict()["teardown_notes"] == ["kept honest"]
+
+
+# --- Pass-3 lessons: tolerant deletion loop + destroy-gated tailnet logout ---
+
+
+def test_one_failing_lane_still_attempts_every_sibling_and_keeps_its_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _no_real_systemd: list[dict[str, Any]],
+) -> None:
+    # Pass 3 measured why: one flaky lane (a 404 ambiguity, a daemon hiccup)
+    # must not strand the deletions behind it — and the failed row must stay
+    # in the ledger so the retry pass resumes exactly here.
+    from dokploy_wizard.state import OwnedResource, write_ownership_ledger
+
+    rows = (
+        OwnedResource("gitea_service", "dokploy-compose:cmp-a:service", "stack:demo:lane"),
+        OwnedResource("filex_service", "dokploy-compose:cmp-b:service", "stack:demo:lane"),
+        OwnedResource("coder_service", "dokploy-compose:cmp-c:service", "stack:demo:lane"),
+    )
+    plan = UninstallPlan(
+        mode="destroy-data",
+        environment="showmeseewhy-com",
+        deletions=tuple(
+            PlannedDeletion(resource=row, phase="shared_core", policy="delete")
+            for row in rows
+        ),
+        retained_resources=(),
+        warnings=(),
+    )
+    calls: list[str] = []
+
+    def deleter(compose_id: str) -> None:
+        calls.append(compose_id)
+        if compose_id == "cmp-b":
+            raise RuntimeError("Dokploy compose.delete failed")
+
+    backend = _shell_backend(compose_deleter=deleter)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    ledger = OwnershipLedger(format_version=1, resources=rows)
+    write_ownership_ledger(state_dir, ledger)
+
+    monkeypatch.setattr(executor, "_await_stack_quiescence", lambda **kwargs: None)
+
+    def missing_docker(args: list[str]) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(executor, "_docker", missing_docker)
+
+    desired_state = resolve_desired_state(
+        RawEnvInput(
+            format_version=1,
+            values={"STACK_NAME": "showmeseewhy-com", "ROOT_DOMAIN": "example.com"},
+        )
+    )
+    with pytest.raises(executor.UninstallExecutionError, match="cmp-b"):
+        execute_uninstall_plan(
+            state_dir=state_dir,
+            raw_input=RawEnvInput(
+                format_version=1, values={"STACK_NAME": "showmeseewhy-com"}
+            ),
+            desired_state=desired_state,
+            ownership_ledger=ledger,
+            plan=plan,
+            backend=backend,
+            dry_run=False,
+            traefik_dynamic_dir=tmp_path / "no-traefik",
+        )
+
+    # Every lane was attempted, in plan order — the failure did not skip ahead.
+    assert calls == ["cmp-a", "cmp-b", "cmp-c"]
+    # The two successes left the ledger; the failure stays for the retry.
+    import json
+
+    written = json.loads((state_dir / "ownership-ledger.json").read_text(encoding="utf-8"))
+    ids = [row["resource_id"] for row in written["resources"]]
+    assert ids == ["dokploy-compose:cmp-b:service"]
+
+
+def _fake_tailscale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    class FakeRun:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(command: list[str], **kwargs: Any) -> FakeRun:
+        calls.append(list(command))
+        return FakeRun()
+
+    monkeypatch.setattr("dokploy_wizard.uninstall.executor.subprocess.run", fake_run)
+    return calls
+
+
+def test_destroy_data_uninstall_logs_the_node_out_of_the_tailnet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Pass 3 measured the why: `tailscale down` leaves the node AUTHENTICATED,
+    # and the surviving registration made the from-zero reinstall refuse
+    # adoption — destroy-data must unregister or the loop cannot terminate.
+    from dokploy_wizard.tailscale import TAILSCALE_NODE_RESOURCE_TYPE
+
+    calls = _fake_tailscale(monkeypatch)
+    backend = _shell_backend(destroy_data=True)
+    backend.delete(_planned(TAILSCALE_NODE_RESOURCE_TYPE, "tailscale-node:key-1"))
+
+    assert calls == [["tailscale", "down"], ["tailscale", "logout"]]
+    assert backend.teardown_notes == [
+        "Logged the node out of the tailnet: the next install registers fresh."
+    ]
+
+
+def test_retain_uninstall_keeps_the_tailnet_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A retained stack re-adopts its node through the retained ledger, so the
+    # registration (and its tailnet policy) is exactly what a retain means to
+    # keep — no logout.
+    from dokploy_wizard.tailscale import TAILSCALE_NODE_RESOURCE_TYPE
+
+    calls = _fake_tailscale(monkeypatch)
+    backend = _shell_backend()
+    backend.delete(_planned(TAILSCALE_NODE_RESOURCE_TYPE, "tailscale-node:key-1"))
+
+    assert calls == [["tailscale", "down"]]
+    assert backend.teardown_notes == []
