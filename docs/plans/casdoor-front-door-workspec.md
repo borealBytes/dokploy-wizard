@@ -628,3 +628,22 @@ correction 20's addendum: the vfs cache retries every 5 min and heals by
 itself), and the .docx seeded through `upload-office-seed.mjs`, whose login
 now races the client-side FileX→door bounce (sampling visible DOM at
 domcontentloaded sees the pre-bounce page).
+
+**2026-12-11, ADR 0020 correction 21 — the conversion errand is gone.** The
+owner-visible symptom (`Coder shows email/password again`, door button
+erroring) traced to the deferral never lifting: the owner's row was born
+`password` and the only server-side conversion at the pin is the
+`convert-login` browser two-step (the `login-type` route is GET-only, 405 on
+writes; `coder users` has no `update`), which no pass had automated. The
+pack now mirrors that handshake's completion write directly:
+`_convert_coder_door_login_types` retypes casdoor-roster rows still
+`password` to `oidc` via psql on shared-postgres (username OR email, one
+batched UPDATE), in the coder pass before the re-apply decision and again
+on every identity-timer tick. The document is re-measured from `/users/me`
+so `CODER_DISABLE_PASSWORD_AUTH` ships in the same pass that converts, and
+the password-align lane spares non-`password` rows instead of re-PUTting a
+dead hash. Verification owed (this deploy): fresh browser state shows the
+login page with the Casdoor option only, `authmethods` answers
+`password.enabled=false`, the roster rows read `login_type=oidc`, and a
+door sign-in lands on `/workspaces` — the `coder-login` and walkthrough
+captures then re-shoot against the welded page.

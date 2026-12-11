@@ -906,3 +906,59 @@ next tick and the same uploads land as versions. The capture prop therefore
 joins the gate group as the FINAL seed step (after the creation-only row
 shot), and the studio's fixture lane documents the retry-wait: the vfs cache
 heals by itself, the mount needs no restart.
+
+### Correction 21 (2026-12-11): the login-type conversion is a DB lane, not
+### a browser errand — and the deferral was the whole bug
+
+The reported live failure: the Coder login page still showed the
+email/password form next to the Casdoor button, and using the button
+answered an error. Box-measured: the owner's coder row still carried
+`login_type=password`, `GET /api/v2/users/authmethods` still answered
+`password.enabled=true`, and the compose never carried
+`CODER_DISABLE_PASSWORD_AUTH`. So the form had not *reverted* — it had
+never been removed: the deferral (correction 5's doctrine) lifted only when
+the token document read `owner_login_type=oidc`, and that flip had been
+designed as a one-time *human browser* step nobody had taken. The honest
+verdict on the earlier "it worked" claim: the studio capture fell back to
+the local password form when the door landed on the still-open login page,
+so the evidence photographed the deferral, not the weld.
+
+What the pin actually offers (all box- or source-measured at v2.40.1,
+receipted against the tag):
+
+- `GET /api/v2/users/{user}/login-type` is the whole route — `PATCH` and
+  `PUT` on it both answer 405. There is no admin write.
+- `coder users` has no `update` subcommand; the CLI cannot convert either.
+- The only server-side conversion is `POST /api/v2/users/{user}/convert-login`
+  with `{to_type, password}` (`userauth.go` `postConvertLoginType`): it
+  issues an OAuth state JWT (`oidc_convert_state`) and *completes only by
+  riding that state through the OIDC callback* — a browser two-step, not a
+  headless call. Its completion write is `db.UpdateUserLoginType`: a
+  system-restricted `UPDATE users SET login_type = 'oidc'` that leaves the
+  password hash in place.
+
+The wizard therefore performs that write itself. `_convert_coder_door_login_types`
+runs one batched `UPDATE users ... SET login_type='oidc' ... WHERE
+login_type='password' AND (username OR email matches the casdoor roster)`
+against `<stack_underscored>_coder` through the shared-postgres container —
+the identical psql channel the Gitea weld rides (`_weld_psql`), matching on
+username *or* email so a JIT row and a legacy row converge the same way,
+people outside the org untouched. In the coder pass it runs after the token
+mint and before the re-apply decision; `_refresh_coder_token_login_type`
+then re-reads `/users/me` and mirrors the live answer onto the document, so
+the deferral lifts from the rows' real state and the same-pass re-apply
+ships `CODER_DISABLE_PASSWORD_AUTH` — install and upgrade both land welded
+in one pass. The password-align lane now reads the row's login type from
+`GET /api/v2/users` and spares non-`password` rows (their probe 401s
+"Incorrect login type" forever, and a lane that read that as drift would
+re-PUT a dead hash every pass). And the lock the user asked for is the
+cadence itself: `sync_stack_identities` — the five-minute timer — runs the
+same conversion, so a row that ever drifts back to `password` re-converts
+within one tick and the next coder pass re-welds the form away.
+
+Fail-safe shape unchanged: no shared-postgres container, no coder database,
+or an unreadable `/users/me` yields honest notes and keeps the password
+form *visible* — the deferral errs toward the human being able to log in,
+never toward trapping them. The correction-5 sentence "convert in a browser
+once" is superseded here, its reasoning (flag-before-conversion traps the
+owner; callback-before-conversion bounces) stands.

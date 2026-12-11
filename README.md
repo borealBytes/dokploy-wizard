@@ -388,10 +388,16 @@ graph TB
   reachable) **and** the owner's row answers `login_type: oidc`. An
   account born with a password answers an OIDC callback with "Incorrect
   login type", and the disable flag 403s the password endpoint for everyone
-  including the owner, so welding the form before the one-time browser
-  conversion would trap the human outside the box they own; the token
-  document records the login type and one watchdog check per pass refreshes
-  it, so the flag ships on the first pass after the conversion.
+  including the owner, so welding the form before the rows convert would
+  trap the human outside the box they own. ADR 0020 correction 21 removed
+  the manual step: every coder pass converts casdoor-roster rows still typed
+  `password` to `oidc` on the shared database (the pin has no single-shot
+  conversion API — the login-type route is GET-only and `convert-login` is a
+  browser two-step, so the wizard mirrors the handshake's own completion
+  write), refreshes the token document from the live answer, and the same
+  pass re-applies the compose — the flag ships with the conversion, and the
+  identity timer re-runs the conversion every tick so a reverted row can
+  never keep the form alive for long.
   `CODER_OIDC_IGNORE_EMAIL_VERIFIED` rides as belt-and-braces (the verified
   claim rides the lowercase `email` userinfo field at the tag read; a stale
   row must never lock a person out). The rung-F `CODER_OIDC_EMAIL_DOMAIN`
@@ -450,7 +456,7 @@ sequenceDiagram
     participant AU as Casdoor - the door
     participant FX as FileX
     P->>CD: visit the coder hostname, no session
-    Note over CD: one way in — the password form is gone<br/>once the deferred flag ships, GitHub default floored
+    Note over CD: one way in — the password form is gone<br/>(the coder pass converts the rows and ships the<br/>flag in the same pass), GitHub default floored
     CD->>AU: redirect to the door, app-coder, PKCE code flow
     P->>AU: password (plus Email/TOTP factor when CASDOOR_REQUIRE_MFA)
     AU->>CD: auth code at /api/v2/users/oidc/callback
@@ -783,7 +789,7 @@ Every fresh install seeds the org named for the stack and one admin from `DOKPLO
 
 `CASDOOR_SMTP_*` wires an optional SMTP provider — invites and password resets go out that door, and Cloudflare Email Sending is the intended fit behind any SMTP host. `CASDOOR_GOOGLE_CLIENT_ID`/`CASDOOR_GOOGLE_CLIENT_SECRET` and `CASDOOR_GITHUB_CLIENT_ID`/`CASDOOR_GITHUB_CLIENT_SECRET` add optional social sign-in linked by verified email, and `CASDOOR_REQUIRE_MFA=1` requires an Email/TOTP second factor org-wide at sign-in. Collaborator passwords declared with `CODER_COLLABORATOR_PASSWORD_*` are carried into the org as normal verified users, so the roster is complete before anyone's first sign-in. What the server ends up carrying is recorded beside the pin: `casdoor-clients.json` holds each surface's server-won credentials plus the cert fingerprint baseline that a lost data volume would break, and `casdoor-provisioner.json` records the built-in admin's init password. `modify` re-converges: SMTP, social, and MFA env edits re-run the shared-core lane and refresh the rows; human passwords do not get reset. On Cloudflare Access OTP boxes the IdP console gets its own Access application, gated by Cloudflare's own email OTP, so gating the IdP never creates a circular dependency.
 
-`CASDOOR_FRONT_DOOR=1` (default OFF) turns that shared session into the box's single login experience (ADR 0020 front-door addendum): the Coder compose additionally renders `CODER_DISABLE_PASSWORD_AUTH` (deferred until the wizard's API token exists **and** the owner account has completed its one-time login-type conversion — closing the password door on a password-born account would trap the owner, and the wizard keeps the form visible until the browser step is done), `CODER_OIDC_IGNORE_EMAIL_VERIFIED`, and `CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE` to floor the GitHub button that 2.40 ships as a built-in default (the sibling `CODER_EXTERNAL_AUTH_*` spelling is deliberately unrendered — it crashes the server at this pin, upstream #32721), so the login page offers exactly one way in; the coder image ships pinned (`CODER_IMAGE`/`CODER_IMAGE_TAG`, default `ghcr.io/coder/coder:v2.40.1`) with an explicit 90-day token ceiling because 2.40 silently cut it to 168h. FileX gets `FILEX_OIDC_AUTO_REDIRECT` (the `?local=1` query still reaches its password form — break-glass stays), and Gitea hides the password sign-in form and passkey button so its built-in OAuth auto-login bounces straight at the `casdoor` source. The seed's app rows carry the real single-login pair (`enableSigninSession` + `enableAutoSignin`) and each tile's `homepageUrl` points at its surface, so `auth.<root-domain>` becomes a launcher that never asks twice. The wizard's own Coder lane moves from passwords to a long-lived API token (`coder-wizard-token.json`, label `dokploy-wizard`, minted over the still-live password session and rotating over its own token after that; visible and rotatable like every other mint), and the collaborator password-align lane goes silent on the server's own capability signal — the login oracle no longer exists. Dokploy stays local-auth: the door needs an anchor that is not the door. The door's surface-by-surface posture, its diagrams, and the captures it still owes live in *The unified door* above.
+`CASDOOR_FRONT_DOOR=1` (default OFF) turns that shared session into the box's single login experience (ADR 0020 front-door addendum): the Coder compose additionally renders `CODER_DISABLE_PASSWORD_AUTH` (deferred until the wizard's API token exists **and** every casdoor-roster account reads the `oidc` login type — the coder pass converts password-born rows itself, on the shared database, and ships the flag in that same pass, so the deferral never waits on a human browser step; closing the password door on an unconverted account would trap its owner, and the wizard keeps the form visible while any roster row is still unconverted), `CODER_OIDC_IGNORE_EMAIL_VERIFIED`, and `CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE` to floor the GitHub button that 2.40 ships as a built-in default (the sibling `CODER_EXTERNAL_AUTH_*` spelling is deliberately unrendered — it crashes the server at this pin, upstream #32721), so the login page offers exactly one way in; the coder image ships pinned (`CODER_IMAGE`/`CODER_IMAGE_TAG`, default `ghcr.io/coder/coder:v2.40.1`) with an explicit 90-day token ceiling because 2.40 silently cut it to 168h. FileX gets `FILEX_OIDC_AUTO_REDIRECT` (the `?local=1` query still reaches its password form — break-glass stays), and Gitea hides the password sign-in form and passkey button so its built-in OAuth auto-login bounces straight at the `casdoor` source. The seed's app rows carry the real single-login pair (`enableSigninSession` + `enableAutoSignin`) and each tile's `homepageUrl` points at its surface, so `auth.<root-domain>` becomes a launcher that never asks twice. The wizard's own Coder lane moves from passwords to a long-lived API token (`coder-wizard-token.json`, label `dokploy-wizard`, minted over the still-live password session and rotating over its own token after that; visible and rotatable like every other mint), and the collaborator password-align lane goes silent on the server's own capability signal — the login oracle no longer exists. Dokploy stays local-auth: the door needs an anchor that is not the door. The door's surface-by-surface posture, its diagrams, and the captures it still owes live in *The unified door* above.
 
 ### Coder
 
@@ -1219,7 +1225,7 @@ exists:
 | Surface | Delta under the door |
 |---|---|
 | Casdoor | The one place a human types; app rows carry `enableSigninSession` + `enableAutoSignin` and each tile deep-links its surface |
-| Coder | One way in once the deferred `CODER_DISABLE_PASSWORD_AUTH` ships; `coder login` and the wizard's stored API token ride the browser flow, never the password endpoint |
+| Coder | One way in — the coder pass converts every casdoor-roster row to the OIDC login type DB-side and ships `CODER_DISABLE_PASSWORD_AUTH` in the same pass (ADR 0020 correction 21); `coder login` and the wizard's stored API token ride the browser flow, never the password endpoint |
 | FileX | The login page bounces to the door; `?local=1` still serves the password form |
 | Gitea | `/user/login` 302s to `/user/oauth2/casdoor`; password basic auth is unchanged for the API and git-over-HTTPS |
 | LiteLLM | Ships **with** the door: app row + `GENERIC_*` render, `/ui/login` → `/sso/key/generate` → Casdoor → `/sso/callback`; `/fallback/login` and the master-key lane survive beside it |
@@ -1513,7 +1519,7 @@ pytest tests/test_cli.py -q
 
 - Dokploy itself is not yet protected by Cloudflare Access because the wizard still needs a safe machine-auth/control path.
 - The retired advisor and research packs are gone in code, not migrated away: their services, hostnames, and volumes stay on older boxes until the wizard's ledger-driven uninstall removes them.
-- The front door's one remaining human step is the owner's one-time login-type conversion in a browser; until it completes the wizard defers `CODER_DISABLE_PASSWORD_AUTH` and the password form stays visible — the deferral is the guard, not a bug.
+- The owner's login-type conversion is automated: every coder pass (and the identity timer) converts casdoor-roster rows still typed `password` to `oidc` on the shared database, and the flag ships in the same pass (ADR 0020 correction 21). The deferral still guards the window — while any roster row is unconverted (e.g. shared Postgres unreachable) the password form stays visible rather than trapping anyone.
 - The door's remaining box measurements live as the §H ledger in `docs/plans/casdoor-front-door-workspec.md`: the no-`code` 302 bounce, the Gitea bounce and keystone probes, the portal-tile and auto-signin reads, and the LiteLLM debug round-trip.
 - Gitea's `LINK_EXISTING_USER_BY_EMAIL` keystone is documented PENDING-BOX — the CLI carries no flag for it at 28.4 and the look-right compose keys are provably inert — so until an admin-UI click or a SQL lane flips the source row, a legacy account's first SSO sign-in follows Gitea's default link flow. LiteLLM UI SSO is the same story: the app row seeds under its flag, while the `GENERIC_*` compose render and the free tier's >5-DB-user count are still owed.
 - Coder's documented env spelling `CODER_EXTERNAL_AUTH_GITHUB_DEFAULT_PROVIDER_ENABLE` crashes the server's boot at v2.40.1 (upstream coder/coder#32721), so the render ships only the `CODER_OAUTH2_*` half that owns the login-page button; the second key returns when the upstream fix ships.

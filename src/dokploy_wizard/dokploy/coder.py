@@ -288,11 +288,15 @@ class DokployCoderBackend:
         login type. Box-measured on the second flip: a legacy password-typed
         account answering the OIDC callback bounces "Incorrect login type"
         (coder refuses to silently re-type an account), so closing the
-        password door before the one-time browser conversion would trap the
-        human owner outside the box they own. With the deferral the box
-        converges pass by pass: mint over the still-live password session
-        inside `ensure_application_ready`, convert in a browser once, and the
-        next render ships the flag from the login-type check onward.
+        password door before the rows convert would trap the human owner
+        outside the box they own. ADR 0020 correction 21 removed the manual
+        half of that doctrine: `ensure_application_ready` converts every
+        casdoor-roster row DB-side (and the identity timer re-runs the same
+        conversion every tick), then re-measures the stored token's login
+        type — so the deferral lifts from the rows' real state, the flag
+        ships in the SAME pass as the conversion, and a row that ever drifts
+        back to `password` re-converts and re-shields the form on the next
+        pass. The lock is the pass itself, not a one-time browser visit.
         """
         if not self._oidc_env:
             from dokploy_wizard.casdoor.clients import federated_surface_values
@@ -337,6 +341,27 @@ class DokployCoderBackend:
         if minted:
             self._wizard_token_minted = True
         return token
+
+    def _door_flag_owed(self) -> bool:
+        """True when this pass must (re-)apply to ship CODER_DISABLE_PASSWORD_AUTH.
+
+        The flag is owed exactly when the render carries it — the deferral in
+        `_federated_oidc_values` has lifted (token document minted, owner row
+        reads `oidc`) — and it has never shipped (`password_door_shipped`
+        unset; `_mark_password_door_shipped` writes that the first time Dokploy
+        accepts a render carrying the flag). A box already welded answers
+        False, so converged passes stay noops; a box whose rows were just
+        converted answers True and the flag ships in that same pass.
+        """
+        if not self._casdoor_front_door:
+            return False
+        from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
+        from dokploy_wizard.state.store import load_coder_wizard_token
+
+        if CODER_DISABLE_PASSWORD_AUTH_KEY not in self._federated_oidc_values():
+            return False
+        document = load_coder_wizard_token(self._state_dir)
+        return document is None or not document.password_door_shipped
 
     def _filex_provisioner_state(self) -> FilexProvisionerState | None:
         """The provisioner record to bake, re-reading state when needed.
@@ -608,16 +633,44 @@ class DokployCoderBackend:
             first_user_provisioned = True
             notes.append(f"Provisioned initial Coder admin for '{self._admin_email}'.")
         session_token = self._coder_session_token()
-        if self._wizard_token_minted:
-            # The token document now exists, so the deferral in
-            # `_federated_oidc_values` lifts: re-render and re-apply to ship
-            # CODER_DISABLE_PASSWORD_AUTH inside this same pass (the re-apply
-            # is skipped only on the fresh-install first boot, where the next
-            # modify delivers it — two-pass doctrine for the one cold box).
+        # ADR 0020 correction 21 — the door lock, read BEFORE the re-apply
+        # decision below. The Casdoor org is the roster of who may hold a
+        # Coder row, so every password-typed roster row is converted to the
+        # OIDC login type here, on the shared Postgres, and the token
+        # document is re-measured so the deferral in `_federated_oidc_values`
+        # lifts from the rows' real state: the password form ships away in
+        # THIS pass instead of waiting on a manual browser conversion. The
+        # roster read here is the one read the identity lanes below consume
+        # unchanged.
+        casdoor_roster, casdoor_groups, casdoor_notes = _casdoor_identity_pass(
+            state_dir=self._state_dir,
+            api=self._casdoor_api,
+            seed=self._casdoor_seed,
+        )
+        notes.extend(casdoor_notes)
+        if casdoor_roster is not None and self._casdoor_front_door:
+            converted = _convert_coder_door_login_types(
+                stack_name=self._stack_name,
+                casdoor_roster=casdoor_roster,
+            )
+            notes.extend(converted)
+            if any(note.startswith("Converted Coder") for note in converted):
+                _refresh_coder_token_login_type(
+                    state_dir=self._state_dir,
+                    hostname=self._hostname,
+                    session_token=session_token,
+                )
+        if self._wizard_token_minted or self._door_flag_owed():
+            # The flag is owed the moment the render carries it (the token
+            # document was minted just now and/or the conversion above
+            # flipped the rows) and it has never shipped: one re-apply
+            # delivers it inside this same pass (the re-apply is skipped
+            # only on the fresh-install first boot, where the next modify
+            # delivers it — two-pass doctrine for the one cold box).
             self._wizard_token_minted = False
             notes.append(
-                "Minted the wizard Coder API token; re-applying the compose to deliver "
-                "the front-door password-auth disable."
+                "Re-applying the Coder compose to weld the front door "
+                "(CODER_DISABLE_PASSWORD_AUTH): the Casdoor button is the only way in."
             )
             self._ensure_compose_applied()
             # The re-apply restarts the server with the flag baked in; the
@@ -798,12 +851,9 @@ class DokployCoderBackend:
         # else can attribute to them), the typo catcher fires once per pass,
         # and the seed/align rides into the per-surface lanes below.
         roster: dict[str, str] = {}
-        casdoor_roster, casdoor_groups, casdoor_notes = _casdoor_identity_pass(
-            state_dir=self._state_dir,
-            api=self._casdoor_api,
-            seed=self._casdoor_seed,
-        )
-        notes.extend(casdoor_notes)
+        # The casdoor roster/groups/notes read was hoisted above the re-apply
+        # block (the door conversion needs it there); this is the same single
+        # read the surfaces below consume.
         if casdoor_roster is not None:
             # ADR 0020 F: the IdP org is the roster for this pass.
             roster = casdoor_roster
@@ -2128,6 +2178,129 @@ def _casdoor_identity_pass(
     return roster, groups, notes
 
 
+def _convert_coder_door_login_types(
+    *,
+    stack_name: str,
+    casdoor_roster: Mapping[str, str],
+) -> list[str]:
+    """Convert casdoor-roster Coder rows to the OIDC login type (ADR 0020 correction 21).
+
+    At the v2.40.1 pin there is NO single-shot conversion to ride: the
+    `/api/v2/users/{user}/login-type` route is GET-only (PATCH and PUT both
+    answer 405, box-measured), `coder users` has no `update` subcommand, and
+    the one server lane that converts — POST `/api/v2/users/{user}/convert-login`
+    — is a two-step browser handshake: it issues an OAuth state JWT that only
+    completes by riding the OIDC callback, which no headless pass can finish
+    (and a human completing it is exactly the revert-prone manual step this
+    lane removes). So the wizard mirrors the handshake's own completion write
+    — `userauth.go` `db.UpdateUserLoginType`, a system-restricted
+    `UPDATE users SET login_type = 'oidc'` leaving the password hash in place
+    (that is what lets the server's own flow convert back) — over the same
+    psql-on-shared-postgres channel the Gitea identity weld already runs.
+    Rows are matched by username OR email against the org roster, so a legacy
+    row and a JIT row re-typed by hand land the same way; people outside the
+    org (none on a front-door box by doctrine, but an adopted Coder-only
+    account answers here) keep their password door.
+
+    Idempotent and drift-proof: converged rows answer zero-affected, so the
+    lane is a no-op note on healthy passes, and a row that ever drifts back
+    to `password` — the "Coder keeps reverting" symptom, whatever wrote it —
+    re-converts on the next pass (or the next timer tick). Skipping is
+    honest: no shared-postgres container, no coder database, or a SQL failure
+    returns notes, and the deferral in `_federated_oidc_values` keeps the
+    password form visible rather than trapping anyone.
+    """
+    from dokploy_wizard.dokploy.gitea import _find_running_container, _weld_psql
+
+    def quote(text: str) -> str:
+        return text.replace("'", "''")
+
+    underscored = stack_name.replace("-", "_")
+    database = f"{underscored}_coder"
+    service_name = f"{stack_name}-shared-postgres"
+    container_id = _find_running_container(service_name)
+    if container_id is None:
+        return [f"Skipped Coder door conversion: no running container for '{service_name}'."]
+    try:
+        answered = _weld_psql(
+            container_id,
+            "postgres",
+            f"select datname from pg_database where datname = '{quote(database)}'",
+        )
+    except RuntimeError as error:
+        return [f"Skipped Coder door conversion: {error}"]
+    if database not in {line.strip() for line in answered.splitlines() if line.strip()}:
+        return [f"Skipped Coder door conversion: database '{database}' not found."]
+    pairs = sorted(
+        (login.strip().lower(), (email or "").strip().lower())
+        for login, email in casdoor_roster.items()
+        if login and login.strip()
+    )
+    if not pairs:
+        return []
+    values = ", ".join(f"('{quote(login)}', '{quote(email)}')" for login, email in pairs)
+    sql = (
+        f"with params(login, email) as (values {values}) "
+        "update users as u set login_type = 'oidc' from params "
+        "where u.login_type = 'password' "
+        "and (lower(u.username) = params.login "
+        "or (params.email <> '' and lower(u.email) = params.email)) "
+        "returning u.username"
+    )
+    try:
+        converted_rows = _weld_psql(container_id, database, sql)
+    except RuntimeError as error:
+        return [f"Skipped Coder door conversion: {error}"]
+    names = {line.strip().lower() for line in converted_rows.splitlines() if line.strip()}
+    if not names:
+        return []
+    roster_by_login = {login.strip().lower(): login.strip() for login in casdoor_roster if login.strip()}
+    by_email = {
+        (email or "").strip().lower(): login.strip()
+        for login, email in casdoor_roster.items()
+        if login and login.strip() and email and email.strip()
+    }
+    return [
+        f"Converted Coder login '{roster_by_login.get(name) or by_email.get(name) or name}' "
+        "to the Casdoor door (login type oidc)."
+        for name in sorted(names)
+    ]
+
+
+def _refresh_coder_token_login_type(
+    *,
+    state_dir: Path,
+    hostname: str,
+    session_token: str,
+) -> None:
+    """Mirror the stored credential's live login type onto the token document.
+
+    The deferral in `_federated_oidc_values` reads the document, not the
+    database, so after a DB-side conversion the document must be re-measured
+    or the flag stays deferred for a pass. Only a real answer rewrites it: a
+    refused or unreachable `/users/me` keeps the stored value (fail-safe —
+    the form stays visible rather than the flag shipping on a guess).
+    """
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    document = load_coder_wizard_token(state_dir)
+    if document is None:
+        return
+    login_type = _coder_token_login_type(hostname=hostname, session_token=session_token)
+    if not login_type or login_type == document.owner_login_type:
+        return
+    write_coder_wizard_token(
+        state_dir,
+        dataclasses.replace(
+            document,
+            owner_login_type=login_type,
+            updated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(
+                timespec="seconds"
+            ),
+        ),
+    )
+
+
 def _coder_roster(*, coder_hostname: str, session_token: str) -> dict[str, str]:
     """Current (non-deleted) Coder users as ``login -> real email``.
 
@@ -2153,12 +2326,15 @@ def _coder_roster(*, coder_hostname: str, session_token: str) -> dict[str, str]:
     return roster
 
 
-def _coder_user_ids(*, coder_hostname: str, session_token: str) -> dict[str, str]:
-    """Current (non-deleted) Coder users as ``login -> user id``.
+def _coder_user_ids(*, coder_hostname: str, session_token: str) -> dict[str, tuple[str, str]]:
+    """Current (non-deleted) Coder users as ``login -> (user id, login type)``.
 
     Same rows and the same deleted-status rule as `_coder_roster`; the align
     lane needs the id (password mutations are addressed by user id, while the
-    roster keys everything by login).
+    roster keys everything by login) and the login type (the ADR 0020
+    correction-21 skip: an oidc-typed row answers every password probe with
+    "Incorrect login type", and aligning on that read would re-PUT a hash
+    the door never checks, every pass).
     """
     users = _coder_request(
         hostname=coder_hostname,
@@ -2167,14 +2343,14 @@ def _coder_user_ids(*, coder_hostname: str, session_token: str) -> dict[str, str
         session_token=session_token,
     )
     rows = users.get("users")
-    ids: dict[str, str] = {}
+    ids: dict[str, tuple[str, str]] = {}
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict) or str(row.get("status") or "") == "deleted":
             continue
         login = str(row.get("username") or "").lower()
         user_id = str(row.get("id") or "")
         if login and user_id:
-            ids[login] = user_id
+            ids[login] = (user_id, str(row.get("login_type") or ""))
     return ids
 
 
@@ -2239,7 +2415,7 @@ def _align_coder_passwords(
     5xx) spares the row: aligning on an unknowable oracle is a guess.
     """
     notes: list[str] = []
-    ids: dict[str, str] | None = None
+    ids: dict[str, tuple[str, str]] | None = None
     if collaborator_passwords and not _coder_password_auth_enabled(hostname=hostname):
         # ADR 0020 front-door: the oracle IS a login, and under
         # CODER_DISABLE_PASSWORD_AUTH every probe 403s — a lane that "aligned"
@@ -2266,9 +2442,20 @@ def _align_coder_passwords(
             continue
         if ids is None:
             ids = _coder_user_ids(coder_hostname=hostname, session_token=session_token)
-        user_id = ids.get(login)
-        if user_id is None:
+        entry = ids.get(login)
+        if entry is None:
             notes.append(f"Skipped Coder password align for '{login}': user id not found (raced delete?).")
+            continue
+        user_id, login_type = entry
+        if login_type and login_type != "password":
+            # ADR 0020 correction 21: the door owns this credential — a
+            # password probe on a converted row always 401s "Incorrect login
+            # type", and a lane that PUT on that signal would re-write a hash
+            # nothing reads, every pass, forever.
+            notes.append(
+                f"Skipped Coder password align for '{login}': login type is "
+                f"'{login_type}' (the Casdoor door owns this credential)."
+            )
             continue
         try:
             _coder_request(
@@ -3377,6 +3564,19 @@ def sync_stack_identities(
         notes.extend(casdoor_notes)
         if casdoor_roster is not None:
             roster = casdoor_roster
+            if stack_name and bool(getattr(casdoor_seed, "front_door", False)):
+                # ADR 0020 correction 21 — the five-minute watchdog: a
+                # password-typed roster row (a legacy row, or anything that
+                # ever re-types one) lands back behind the Casdoor door
+                # within one tick, without waiting for a modify pass. A
+                # conversion here ships no flag (the timer has no Dokploy
+                # client), but a converted row makes the door button work
+                # immediately; the next modify pass welds the form away.
+                notes.extend(
+                    _convert_coder_door_login_types(
+                        stack_name=stack_name, casdoor_roster=casdoor_roster
+                    )
+                )
         else:
             try:
                 roster = _coder_roster(coder_hostname=coder_hostname, session_token=session_token)

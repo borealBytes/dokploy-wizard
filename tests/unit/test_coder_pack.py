@@ -5089,7 +5089,9 @@ def test_align_coder_passwords_repairs_only_refused_logins(
         coder_module, "_coder_password_auth_enabled", lambda **kwargs: True
     )
     monkeypatch.setattr(
-        coder_module, "_coder_user_ids", lambda **kwargs: {"carol": "uuid-carol"}
+        coder_module,
+        "_coder_user_ids",
+        lambda **kwargs: {"carol": ("uuid-carol", "password")},
     )
 
     def fake_request(**kwargs: object) -> dict[str, object]:
@@ -5709,6 +5711,302 @@ def test_apply_with_the_welded_door_marks_the_token_document(tmp_path: Path) -> 
     assert api2.last_create_compose_file is not None
     assert "CODER_DISABLE_PASSWORD_AUTH" not in api2.last_create_compose_file
     assert load_coder_wizard_token(tmp_path).password_door_shipped is False  # type: ignore[union-attr]
+
+
+def test_door_flag_owed_tracks_deferral_and_the_shipped_fact(tmp_path: Path) -> None:
+    # Correction 21: the same-pass re-apply fires exactly when the render
+    # carries the flag and it has never shipped — a deferred render (no doc,
+    # or a password-typed owner) owes nothing, and a welded door owes nothing
+    # so converged passes stay noops.
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    backend = _front_door_backend(tmp_path)
+
+    assert backend._door_flag_owed() is False  # no document: deferral pops the flag
+
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc())
+    assert backend._door_flag_owed() is True
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    assert backend._door_flag_owed() is False
+    write_coder_wizard_token(
+        tmp_path, dataclasses.replace(_oidc_wizard_doc(), owner_login_type="password")
+    )
+    assert backend._door_flag_owed() is False
+    backend._casdoor_front_door = False
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc())
+    assert backend._door_flag_owed() is False
+
+
+def test_refresh_coder_token_login_type_mirrors_the_live_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dokploy_wizard.state.store import (
+        load_coder_wizard_token,
+        write_coder_wizard_token,
+    )
+
+    write_coder_wizard_token(
+        tmp_path, dataclasses.replace(_oidc_wizard_doc(), owner_login_type="password")
+    )
+    monkeypatch.setattr(coder_module, "_coder_token_login_type", lambda **kwargs: "oidc")
+
+    coder_module._refresh_coder_token_login_type(
+        state_dir=tmp_path,
+        hostname="coder.example.com",
+        session_token="pat-abcdef",
+    )
+
+    assert load_coder_wizard_token(tmp_path).owner_login_type == "oidc"
+
+    # An unknowable answer keeps the stored value: fail-safe toward the form
+    # staying visible, never toward shipping the flag on a guess.
+    write_coder_wizard_token(
+        tmp_path, dataclasses.replace(_oidc_wizard_doc(), owner_login_type="password")
+    )
+    monkeypatch.setattr(coder_module, "_coder_token_login_type", lambda **kwargs: None)
+    coder_module._refresh_coder_token_login_type(
+        state_dir=tmp_path,
+        hostname="coder.example.com",
+        session_token="pat-abcdef",
+    )
+    assert load_coder_wizard_token(tmp_path).owner_login_type == "password"
+
+
+def _fake_weld(
+    monkeypatch: pytest.MonkeyPatch, *, databases: str, updated: str
+) -> list[tuple[str, str]]:
+    from dokploy_wizard.dokploy import gitea as gitea_module
+
+    seen: list[tuple[str, str]] = []
+
+    def fake_psql(container_id: str, database: str, sql: str) -> str:
+        seen.append((database, sql))
+        if database == "postgres":
+            return databases
+        return updated
+
+    monkeypatch.setattr(gitea_module, "_find_running_container", lambda name: "ctr-shared")
+    monkeypatch.setattr(gitea_module, "_weld_psql", fake_psql)
+    return seen
+
+
+def test_convert_coder_door_login_types_retypes_roster_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Correction 21: no single-shot conversion API exists at the pin
+    # (login-type is GET-only, convert-login is a browser two-step), so the
+    # lane mirrors userauth.go's own completion write — set the row's login
+    # type to oidc, leave the hash — matched against the org roster by
+    # username OR email, one batched UPDATE per coder database.
+    seen = _fake_weld(
+        monkeypatch,
+        databases="wizard_stack_coder\n",
+        updated="clayton\n",
+    )
+
+    notes = coder_module._convert_coder_door_login_types(
+        stack_name="wizard-stack",
+        casdoor_roster={"clayton": "clayton@openmerge.me", "nina": "nina@openmerge.me"},
+    )
+
+    assert notes == ["Converted Coder login 'clayton' to the Casdoor door (login type oidc)."]
+    assert seen[0][0] == "postgres"
+    database, sql = seen[1]
+    assert database == "wizard_stack_coder"
+    assert "set login_type = 'oidc'" in sql
+    assert "u.login_type = 'password'" in sql
+    assert "lower(u.username) = params.login" in sql
+    assert "lower(u.email) = params.email" in sql
+    assert "('clayton', 'clayton@openmerge.me')" in sql
+    assert "('nina', 'nina@openmerge.me')" in sql
+
+
+def test_convert_coder_door_login_types_is_quiet_once_converged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fake_weld(monkeypatch, databases="wizard_stack_coder\n", updated="")
+
+    notes = coder_module._convert_coder_door_login_types(
+        stack_name="wizard-stack",
+        casdoor_roster={"clayton": "clayton@openmerge.me"},
+    )
+
+    assert notes == []  # healthy pass: zero-affected, zero noise
+    assert len(seen) == 2
+
+
+def test_convert_coder_door_login_types_escapes_roster_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fake_weld(monkeypatch, databases="wizard_stack_coder\n", updated="")
+
+    coder_module._convert_coder_door_login_types(
+        stack_name="wizard-stack",
+        casdoor_roster={"bob's": "bob@example.com"},
+    )
+
+    assert "('bob''s', 'bob@example.com')" in seen[1][1]
+
+
+def test_convert_coder_door_login_types_skips_honestly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dokploy_wizard.dokploy import gitea as gitea_module
+
+    monkeypatch.setattr(gitea_module, "_find_running_container", lambda name: None)
+    assert coder_module._convert_coder_door_login_types(
+        stack_name="wizard-stack", casdoor_roster={"clayton": "c@e.io"}
+    ) == [
+        "Skipped Coder door conversion: no running container for "
+        "'wizard-stack-shared-postgres'."
+    ]
+
+    monkeypatch.setattr(gitea_module, "_find_running_container", lambda name: "ctr")
+    monkeypatch.setattr(gitea_module, "_weld_psql", lambda c, d, sql: "wizard_stack_gitea")
+    assert coder_module._convert_coder_door_login_types(
+        stack_name="wizard-stack", casdoor_roster={"clayton": "c@e.io"}
+    ) == ["Skipped Coder door conversion: database 'wizard_stack_coder' not found."]
+
+    def sql_fails(c: str, d: str, sql: str) -> str:
+        if d == "postgres":
+            return "wizard_stack_coder"
+        raise RuntimeError("Casdoor identity weld SQL failed: boom")
+
+    monkeypatch.setattr(gitea_module, "_weld_psql", sql_fails)
+    assert coder_module._convert_coder_door_login_types(
+        stack_name="wizard-stack", casdoor_roster={"clayton": "c@e.io"}
+    ) == ["Skipped Coder door conversion: Casdoor identity weld SQL failed: boom"]
+
+
+def test_align_coder_passwords_skips_door_typed_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Correction 21: on a converted row the login oracle no longer exists —
+    # every password probe answers 401 "Incorrect login type" forever — so
+    # the lane reads the row's login type, not the refusal, and spares the
+    # dead hash instead of re-PUTting it on every pass.
+    def refused_forever(**kwargs: object) -> str:
+        raise coder_module._CoderHTTPError(status=401)
+
+    monkeypatch.setattr(coder_module, "_coder_login", refused_forever)
+    monkeypatch.setattr(coder_module, "_coder_logout", lambda **kwargs: None)
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: True
+    )
+    monkeypatch.setattr(
+        coder_module,
+        "_coder_user_ids",
+        lambda **kwargs: {"carol": ("uuid-carol", "oidc")},
+    )
+
+    def request_never_runs(**kwargs: object) -> dict[str, object]:
+        raise AssertionError("an oidc-typed row must not get a password PUT")
+
+    monkeypatch.setattr(coder_module, "_coder_request", request_never_runs)
+
+    notes = coder_module._align_coder_passwords(
+        hostname="coder.example.com",
+        session_token="admin-session",
+        coder_users={"carol": "carol@example.com"},
+        collaborator_passwords={"carol": "Declared2"},
+    )
+
+    assert notes == [
+        "Skipped Coder password align for 'carol': login type is 'oidc' "
+        "(the Casdoor door owns this credential)."
+    ]
+
+
+def test_coder_pass_converts_the_door_and_ships_the_flag_in_one_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The live failure, box-receipted: clayton's row stayed login_type=
+    # password, so the deferral never lifted, the email/password form stayed
+    # on the login screen (and an OIDC callback against the password row
+    # bounced "Incorrect login type"). The correction-21 lane converts the
+    # rows on the shared DB during the coder pass, re-measures the token
+    # document, and the same-pass re-apply ships CODER_DISABLE_PASSWORD_AUTH
+    # — one pass, no manual browser step, and the form cannot come back.
+    from dokploy_wizard.state.store import (
+        load_coder_wizard_token,
+        write_coder_wizard_token,
+    )
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(
+        tmp_path, dataclasses.replace(_oidc_wizard_doc(), owner_login_type="password")
+    )
+    backend = _front_door_backend(tmp_path)
+    api = FakeCoderApi()
+    backend._client = api
+
+    monkeypatch.setattr(backend, "_coder_session_token", lambda: "pat-abcdef")
+    monkeypatch.setattr(
+        coder_module,
+        "_coder_login",
+        lambda **kwargs: (_ for _ in ()).throw(
+            AssertionError("a converted, welded pass must not knock the password door")
+        ),
+    )
+    monkeypatch.setattr(
+        backend,
+        "_verify_current_compose_application",
+        lambda: type("HealthyResult", (), {"passed": True})(),
+    )
+    monkeypatch.setattr(coder_module, "_coder_container_name", lambda service_name: "coder-ctr")
+    monkeypatch.setattr(coder_module, "_wait_for_coder_bootstrap_api_ready", lambda host: None)
+    monkeypatch.setattr(coder_module, "_active_template_version_name", lambda **kwargs: None)
+    monkeypatch.setattr(coder_module, "_template_version_names", lambda **kwargs: ())
+    monkeypatch.setattr(coder_module, "_sync_hermes_workspace_secrets", lambda **kwargs: None)
+    monkeypatch.setattr(
+        coder_module, "_migrate_retired_template_workspaces", lambda **kwargs: ()
+    )
+    monkeypatch.setattr(coder_module, "_copy_template_into_container", lambda **kwargs: None)
+    monkeypatch.setattr(coder_module, "_push_default_template", lambda **kwargs: None)
+    monkeypatch.setattr(coder_module, "_retire_removed_templates", lambda **kwargs: ())
+    monkeypatch.setattr(
+        coder_module,
+        "_ensure_default_workspace",
+        lambda **kwargs: coder_module.DefaultWorkspaceOutcome(action="exists"),
+    )
+    converted: list[dict[str, object]] = []
+
+    def fake_convert(**kwargs: Any) -> list[str]:
+        converted.append(dict(kwargs))
+        return [
+            "Converted Coder login 'clayton' to the Casdoor door (login type oidc)."
+        ]
+
+    monkeypatch.setattr(coder_module, "_casdoor_identity_pass", lambda **kwargs: (
+        {"clayton": "clayton@openmerge.me"},
+        {"clayton": set()},
+        [],
+    ))
+    monkeypatch.setattr(coder_module, "_convert_coder_door_login_types", fake_convert)
+    monkeypatch.setattr(coder_module, "_coder_token_login_type", lambda **kwargs: "oidc")
+    monkeypatch.setattr(backend, "_sync_gitea_identities", lambda *a, **k: [])
+    monkeypatch.setattr(backend, "_sync_filex_identities", lambda *a, **k: [])
+    monkeypatch.setattr(backend, "_sync_litellm_identities", lambda *a, **k: [])
+
+    notes = backend.ensure_application_ready()
+
+    assert converted and converted[0]["stack_name"] == "wizard-stack"
+    assert converted[0]["casdoor_roster"] == {"clayton": "clayton@openmerge.me"}
+    assert (
+        "Converted Coder login 'clayton' to the Casdoor door (login type oidc)."
+        in notes
+    )
+    assert any("weld the front door" in note for note in notes)
+    # The re-apply rendered the flag into the compose Dokploy accepted, the
+    # document now reads oidc AND shipped — the deferral can never re-arm on
+    # this box unless a row drifts back, and then the next pass re-converts.
+    assert api.last_create_compose_file is not None
+    assert "CODER_DISABLE_PASSWORD_AUTH" in api.last_create_compose_file
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None
+    assert document.owner_login_type == "oidc"
+    assert document.password_door_shipped is True
 
 
 def test_token_rotation_inherits_the_shipped_weld(
