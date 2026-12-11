@@ -536,3 +536,57 @@ is the operator's to walk.
   with `token_name` + nanosecond `lifetime`, and the capability door is
   `GET /users/auth` (password.enabled), not the per-user `login-type`.
   Implemented exactly so; see the ADR 0020 correction note.
+
+## K. Rung K — group-driven entitlements (plan of record, 2026-12-11)
+
+The operator's doctrine, in their words: *"a group for each thing, named for
+the thing, whose member list IS the access list; adding or removing yourself
+enables or disables it."* Tonight's measurements settled every contract the
+rung needs; none of it is speculative.
+
+**The three groups** (all under the stack organization; display names are the
+human labels, internal names stay stable):
+
+| internal name | displayName | gates | enforcement at the pin |
+|---|---|---|---|
+| `team` | `FileX Shared Folder` | FileX `Shared` mount + workspace mounts | already live — FileX RBAC, casdoor→FileX mirror lane (ADR 0018) |
+| `gitea` | `Gitea Access` | org-team membership in Gitea | Gitea OIDC source `--group-claim-name groups` + `--group-team-map`, applied each login (add AND remove of synced teams) |
+| `litellm` | `LiteLLM APIs` | gateway team membership (and through it, model access) | LiteLLM `general_settings.litellm_jwtauth.team_ids_jwt_field: groups` — reads the claim every SSO login and joins the matching team; the wizard pre-creates team_id = the claim string |
+
+**Measured contracts this session (all box- or source-verified):**
+- Casdoor accepts group names WITH SPACES (`add-group` round-trip at the pin);
+  membership's ONLY storage is the user row's `groups` column as
+  `"<org>/<name>"` strings — the `group` table has no users column, and the
+  UI's member list is a reverse join. Writes ride `get-user` (GET with
+  `id=<org>/<login>` — the client's owner/name params are wrong at v4 and get
+  fixed in this rung) + `update-user` with CSRF.
+- The `groups` claim value form is the stored `"<org>/<name>"` (same column);
+  first live login must confirm and the verdict lands here.
+- Gitea 28.4: no `admin auth link` verb (the login weld is the DB-row lane
+  shipped as ADR 0020 correction 14); team sync flags exist on
+  `add-oauth`/`update-oauth` (`--group-claim-name`, `--group-team-map`,
+  `--admin-group`, `--restricted-group` per the pin's CLI docs); the map's
+  JSON shape is read from the pin source at implementation, not guessed.
+- LiteLLM docs at the pin: teams are NOT auto-created from claims — a claim
+  value with no matching team_id is skipped, so the wizard seeds the team
+  (POST /team/new, team_id = `"<org>/litellm"`, models = the configured list)
+  before anyone's login can bind to it.
+
+**Semantics the operator gets:**
+- Groups are created + display names converged by the casdoor seed (drift
+  only); initial members = the deployer admin + declared collaborators,
+  written at CREATION only — a manual removal afterwards is permanent truth,
+  never re-added by a rerun (that is what makes "remove yourself to disable"
+  survivable against the 5-minute timer).
+- FileX mount: mirror lane unchanged. Gitea: org + write team ensured by the
+  gitea phase; group membership governs the team at every login. LiteLLM:
+  team join on login; the existing user-level allow-list keeps its ADR 0016
+  semantics (the group is additive power, not a regression).
+- Coder stays the honest exception: group→role sync is Premium at the pin,
+  so the account itself remains the unit of workspace access (documented,
+  not silently skipped).
+
+**Deferred within K:** `ui_access_mode: restricted_sso_group` (LiteLLM UI
+hard-gate on the group — one config key, but it can lock the admin out when
+mis-valued; lands with its own measured checkbox). SMTP batch and the phone
+checklists stay on their own lines.
