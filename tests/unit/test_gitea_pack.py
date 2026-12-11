@@ -1254,3 +1254,83 @@ def test_federated_login_source_waits_for_the_seed_document(
     )
     assert not any(call[:3] == ["admin", "auth", "add-oauth"] for call in cli.calls)
     assert not any("login source" in note for note in notes)
+
+
+class _WeldFakes:
+    """Scripted stand-ins for the shared-core psql lane."""
+
+    def __init__(
+        self,
+        *,
+        container: str | None = "pg-container",
+        databases: str = "openmerge_me_gitea\nopenmerge_me_casdoor",
+        roster: str = "clayton\tclayton@example.com\nnina\tnina@example.com",
+        linked: set[str] | None = None,
+        insert_creates: bool = True,
+    ) -> None:
+        self.container = container
+        self.databases = databases
+        self.roster = roster
+        self.linked = set(linked or set())
+        self.insert_creates = insert_creates
+        self.calls: list[tuple[str, str, str]] = []
+
+    def find(self, service_name: str) -> str | None:
+        self.calls.append(("find", service_name, ""))
+        return self.container
+
+    def psql(self, container_id: str, database: str, sql: str) -> str:
+        self.calls.append((database, sql, container_id))
+        if sql.startswith("select datname"):
+            return self.databases
+        if sql.startswith("select name||chr(9)"):
+            return self.roster
+        if sql.startswith("select 1 from external_login_user"):
+            external = sql.split("e.external_id='", 1)[1].split("'", 1)[0]
+            return "1" if external in self.linked else ""
+        if sql.startswith("insert into external_login_user"):
+            external = sql.split("select '", 1)[1].split("'", 1)[0]
+            if self.insert_creates:
+                self.linked.add(external)
+            return "INSERT 0 1" if self.insert_creates else "INSERT 0 0"
+        raise AssertionError(f"unexpected weld SQL: {sql[:80]}")
+
+
+def _weld(monkeypatch: Any, fakes: _WeldFakes) -> list[str]:
+    monkeypatch.setattr(gitea_module, "_find_running_container", fakes.find)
+    monkeypatch.setattr(gitea_module, "_weld_psql", fakes.psql)
+    return gitea_module.weld_casdoor_login_links(stack_name="openmerge-me")
+
+
+def test_weld_links_missing_identities_and_reports(monkeypatch: Any) -> None:
+    fakes = _WeldFakes(linked={"openmerge-me/nina"})
+    notes = _weld(monkeypatch, fakes)
+    assert notes == ["Welded Casdoor identities to Gitea accounts: clayton."]
+    # nina's row existed: no INSERT attempted for her link
+    inserts = [c for c in fakes.calls if c[0] == "openmerge_me_gitea" and c[1].startswith("insert")]
+    assert len(inserts) == 1 and "clayton" in inserts[0][1]
+
+
+def test_weld_all_linked_is_a_single_quiet_note(monkeypatch: Any) -> None:
+    fakes = _WeldFakes(linked={"openmerge-me/clayton", "openmerge-me/nina"})
+    notes = _weld(monkeypatch, fakes)
+    assert notes == ["Casdoor identity weld: every roster identity already linked."]
+    assert not [c for c in fakes.calls if c[1].startswith("insert")]
+
+
+def test_weld_defers_when_the_account_row_is_missing(monkeypatch: Any) -> None:
+    fakes = _WeldFakes(insert_creates=False)
+    notes = _weld(monkeypatch, fakes)
+    assert notes == [
+        "Casdoor identity weld deferred (account or source row pending): clayton, nina."
+    ]
+
+
+def test_weld_inert_without_the_shared_core_databases(monkeypatch: Any) -> None:
+    assert _weld(monkeypatch, _WeldFakes(databases="postgres")) == [
+        "Skipped Casdoor identity weld: shared-core service databases not found."
+    ]
+    assert _weld(monkeypatch, _WeldFakes(container=None)) == [
+        "Skipped Casdoor identity weld: no running container for "
+        "'openmerge-me-shared-postgres'."
+    ]

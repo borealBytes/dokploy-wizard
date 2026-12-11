@@ -1074,7 +1074,9 @@ def weld_casdoor_login_links(*, stack_name: str) -> list[str]:
         + organization.replace("'", "''")
         + "'",
     )
+    gitea_db = f"{underscored}_gitea"
     welded: list[str] = []
+    linked: list[str] = []
     deferred: list[str] = []
     for line in roster_rows.splitlines():
         if "\t" not in line:
@@ -1083,20 +1085,28 @@ def weld_casdoor_login_links(*, stack_name: str) -> list[str]:
         login = login.strip()
         if not login or login == "admin":
             continue
-        safe_email = email.strip().replace("'", "''")
-        external_id = f"{organization}/{login}".replace("'", "''")
-        inserted = _weld_psql(
+        safe_login = login.replace("'", "''")
+        external_id = f"{organization}/{safe_login}"
+        quoted_id = external_id.replace("'", "''")
+        if _weld_link_exists(container_id, gitea_db, quoted_id):
+            linked.append(login)
+            continue
+        _weld_psql(
             container_id,
-            f"{underscored}_gitea",
+            gitea_db,
             "insert into external_login_user (external_id, user_id, login_source_id,"
             " provider, raw_data, email)"
-            f" select '{external_id}', u.id, ls.id, 'casdoor', '{{}}', '{safe_email}'"
+            f" select '{quoted_id}', u.id, ls.id, 'casdoor', '{{}}',"
+            f" '{email.strip().replace("'", "''")}'"
             " from \"user\" u, login_source ls"
-            f" where u.name='{login.replace("'", "''")}' and ls.name='casdoor'"
+            f" where u.name='{safe_login}' and ls.name='casdoor'"
             " and not exists (select 1 from external_login_user e"
-            f"  where e.external_id='{external_id}' and e.login_source_id=ls.id)",
+            f"  where e.external_id='{quoted_id}' and e.login_source_id=ls.id)",
         )
-        if inserted.strip().startswith("INSERT 0 1"):
+        # Re-read rather than trust the command tag: `INSERT 0 0` cannot tell a
+        # concurrent weld from a Gitea account (or the source row) that is not
+        # there yet, and those two answers want different notes.
+        if _weld_link_exists(container_id, gitea_db, quoted_id):
             welded.append(login)
         else:
             deferred.append(login)
@@ -1114,6 +1124,17 @@ def weld_casdoor_login_links(*, stack_name: str) -> list[str]:
     if not welded and not deferred:
         notes.append("Casdoor identity weld: every roster identity already linked.")
     return notes
+
+
+def _weld_link_exists(container_id: str, gitea_db: str, external_id: str) -> bool:
+    """True when the casdoor-sourced link row for this external id exists."""
+    row = _weld_psql(
+        container_id,
+        gitea_db,
+        "select 1 from external_login_user e join login_source ls on ls.id=e.login_source_id"
+        f" where e.external_id='{external_id}' and ls.name='casdoor' limit 1",
+    )
+    return row.strip() == "1"
 
 
 def _weld_psql(container_id: str, database: str, sql: str) -> str:
