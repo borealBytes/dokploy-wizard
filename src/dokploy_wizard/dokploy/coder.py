@@ -2289,6 +2289,11 @@ def _convert_coder_door_login_types(
     except RuntimeError as error:
         return [f"Skipped Coder door conversion: {error}"]
     names = {line.strip().lower() for line in converted_rows.splitlines() if line.strip()}
+    # psql answers `UPDATE ... RETURNING` with the affected-count command tag
+    # on its own line (box-measured on the correction-21 second pass: the
+    # zero-affected tag surfaced as a converted login named 'update 0').
+    # Coder usernames never carry spaces, so `<verb> <count>` is noise.
+    names = {name for name in names if not re.fullmatch(r"(update|insert|delete|select) \d+", name)}
     if not names:
         return []
     roster_by_login = {login.strip().lower(): login.strip() for login in casdoor_roster if login.strip()}

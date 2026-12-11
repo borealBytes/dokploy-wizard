@@ -5832,7 +5832,9 @@ def test_convert_coder_door_login_types_retypes_roster_rows(
     seen = _fake_weld(
         monkeypatch,
         databases="wizard_stack_coder\n",
-        updated="clayton\n",
+        # The real psql output shape: returned usernames plus the
+        # affected-count command tag on its own line (box-measured).
+        updated="clayton\nUPDATE 1\n",
     )
 
     notes = coder_module._convert_coder_door_login_types(
@@ -5855,7 +5857,10 @@ def test_convert_coder_door_login_types_retypes_roster_rows(
 def test_convert_coder_door_login_types_is_quiet_once_converged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen = _fake_weld(monkeypatch, databases="wizard_stack_coder\n", updated="")
+    # Box-measured second-pass shape: zero-affected answers with just the
+    # command tag, and the tag is noise — not a converted login named
+    # 'update 0'.
+    seen = _fake_weld(monkeypatch, databases="wizard_stack_coder\n", updated="UPDATE 0\n")
 
     notes = coder_module._convert_coder_door_login_types(
         stack_name="wizard-stack",

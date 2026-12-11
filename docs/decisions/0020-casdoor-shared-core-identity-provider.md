@@ -978,3 +978,12 @@ half-welded server. The studio mirror of the same lesson: under
 `CASDOOR_FRONT_DOOR` the coder capture lane refuses the password-form
 fallback outright (that silent fallback is exactly what photographed the
 un-converted page for weeks and called it green).
+
+Receipt from the same deploy, lane hygiene: psql answers the batched
+`UPDATE ... RETURNING` with its affected-count command tag on its own line,
+so the converged third pass initially noted a converted login named
+'update 0'. Coder usernames never carry spaces; the lane now drops
+`<verb> <count>` lines. The weld notes otherwise behaved exactly as
+designed: the shipping pass converted the owner's row (its note rode the
+crashed output), the gated second pass answered "every roster identity
+already linked" and synced the secrets lanes clean.
