@@ -198,3 +198,11 @@ a ~13.6-minute in-pass ceiling — with the ledger-retry pass unchanged as
 the last resort. The empirical shape stands: waits converge the race for
 natural teardowns (connections already gone), retries own it for force-
 kills.
+
+Addendum (2026-12-11, cold cycle 8): the widened 10x30 s ladder still lost
+attempt 1 to residual 1022s (1711.7 s) — the fourth independent measurement
+of the ~15-min force-kill expiry, and evidence the ceiling is Cloudflare-side
+rather than a backoff we can tune past. The 600 s-cooldown retry converged in
+12.2 s, the third same-day sub-minute confirmation (93 s, 9.6 s, 12.2 s). The
+doctrine stands: uninstall retry-on-cooldown IS the force-kill recovery; no
+manual docker surgery.
