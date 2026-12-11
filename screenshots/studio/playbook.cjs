@@ -42,9 +42,9 @@ const SHOTS = [
   {
     shot: 'dokploy-docker', area: 'dokploy', service: 'dokploy',
     caption: 'The Docker page: every wizard service is a plain compose project on the box’s own engine — inspect and restart it by hand whenever you like.',
-    // Route box-owed on the rebuild pass: /docker is the admin Docker page
-    // (tabs: visualizer, networks, volumes); adjust after the first probe.
-    steps: [{ goto: '/docker' }, { waitForSelector: 'text=/Docker|Visualiz|Networks|Volumes/i', timeout: 30000 }, { wait: 3500 }],
+    // Route box-probed on the live box (v0.31.11): the admin Docker page is
+    // /dashboard/docker — the sidebar item beside Traefik; bare /docker 404s.
+    steps: [{ goto: '/dashboard/docker' }, { waitForSelector: 'text=/Containers|Images|Volumes|Networks/i', timeout: 30000 }, { wait: 3500 }],
   },
   {
     shot: 'dokploy-swarm', area: 'dokploy', terminal: true,
