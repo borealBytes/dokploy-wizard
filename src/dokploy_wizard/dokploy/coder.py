@@ -254,6 +254,16 @@ class DokployCoderBackend:
         # re-applies the compose once (delivering CODER_DISABLE_PASSWORD_AUTH
         # in the SAME pass instead of waiting for the next modify).
         self._wizard_token_minted = False
+        # Set when THIS pass flipped a Coder login row to the door's login
+        # type. The token document's `owner_login_type` claim can lag the
+        # flip by a pass (box-measured, proof run 7: the refresh probe rides
+        # `/users/me`, whose answer on the pinned version does not always
+        # carry the field, and the re-mint lane records the LOGIN SESSION's
+        # type — a password session, minted before the flip ran). The flip
+        # itself is the stronger fact, so the deferral honors the latch
+        # directly: a pass that just converted the rows never defers on a
+        # claim it has not yet managed to re-measure.
+        self._door_rows_converted = False
         self._root_domain = root_domain
         self._litellm_admin_api = litellm_admin_api
         self._state_dir = state_dir
@@ -315,9 +325,14 @@ class DokployCoderBackend:
 
         if values.get(CODER_DISABLE_PASSWORD_AUTH_KEY):
             document = load_coder_wizard_token(self._state_dir)
-            if document is None or document.owner_login_type != "oidc":
+            if document is None or (
+                document.owner_login_type != "oidc" and not self._door_rows_converted
+            ):
                 # Fail-closed on the door and fail-safe on the human: any
-                # unmeasured or password-typed owner keeps the form visible.
+                # unmeasured or password-typed owner keeps the form visible —
+                # unless THIS pass flipped the rows itself (run 7, box-measured:
+                # the claim lags the flip one pass, and the lag starved the
+                # weld the pass had already earned).
                 values.pop(CODER_DISABLE_PASSWORD_AUTH_KEY)
             elif document.password_door_shipped and _coder_password_auth_enabled(
                 hostname=self._hostname
@@ -375,7 +390,14 @@ class DokployCoderBackend:
         from dokploy_wizard.state.store import load_coder_wizard_token
 
         if CODER_DISABLE_PASSWORD_AUTH_KEY not in self._federated_oidc_values():
-            return False
+            # The render is not inert: it live-verifies the shipped claim and
+            # may have JUST stripped the flag while clearing that stale claim
+            # (run 7, box-measured — the owed check's own render killed the
+            # debt it was checking, and the cold box never re-welded). One
+            # re-render asks the question honestly: a claim this call cleared
+            # leaves the flag on the next render, and the debt is honored.
+            if CODER_DISABLE_PASSWORD_AUTH_KEY not in self._federated_oidc_values():
+                return False
         document = load_coder_wizard_token(self._state_dir)
         return document is None or not document.password_door_shipped
 
@@ -671,6 +693,11 @@ class DokployCoderBackend:
             )
             notes.extend(converted)
             if any(note.startswith("Converted Coder") for note in converted):
+                # The flip is the fact; the document's claim is only its
+                # shadow, and the shadow lags (run 7). Latch it so every
+                # render of this pass — and the shipping decision below —
+                # reads the rows' real state.
+                self._door_rows_converted = True
                 _refresh_coder_token_login_type(
                     state_dir=self._state_dir,
                     hostname=self._hostname,
@@ -737,15 +764,35 @@ class DokployCoderBackend:
                 default_alias=f"{self._ai_default_provider}/{self._ai_default_model}"
             )
         )
-        _sync_hermes_workspace_secrets(
-            container_name=container_name,
-            hostname=self._hostname,
-            session_token=session_token,
-            hermes_inference_provider=self._hermes_inference_provider,
-            hermes_model=self._hermes_model,
-            ai_default_base_url=hermes_litellm_base_url,
-            ai_default_api_key=self._ai_default_api_key,
-        )
+        def _sync_hermes_secrets() -> None:
+            nonlocal container_name
+            # Repair pass 2, box-measured: Dokploy can swap the task container
+            # between the name resolution above and the exec below (the pass
+            # crashed on `container ... is not running` right after a welded
+            # settle). The replacement comes up seconds later — re-resolve and
+            # retry, the same patience the settle gate already shows.
+            for attempt in range(3):
+                try:
+                    _sync_hermes_workspace_secrets(
+                        container_name=container_name,
+                        hostname=self._hostname,
+                        session_token=session_token,
+                        hermes_inference_provider=self._hermes_inference_provider,
+                        hermes_model=self._hermes_model,
+                        ai_default_base_url=hermes_litellm_base_url,
+                        ai_default_api_key=self._ai_default_api_key,
+                    )
+                    return
+                except CoderError as error:
+                    if "is not running" not in str(error) or attempt == 2:
+                        raise
+                    time.sleep(5.0)
+                    container_name = (
+                        _coder_container_name(_service_name(self._stack_name))
+                        or container_name
+                    )
+
+        _sync_hermes_secrets()
         shared_network_name = _shared_network_name(self._stack_name)
         # One template, one world: the collapsed desktop template is the only thing
         # the wizard seeds. Everything else the wizard ever pushed is retired below,

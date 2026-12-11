@@ -1044,3 +1044,28 @@ answer for: the install's gate window observed 90s of `enabled:false`
 while no deploy log, no stored content, and no container env carried the
 flag anywhere in that window. The next cold proof either re-creates that
 anomaly with receipts attached or can't produce it at all.
+
+Run-7 addendum (2026-12-11, seventh cold proof — the form stayed open on a
+GREEN install): the settle-window theory was incomplete, and the box kept
+the receipt. The state directory survived a force-killed teardown, so the
+coder phase began riding the DEAD stored token (the liveness probe hit the
+still-booting server, returned transient, and the ladder rides on transient
+by design); the re-mint that followed recorded `minted = document is None`
+— False, because a document existed, from a server that no longer did; and
+the owed check's own render live-rejected the stale shipped claim, so the
+strip and the strip's absence-of-flag answer landed in the same breath the
+check asked the question. The block never entered, the conversion note
+printed anyway (pssql needs no token), and the pass reported healthy with
+the password form open. Three fixes, one commit: the owed check re-renders
+once after a missing flag — a claim IT cleared leaves the flag on the next
+render and the debt survives the render that paid the interest; a pass that
+flipped rows latches (`_door_rows_converted`), because the DB flip is the
+stronger fact over the document's claim, which the box showed can lag by a
+pass when the mint rode in through the password lane; and the secrets exec
+lane re-resolves the container and retries on `is not running` — the eighth
+receipt (repair pass 2): the settle gate verified the weld, then Dokploy
+swapped the task container between the name resolution and the exec, and
+an otherwise-converged pass exited 1. The repair pass 2 deploy (20:58:49Z
+log, container env flag, `password.enabled=false`) proves the block itself
+fires the moment the claim reads false — which is exactly what the fixed
+cold-install path now guarantees within the installing pass.

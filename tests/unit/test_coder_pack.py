@@ -5757,7 +5757,9 @@ def test_welded_box_keeps_the_flag_on_the_live_confirmation(
     assert backend._door_flag_owed() is False
 
 
-def test_door_flag_owed_tracks_deferral_and_the_shipped_fact(tmp_path: Path) -> None:
+def test_door_flag_owed_tracks_deferral_and_the_shipped_fact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Correction 21: the same-pass re-apply fires exactly when the render
     # carries the flag and it has never shipped — a deferred render (no doc,
     # or a password-typed owner) owes nothing, and a welded door owes nothing
@@ -5772,6 +5774,11 @@ def test_door_flag_owed_tracks_deferral_and_the_shipped_fact(tmp_path: Path) -> 
     write_coder_wizard_token(tmp_path, _oidc_wizard_doc())
     assert backend._door_flag_owed() is True
     write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    # A `shipped` claim owes nothing only when the RUNNING server confirms
+    # the weld. Without the stub below the probe misses and the claim is
+    # live-rejected — and (run 7) that rejection is itself the debt, asserted
+    # in test_owed_check_honors_the_debt_its_own_render_just_cleared.
+    monkeypatch.setattr(coder_module, "_coder_password_auth_enabled", lambda **kwargs: False)
     assert backend._door_flag_owed() is False
     write_coder_wizard_token(
         tmp_path, dataclasses.replace(_oidc_wizard_doc(), owner_login_type="password")
@@ -6724,3 +6731,162 @@ def test_ceiling_wait_fails_loud_with_the_enforced_number(
             attempts=2,
             delay_seconds=0.0,
         )
+
+
+def test_owed_check_honors_the_debt_its_own_render_just_cleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Proof run 7 (box-measured): on a cold install under a survived state
+    # directory, the owed check's own render live-rejected the stale shipped
+    # claim — and the strip it performed in that same breath made the flag
+    # question answer False. The block never ran and the box stayed open
+    # while the pass reported green. The check now re-renders once after a
+    # missing flag: a claim this call cleared leaves the flag on the next
+    # render, and the debt outlives the render that paid the interest.
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    monkeypatch.setattr(coder_module, "_coder_password_auth_enabled", lambda **kwargs: True)
+    backend = _front_door_backend(tmp_path)
+
+    assert backend._door_flag_owed() is True
+
+
+def test_conversion_this_pass_lifts_a_lagging_login_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Run-7 variant two: the re-mint lane records the LOGIN SESSION's type —
+    # a password session on a cold box — and the in-pass refresh can measure
+    # empty, so the document's owner_login_type claim lags the psql flip by
+    # a pass. The flip itself is the stronger fact: a pass that converted
+    # rows latches, and the deferral renders from the rows' real state.
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(
+        tmp_path,
+        dataclasses.replace(_oidc_wizard_doc(), owner_login_type="password"),
+    )
+    monkeypatch.setattr(coder_module, "_coder_password_auth_enabled", lambda **kwargs: True)
+    backend = _front_door_backend(tmp_path)
+
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in backend._federated_oidc_values()
+    assert backend._door_flag_owed() is False  # nothing flipped THIS pass yet
+    backend._door_rows_converted = True
+    assert backend._federated_oidc_values()["CODER_DISABLE_PASSWORD_AUTH"] == "true"
+    assert backend._door_flag_owed() is True
+
+
+def _stub_coder_pass_lanes(monkeypatch: pytest.MonkeyPatch, backend: Any) -> None:
+    """Silence every pass-lane boundary the weld tests do not exercise."""
+    monkeypatch.setattr(coder_module, "_retire_removed_templates", lambda **kwargs: ())
+    monkeypatch.setattr(
+        coder_module,
+        "_ensure_default_workspace",
+        lambda **kwargs: coder_module.DefaultWorkspaceOutcome(action="exists"),
+    )
+    monkeypatch.setattr(coder_module, "_migrate_retired_template_workspaces", lambda **kwargs: ())
+    monkeypatch.setattr(coder_module, "_copy_template_into_container", lambda **kwargs: None)
+    monkeypatch.setattr(coder_module, "_push_default_template", lambda **kwargs: None)
+    monkeypatch.setattr(coder_module, "_active_template_version_name", lambda **kwargs: None)
+    monkeypatch.setattr(coder_module, "_template_version_names", lambda **kwargs: ())
+    monkeypatch.setattr(coder_module, "_wait_for_coder_bootstrap_api_ready", lambda host: None)
+    monkeypatch.setattr(
+        coder_module,
+        "_casdoor_identity_pass",
+        lambda **kwargs: ({"clayton": "clayton@openmerge.me"}, {"clayton": set()}, []),
+    )
+    monkeypatch.setattr(
+        coder_module,
+        "_convert_coder_door_login_types",
+        lambda **kwargs: ["Converted Coder login 'clayton' to the Casdoor door (login type oidc)."],
+    )
+    monkeypatch.setattr(coder_module, "_coder_token_login_type", lambda **kwargs: "oidc")
+    monkeypatch.setattr(backend, "_sync_gitea_identities", lambda *a, **k: [])
+    monkeypatch.setattr(backend, "_sync_filex_identities", lambda *a, **k: [])
+    monkeypatch.setattr(backend, "_sync_litellm_identities", lambda *a, **k: [])
+
+
+def test_run7_cold_box_welds_inside_the_installing_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The full run-7 replay: a survived document claims the weld (shipped)
+    # for a server that no longer exists, the rebuilt box answers
+    # password.enabled=true, and the conversion flips the rows in-pass. The
+    # install must enter the re-apply block, deliver the flag, and mark the
+    # claim — no second pass, no open form behind a green proof.
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    backend = _front_door_backend(tmp_path)
+    api = FakeCoderApi()
+    backend._client = api
+    monkeypatch.setattr(backend, "_coder_session_token", lambda: "pat-abcdef")
+    monkeypatch.setattr(
+        backend,
+        "_verify_current_compose_application",
+        lambda: type("HealthyResult", (), {"passed": True})(),
+    )
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: True
+    )  # rebuilt server: the stale claim is rejected by the live door
+    monkeypatch.setattr(coder_module, "_coder_container_name", lambda service_name: "coder-ctr")
+    monkeypatch.setattr(coder_module, "_wait_for_password_door_welded", lambda **kwargs: 0)
+    monkeypatch.setattr(coder_module, "_sync_hermes_workspace_secrets", lambda **kwargs: None)
+    _stub_coder_pass_lanes(monkeypatch, backend)
+
+    notes = backend.ensure_application_ready()
+
+    assert any("weld the front door" in note for note in notes)
+    assert api.last_create_compose_file is not None
+    assert "CODER_DISABLE_PASSWORD_AUTH" in api.last_create_compose_file
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None
+    assert document.password_door_shipped is True
+
+
+def test_secret_sync_survives_a_container_swap_mid_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Repair pass 2 (box-measured): the settle gate verified the weld, then
+    # Dokploy swapped the task container between the exec lane's name
+    # resolution and its exec — `container ... is not running` killed an
+    # otherwise-converged pass. The lane re-resolves and retries.
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    backend = _front_door_backend(tmp_path)
+    api = FakeCoderApi()
+    backend._client = api
+    monkeypatch.setattr(backend, "_coder_session_token", lambda: "pat-abcdef")
+    monkeypatch.setattr(
+        backend,
+        "_verify_current_compose_application",
+        lambda: type("HealthyResult", (), {"passed": True})(),
+    )
+    monkeypatch.setattr(coder_module, "_coder_password_auth_enabled", lambda **kwargs: False)
+    names = iter(["coder-old", "coder-new"])
+    monkeypatch.setattr(coder_module, "_coder_container_name", lambda service_name: next(names))
+    monkeypatch.setattr(coder_module, "_wait_for_password_door_welded", lambda **kwargs: 0)
+    slept: list[float] = []
+    monkeypatch.setattr(coder_module.time, "sleep", lambda seconds: slept.append(seconds))
+    seen: list[str] = []
+
+    def flaky_sync(*, container_name: str, **kwargs: Any) -> None:
+        seen.append(container_name)
+        if len(seen) == 1:
+            raise coder_module.CoderError(
+                "Unable to sync Coder secret 'hermes-inference-provider':"
+                " Error response from daemon: container 0d88 is not running"
+            )
+
+    monkeypatch.setattr(coder_module, "_sync_hermes_workspace_secrets", flaky_sync)
+    _stub_coder_pass_lanes(monkeypatch, backend)
+
+    backend.ensure_application_ready()
+
+    assert seen == ["coder-old", "coder-new"]
+    assert slept == [5.0]
