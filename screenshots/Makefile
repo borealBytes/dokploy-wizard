@@ -46,6 +46,7 @@ all: demo-seed
 	$(RUN) capture.mjs $(ARGS) --all
 	$(RUN) redact.mjs --in /repo/screenshots/raw --out /repo/screenshots
 	$(MAKE) demo-teardown
+	uv run $(ROOT)/screenshots/tour_gallery.py
 
 redact:
 	$(RUN) redact.mjs --in /repo/screenshots/raw --out /repo/screenshots
