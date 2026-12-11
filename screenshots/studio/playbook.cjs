@@ -180,8 +180,11 @@ const SHOTS = [
     steps: [
       { goto: '/workspaces' }, { wait: 2500 },
       { click: 'table tbody tr td a' }, { wait: 2000 },
-      { waitForSelector: 'a:has-text("Hermes Desktop")', timeout: 60000 },
-      { follow: 'a:has-text("Hermes Desktop")' },
+      // Box-probed (v2.40.1): on the detail page this third tile renders
+      // icon-only (no text node for has-text, and the label attribute is
+      // out of selector reach) — the subdomain-app href is the deterministic
+      // lane: slug--ws--owner is Coder's own wildcard routing contract.
+      { goto: 'https://hermes-desktop--{ws}--{owner}.{root}/' },
       { waitForSelector: 'body' }, { wait: 8000 },
     ],
   },
