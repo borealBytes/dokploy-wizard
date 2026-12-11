@@ -51,14 +51,13 @@ cp screenshots/redact.env.example screenshots/redact.env   # fill YOUR values
 chmod 600 screenshots/redact.env
 cd screenshots
 make build
-make demo-seed                 # re-prime the demo capture prop (below); on a
-                               # door box it creates the Casdoor row and WAITS
-                               # for the identity timer (up to 7 min) to
-                               # converge the lanes — no forced pass needed
-                               # (or speed it up: dokploy-wizard-remote
-                               # sync-identities …)
-make all                       # every shot, then the demo teardown
+make all                       # seeds the demo prop first (the prop forces one
+                               # identity-reconciliation pass and polls, so the
+                               # multi-user shots never race the 5-min cadence),
+                               # captures every shot, redacts, then tears the
+                               # prop down
                                # or: make shot SHOT=gitea-profile
+                               #     make demo-seed / demo-status / demo-teardown
 ```
 
 Point the studio at non-default URLs with `--url=service=https://…` appended
@@ -71,9 +70,13 @@ Several surfaces only prove anything with a *second person* present
 (`coder-users`, `filex-people`, `litellm-users`, the walkthrough strip), so a
 `demo` account is seeded for capture. On a door box the prop IS the
 walkthrough: one `add-user` POST at Casdoor (exactly what the console does),
-then the product's own 5-minute identity timer springs the Gitea account and
-login weld, the FileX account and private storage, and the LiteLLM user — the
-prop polls the lanes and fails loudly rather than photographing a painted set.
+then the product's own identity reconciliation springs the Gitea account and
+login weld, the FileX account and private storage, and the LiteLLM user. The
+prop TRIGGERS that pass (`systemctl start dokploy-wizard-identity.service` —
+the same oneshot the 5-minute timer fires, and the timer stays the unattended
+path) and polls the lanes, failing loudly rather than photographing a painted
+set; waiting passively for the cadence instead is what cost the first full-door
+shoot pass two walkthrough frames.
 Only the Coder workspace (a person's own click, and the row that would JIT at
 their first login) is prodded by CLI, riding the wizard's stored token because
 the door welds the password login for everyone. It is a prop, not a fixture:
@@ -93,7 +96,7 @@ the door, Coder's single option, the JIT first login, the welded Gitea landing
 with no linking hoop, and the sprung profile:
 
 ```bash
-make demo-seed   # one Casdoor row + the timer converging; CLI-minted workspace
+make demo-seed   # one Casdoor row; forced identity pass converges the lanes
 make shot SHOT=walkthrough-casdoor-user && \
   make shot SHOT=walkthrough-login && \
   make shot SHOT=walkthrough-workspace && \

@@ -37,11 +37,12 @@ shot:
 	$(RUN) capture.mjs $(ARGS) --shot $(SHOT)
 	$(RUN) redact.mjs --in /repo/screenshots/raw --out /repo/screenshots --shot $(SHOT)
 
-# A full run owns the demo prop at the END: the box must not keep demo as a
-# permanent resident. Seeding is a documented PRE-step (`make demo-seed`,
-# then one forced coder pass for the identity pre-flight — see README),
-# because the boot lane needs minutes the capture lane cannot wait on.
-all:
+# A full run owns the demo prop END to END. Seeding is part of the recipe
+# (not a manual pre-step): the prop forces one reconciliation pass and
+# polls, so the multi-user shots never race the 5-minute identity cadence
+# (a 50/52 pass measured exactly that race), and the teardown at the end
+# keeps demo out of the box's permanent population.
+all: demo-seed
 	$(RUN) capture.mjs $(ARGS) --all
 	$(RUN) redact.mjs --in /repo/screenshots/raw --out /repo/screenshots
 	$(MAKE) demo-teardown

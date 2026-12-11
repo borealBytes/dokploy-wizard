@@ -15,9 +15,12 @@ All API shapes here were measured on the box (2026-11-19/20):
             type="login", NOT "password"); then POST /api/add-user
             {owner: <stack>, name, email, password, type: normal-user}.
             Creating the row HERE (not in Coder) is the door-era point of the
-            prop: the 5-minute identity timer converges everything else —
-            gitea pre-stand + weld, FileX account + private storage, LiteLLM
-            user — and the prop just waits for the lanes, loudly.
+            prop: the identity lanes converge everything else — gitea
+            pre-stand + weld, FileX account + private storage, LiteLLM
+            user — via the same reconciliation pass the on-box 5-minute
+            timer fires (systemd oneshot dokploy-wizard-identity.service);
+            the prop TRIGGERS that pass and polls, loudly, rather than
+            racing the cadence (a 50/52 shoot pass proved the race is real).
   coder   : the token lane now prefers the wizard's stored document
             (state file coder-wizard-token.json): under
             CODER_DISABLE_PASSWORD_AUTH the password login welds 401 for
@@ -354,28 +357,10 @@ class DemoProp:
                 raise RuntimeError(f"casdoor add-user failed ({code}): {payload[:300]}")
             print(f"casdoor user '{DEMO_USER}': created under '{self.stack}'")
 
-        # Wait for the timer (cadence 5 min): the consumer lanes must show
-        # the person before the shots ride them. Loud on timeout. The CODER
-        # row is deliberately not waited for — on a human path it JITs at
-        # the first door login (that IS the walkthrough's next frame), but
-        # the workspace prodded below needs an owner row to hang from, so
-        # the prop mints it the same shape the callback would have made.
-        deadline = time.monotonic() + 420
-        seen: dict[str, list[str]] = {}
-        while time.monotonic() < deadline:
-            seen = self.status()
-            if (DEMO_USER in seen["gitea"] and DEMO_USER in seen["filex"]
-                    and DEMO_USER in seen["litellm"]):
-                break
-            time.sleep(15)
-        else:
-            raise RuntimeError(f"identity lanes did not converge in 7 minutes: {seen}")
-        print(f"converged: gitea+filex+litellm rows all carry '{DEMO_USER}'")
-
-        # The workspace is the one thing a person clicks; the prop clicks it
-        # so the shot has a running box. `create` asks "Confirm create?
-        # (yes/no)" and EOFs on a no-TTY exec — the GLOBAL --yes (accepted
-        # here, unlike on `users delete`) is what makes it run through.
+        # The CODER row is minted here rather than JITted by the first door
+        # login (the walkthrough's next frame on the human path) because the
+        # consumer lanes roster off it and the workspace prodded below needs
+        # an owner row to hang from — same shape the callback would make.
         token = self._coder_token()
         container = self._coder_server_container()
         env = ("-e CODER_URL=http://127.0.0.1:3000 "
@@ -408,7 +393,11 @@ class DemoProp:
                    f"echo yes | docker exec -i {env} {container} /opt/coder users activate "
                    f"{DEMO_USER} 2>&1; echo EXIT=$?")
         print(f"coder activate '{DEMO_USER}':\n{out[-300:]}")
-        # The wizard's own default-workspace rule (coder.py
+        # The workspace is the one thing a person clicks; the prop clicks it
+        # so the shot has a running box. `create` asks "Confirm create?
+        # (yes/no)" and EOFs on a no-TTY exec — the GLOBAL --yes (accepted
+        # here, unlike on `users delete`) is what makes it run through.
+        # Wizard's own default-workspace rule (coder.py
         # `_default_workspace_name`): the root domain with dots stripped plus
         # '-workspace' — a hardcoded name from another box's root silently
         # creates a second workspace the shots never show.
@@ -429,8 +418,49 @@ class DemoProp:
         # S3 key 403s on upload with 'buckets map to filex storages and are
         # created by an administrator', because FileX reads a missing grant
         # as a missing bucket). The identity pass syncs the casdoor group
-        # into FileX on its next tick; the two-person file story needs it.
+        # into FileX — the forced pass below is that sync; the two-person
+        # file story needs it.
         self.join_gate_group(cookie)
+
+        # Convergence is TRIGGERED, not waited for: every input the lanes
+        # read now exists (casdoor row, coder roster row, gate-group
+        # write), so one deliberate reconciliation pass lands the gitea
+        # pre-stand + weld, the FileX pre-stand + group mirror, and the
+        # LiteLLM upsert immediately. Racing the 5-minute cadence instead
+        # is what cost the first full-door shoot pass its two demo shots
+        # (the walkthrough frames ran before the post-seed tick).
+        lanes = ("gitea", "filex", "litellm")
+
+        def converged(seen: dict[str, list[str]]) -> bool:
+            return all(DEMO_USER in seen.get(lane, []) for lane in lanes)
+
+        seen: dict[str, list[str]] = {}
+        for attempt in (1, 2, 3):
+            self.run_identity_pass()
+            deadline = time.monotonic() + 45
+            while not converged(seen := self.status()) and time.monotonic() < deadline:
+                time.sleep(10)
+            if converged(seen):
+                print(
+                    "converged: gitea+filex+litellm rows all carry "
+                    f"'{DEMO_USER}' (forced identity pass #{attempt})"
+                )
+                return
+            short = [lane for lane in lanes if DEMO_USER not in seen.get(lane, [])]
+            print(f"identity pass #{attempt} left the lanes short: {short}; retrying")
+        raise RuntimeError(f"identity lanes did not converge after 3 forced passes: {seen}")
+
+    def run_identity_pass(self, timeout: int = 300) -> None:
+        # The reconciliation unit is the EXACT path the on-box timer fires
+        # (Type=oneshot; ExecStart = python -m dokploy_wizard
+        # sync-identities --env-file … --state-dir …), so `start` blocks
+        # until a full pass lands — the prop converges in seconds instead
+        # of racing the cadence. reset-failed first: a unit that once
+        # exited non-zero refuses start until the failure state clears.
+        _run(self.client,
+             "systemctl reset-failed dokploy-wizard-identity.service 2>/dev/null;"
+             " systemctl start dokploy-wizard-identity.service",
+             timeout=timeout)
 
     def join_gate_group(self, cookie: str) -> None:
         # ADR 0020 correction 20 (second bullet): casdoor keeps membership
