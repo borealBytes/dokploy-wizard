@@ -692,3 +692,13 @@ authorize itself into "Invalid scope" — the column validates the OIDC
 scope-words and empty means the standard set. The seed does not send
 `scopes` and never should. Coder never broke because it reads the full
 `JWT`-format id_token, where tokenFields play no role.
+
+Correction 13b (same day, box-measured): the tea release has **no versionless
+download pointer** — assets carry the version (`tea-0.16.0-linux-amd64`), so
+both guessed `/latest/...` routes 404'd and the workspace booted without the
+CLI a second time. The lane now derives the newest linux-amd64 URL from
+`gitea.com/api/v1/repos/gitea/tea/releases/latest` (self-upgrading) with the
+full v0.16.0 URL as the fallback origin. The workspace token also moved to
+`all:all` scopes: the minted narrower set (`write:repository`, `read:user`)
+answered 403 on the first repo read-back — tea must read what it writes, and
+the token is the user's own credential on the user's own workspace.

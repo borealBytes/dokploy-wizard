@@ -325,17 +325,20 @@ locals {
       } >/dev/null 2>&1 || echo "dokploy-wizard: gh install failed; continuing without it" >&2
     fi
     if ! command -v tea >/dev/null 2>&1; then
-      # dl.gitea.com is tea's own release CDN (gitea.com/gitea/tea publishes
-      # there); route unverified at this pin, so a miss is a note, not a crash.
-      # Box-measured: once, the mid-boot network storm turned the CDN hop into
-      # a one-shot download failure while the identity lane still signed the
-      # (absent) CLI in — a retry and a second origin turn that bad-luck boot
-      # into a rare double fault instead of a workspace without tea.
+      # Correction 13b (box-measured at Gitea 28.4 / tea 0.16.0): there is no
+      # versionless download pointer — the release assets carry the version
+      # (tea-0.16.0-linux-amd64), so the guessed /latest/... routes 404 and
+      # the workspace booted without the CLI. The durable lane asks gitea.com
+      # where the newest linux-amd64 asset actually lives and follows that,
+      # with one full-URL pin as the fallback origin.
       _dw_tea_ok=0
-      for _dw_tea_url in \
-        "https://dl.gitea.com/tea/latest/tea-linux-amd64" \
-        "https://gitea.com/gitea/tea/releases/latest/download/tea-linux-amd64"; do
-        if curl -fsSL --retry 3 --retry-delay 2 -o /tmp/tea "$_dw_tea_url"; then
+      _dw_tea_url=$(curl -fsSL --retry 3 --retry-delay 2 \
+        "https://gitea.com/api/v1/repos/gitea/tea/releases/latest" \
+        | python3 -c 'import json,sys; print(next((a["browser_download_url"] for a in json.load(sys.stdin).get("assets", []) if a.get("name", "").endswith("-linux-amd64")), ""))' 2>/dev/null || true)
+      for _dw_try in "$_dw_tea_url" \
+        "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-linux-amd64"; do
+        [ -n "$_dw_try" ] || continue
+        if curl -fsSL --retry 3 --retry-delay 2 -o /tmp/tea "$_dw_try"; then
           $_SUDO install -m 0755 /tmp/tea /usr/local/bin/tea && _dw_tea_ok=1 && break
         fi
       done
@@ -1543,7 +1546,10 @@ if host:
     auth_host = os.environ.get("DOKPLOY_GT_PUBLIC_HOST", "").strip() or host
     admin_login = os.environ.get("DOKPLOY_GT_ADMIN_LOGIN", "").strip() or login
     admin_basic = "Basic " + base64.b64encode((admin_login + ":" + password).encode()).decode()
-    mint_body = {"name": token_name, "scopes": ["write:repository", "read:user"]}
+    # all:all: this token IS the user's own CLI credential on the user's own
+    # workspace; a narrower list (write:repository + read:user) answered 403
+    # for the first repo read-back — tea needs to read what it writes.
+    mint_body = {"name": token_name, "scopes": ["all:all"]}
     token_path = "/api/v1/users/" + user_path + "/tokens"
     status, minted = call("POST", token_path, admin_basic, mint_body)
     if status in (400, 409):
