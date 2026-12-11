@@ -2655,7 +2655,9 @@ def test_shared_core_compose_gates_jwtauth_on_the_generic_client() -> None:
     )
     assert "litellm_jwtauth" in rendered.compose_file
     assert 'team_ids_jwt_field: "groups"' in rendered.compose_file
-    assert "enable_jwt_auth: true" in rendered.compose_file
+    # Pass 5: arming the lane (enable_jwt_auth) 401s the whole free-tier
+    # admin API, so the render must NOT include the sibling flag.
+    assert "enable_jwt_auth" not in rendered.compose_file
 
     plain = _render_compose_file(
         plan,

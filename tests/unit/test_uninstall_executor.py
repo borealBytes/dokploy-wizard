@@ -9,7 +9,12 @@ from typing import Any
 import pytest
 
 from dokploy_wizard.networking.edge_https import EDGE_HTTPS_FILENAME
-from dokploy_wizard.state import OwnershipLedger, RawEnvInput, resolve_desired_state
+from dokploy_wizard.state import (
+    OwnedResource,
+    OwnershipLedger,
+    RawEnvInput,
+    resolve_desired_state,
+)
 from dokploy_wizard.uninstall import executor
 from dokploy_wizard.uninstall.executor import execute_uninstall_plan
 from dokploy_wizard.uninstall.planner import PlannedDeletion, UninstallPlan
@@ -95,10 +100,16 @@ class _FakeDocker:
         networks: str = "",
         volumes: str = "",
         fails: tuple[str, ...] = (),
+        stack_containers: str = "",
+        ps_fails_after_rm: bool = False,
+        rm_fails: bool = False,
     ) -> None:
         self.networks = networks
         self.volumes = volumes
         self.fails = fails
+        self.running = [name for name in stack_containers.split() if name]
+        self.ps_fails_after_rm = ps_fails_after_rm
+        self.rm_fails = rm_fails
         self.commands: list[list[str]] = []
 
     def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -108,6 +119,15 @@ class _FakeDocker:
             proc.stdout = self.networks
         elif args[:2] == ["volume", "ls"]:
             proc.stdout = self.volumes
+        elif args[:2] == ["service", "rm"]:
+            pass
+        elif args[:1] == ["ps"] and args[1] != "-aq":
+            proc.stdout = "\n".join(self.running) + ("\n" if self.running else "")
+        elif args[:2] == ["rm", "-f"]:
+            if self.rm_fails:
+                proc.returncode = 1
+            else:
+                self.running = [] if not self.ps_fails_after_rm else self.running
         elif args[:2] in (["network", "rm"], ["volume", "rm"]) and args[2] in self.fails:
             proc.returncode = 1
         return proc
@@ -248,6 +268,7 @@ def test_destroy_uninstall_reclaims_project_networks_and_volumes(
         # Destroy mode also buries the bootstrap the wizard itself raised
         # (pass-4 lesson: an "empty" leftover gate had to excuse dokploy).
         "bootstrap": ["dokploy", "dokploy-postgres", "volume:dokploy", "volume:dokploy-postgres"],
+        "containers": [],
     }
     assert ["network", "ls", "-q", "--filter", "name=^showmeseewhy-com-"] in fake.commands
     assert ["service", "rm", "dokploy"] in fake.commands
@@ -269,6 +290,7 @@ def test_retain_uninstall_reclaims_networks_but_spares_volumes(
         "volumes": [],
         "skipped": [],
         "bootstrap": [],
+        "containers": [],
     }
     assert not [c for c in fake.commands if c[:2] == ["volume", "rm"]]
 
@@ -288,6 +310,7 @@ def test_reclaim_survives_a_box_without_docker(
         "volumes": [],
         "skipped": [],
         "bootstrap": [],
+        "containers": [],
     }
 
 
@@ -378,16 +401,25 @@ def test_quiescence_waits_for_the_daemon_to_let_go(monkeypatch: pytest.MonkeyPat
     assert polls["n"] == 2
 
 
-def test_quiescence_fails_loudly_with_the_survivors(
+def test_quiescence_fails_loudly_when_the_force_lane_cannot_clear(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Pass-5 doctrine: the loud failure moved from "survivors after the
+    # drain" (the lane force-removes those) to "survivors the daemon will
+    # not let go", so the fake rm succeeds and ps keeps answering.
     def fake_docker(args: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 0, stdout="stack-a-1\nstack-b-1\n", stderr="")
 
     monkeypatch.setattr(executor, "_docker", fake_docker)
+    clock = _FakeClock()
+    monkeypatch.setattr("time.monotonic", clock.monotonic)
     with pytest.raises(executor.UninstallExecutionError, match="stack-a-1, stack-b-1"):
         executor._await_stack_quiescence(
-            stack_name="stack", timeout_seconds=0.0, sleeper=lambda _s: None
+            stack_name="stack",
+            timeout_seconds=0.0,
+            force_grace_seconds=10.0,
+            poll_seconds=1.0,
+            sleeper=clock.sleep,
         )
 
 
@@ -707,3 +739,130 @@ def test_probe_cleaner_removes_composes_then_the_project_on_the_session_lane() -
 
     rows = _lane_probe_projects(lane, "s-dokploy-wizard-auth-probe", "ops@example.com", "pw")
     assert rows == [("pr-probe", ["cmp-probe"])]
+
+
+# --- Pass-5 field lesson: compose.delete eats the row, not the instances ----
+
+
+class _FakeClock:
+    """time.monotonic surrogate advanced by the lane's own sleeper."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _drive_quiescence(
+    monkeypatch: pytest.MonkeyPatch, fake: _FakeDocker
+) -> _FakeClock:
+    """Swap the daemon and the clock; return the clock whose .sleep is a sleeper."""
+    clock = _FakeClock()
+    monkeypatch.setattr(executor, "_docker", fake)
+    monkeypatch.setattr("time.monotonic", clock.monotonic)
+    return clock
+
+
+def test_quiescence_force_removes_orphans_and_receipts_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeDocker(stack_containers="s-cloud-1 s-probe-1")
+    clock = _drive_quiescence(monkeypatch, fake)
+
+    removed = executor._await_stack_quiescence(
+        stack_name="s",
+        timeout_seconds=10,
+        poll_seconds=1,
+        force_grace_seconds=10,
+        sleeper=clock.sleep,
+    )
+
+    assert removed == ["s-cloud-1", "s-probe-1"]
+    assert ["rm", "-f", "s-cloud-1", "s-probe-1"] in fake.commands
+
+
+def test_quiescence_natural_drain_never_reaches_the_force_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeDocker()
+    _drive_quiescence(monkeypatch, fake)
+
+    removed = executor._await_stack_quiescence(stack_name="s", sleeper=lambda seconds: None)
+
+    assert removed == []
+    assert not [c for c in fake.commands if c[:2] == ["rm", "-f"]]
+
+
+def test_quiescence_raises_when_the_force_lane_itself_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeDocker(stack_containers="s-cloud-1", rm_fails=True)
+    clock = _drive_quiescence(monkeypatch, fake)
+
+    with pytest.raises(executor.UninstallExecutionError, match="force-removal lane failed"):
+        executor._await_stack_quiescence(
+            stack_name="s",
+            timeout_seconds=10,
+            poll_seconds=1,
+            sleeper=clock.sleep,
+        )
+
+
+def test_quiescence_raises_when_rm_leaves_the_container_standing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeDocker(stack_containers="s-cloud-1", ps_fails_after_rm=True)
+    clock = _drive_quiescence(monkeypatch, fake)
+
+    with pytest.raises(executor.UninstallExecutionError, match="did not clear"):
+        executor._await_stack_quiescence(
+            stack_name="s",
+            timeout_seconds=10,
+            poll_seconds=1,
+            force_grace_seconds=10,
+            sleeper=clock.sleep,
+        )
+
+
+def test_quiescence_force_receipts_reach_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    desired_state = resolve_desired_state(
+        RawEnvInput(format_version=1, values={"STACK_NAME": "s", "ROOT_DOMAIN": "example.com"})
+    )
+    row = OwnedResource(
+        resource_type="gitea_service", resource_id="dokploy-compose:cmp-1:service", scope="env:e"
+    )
+    plan = UninstallPlan(
+        mode="retain",
+        environment="s",
+        deletions=(PlannedDeletion(resource=row, phase="gitea", policy="delete"),),
+        retained_resources=(),
+        warnings=(),
+    )
+    monkeypatch.setattr(
+        executor, "_await_stack_quiescence", lambda **kwargs: ["s-cloudflared-a-1"]
+    )
+    result = executor.execute_uninstall_plan(
+        state_dir=state_dir,
+        raw_input=RawEnvInput(format_version=1, values={"STACK_NAME": "s"}),
+        desired_state=desired_state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=(row,)),
+        plan=plan,
+        backend=executor.ShellUninstallBackend(
+            RawEnvInput(format_version=1, values={"STACK_NAME": "s"}),
+            cloudflare_backend=None,
+            compose_deleter=lambda compose_id: None,
+        ),
+        dry_run=False,
+        traefik_dynamic_dir=tmp_path / "no-traefik",
+    )
+    assert result.reclaimed_docker_state is not None
+    assert result.reclaimed_docker_state["containers"] == ["s-cloudflared-a-1"]
+    assert any("Force-removed stack containers" in note for note in result.teardown_notes)

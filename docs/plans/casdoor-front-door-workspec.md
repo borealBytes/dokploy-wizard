@@ -604,9 +604,9 @@ ships):**
 
 | verdict | question | state |
 |---|---|---|
-| claim strings | does a live id_token carry `groups: ["<org>/gitea", "<org>/litellm", "<org>/team"]` verbatim | PENDING (pass 5) |
-| Gitea sync | first group member login lands in `<stack>-shared.Members`; leaving the group + re-login removes (removal flag) | PENDING (pass 5) |
-| config shape | does the rendered `litellm_jwtauth` survive proxy startup at v1.83.14 | **RESOLVED NO→FIXED** — pass 4 crash-looped on `enabled` (constructor splat, ADR 0020 correction 16); now `enable_jwt_auth` sibling + parameter-only dict, re-verifying pass 5 |
-| jwtauth scope | does team-binding fire on browser SSO sessions at v1.83.14, or API-JWT calls only | PENDING (pass 5) |
-| group API | `/api/update-group?id=<org>/<name>` accepts the live-row-echoed body like org/app updates (columns trap) | PENDING (pass 5 — shared_core FINISHED in pass 4, so the update lane ran clean once; displayName convergence to confirm on the box) |
-| LiteLLM team | `<org>/litellm` row present after shared-core pass; models = live roster; alias drift converges | PENDING (pass 5 — pass 4 died before the identity lane ran) |
+| claim strings | does a live id_token carry `groups: ["<org>/gitea", "<org>/litellm", "<org>/team"]` verbatim | PENDING (pass 6 — pass-5 read came off the dead remnant) |
+| Gitea sync | first group member login lands in `<stack>-shared.Members`; leaving the group + re-login removes (removal flag) | PENDING (pass 6 — pass 5 could not land it: the team row itself 400'd, ADR 0020 correction 18, fixed; and the loop users were absent from the org, an env gap now closed) |
+| config shape | does the rendered `litellm_jwtauth` survive proxy startup at v1.83.14 | **RESOLVED** — pass 4 crash-looped on `enabled` (correction 16); pass 5 armed it and hit the free-tier enterprise wall (correction 17): final shape is the parameter-only dict, flag deferred |
+| jwtauth scope | does team-binding fire on browser SSO sessions at v1.83.14, or API-JWT calls only | **DEFERRED** — at the free tier the lane cannot arm without a `LITELLM_LICENSE` (correction 17); the claim-named team row keeps the pair warm for the flip |
+| group API | `/api/update-group?id=<org>/<name>` accepts the live-row-echoed body like org/app updates (columns trap) | PENDING (pass 6 — pass 4's shared_core FINISH proves the update lane ran clean once; the pass-5 verdict read hit a logged-out remnant, V3 now self-diagnoses) |
+| LiteLLM team | `<org>/litellm` row present after shared-core pass; models = live roster; alias drift converges | **PASSING since pass 5** — "Created LiteLLM team 'openmerge-me/litellm' (LiteLLM APIs)" receipted in the install notes |

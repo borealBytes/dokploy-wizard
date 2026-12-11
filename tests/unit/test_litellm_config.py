@@ -679,12 +679,15 @@ def _general_settings(flat_env: dict[str, str]) -> dict[str, Any]:
     return cast(dict[str, Any], config["general_settings"])
 
 
-def test_litellm_jwtauth_enabled_once_the_generic_client_exists() -> None:
+def test_litellm_jwtauth_declared_but_not_armed_at_free_tier() -> None:
     settings = _general_settings({"GENERIC_CLIENT_ID": "casdoor-litellm-client"})
-    # Box-measured at v1.83.14: `enabled` is NOT a LiteLLM_JWTAuth member —
-    # it must ride as the sibling flag or the proxy refuses to start.
-    assert settings["enable_jwt_auth"] is True
+    # Box-measured at v1.83.14: `enabled` is NOT a LiteLLM_JWTAuth member
+    # (constructor splat crash-loops the proxy, pass 4), and the sibling
+    # `enable_jwt_auth` flag is enterprise-gated poison on the free tier —
+    # every admin call 401s (pass 5). The dict rides as intent; the flag
+    # waits for a LITELLM_LICENSE.
     assert settings["litellm_jwtauth"] == {"team_ids_jwt_field": "groups"}
+    assert "enable_jwt_auth" not in settings
 
 
 def test_litellm_jwtauth_absent_without_the_generic_client() -> None:

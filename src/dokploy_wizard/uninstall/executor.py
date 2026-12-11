@@ -324,22 +324,51 @@ def _await_stack_quiescence(
     stack_name: str,
     timeout_seconds: float = 240.0,
     poll_seconds: float = 4.0,
+    force_grace_seconds: float = 30.0,
     sleeper: Callable[[float], None] = time.sleep,
-) -> None:
-    """Block until the daemon reports zero stack-prefixed containers running."""
+) -> list[str]:
+    """Block until zero stack-prefixed containers run; force-remove survivors.
+
+    Returns the containers this lane force-removed (usually none). Pass 5
+    measured why the wait cannot end in a raise: Dokploy's compose.delete
+    consumes the row but does NOT always stop long-lived compose instances —
+    the cloudflared and auth-probe containers ran for 50+ minutes past their
+    rows, which in turn made the Cloudflare tunnel delete fail its 1022
+    drain-race retries forever (connections don't close on a live replica).
+    The row is gone, so the containers are orphaned daemon state: the ledger
+    doctrine has no more claim on them, and the only convergent move is
+    `docker rm -f` with a short re-wait — and that move makes the tunnel
+    retry pass converge. A raise now means the daemon itself refused the
+    removal, which genuinely needs an operator.
+    """
     deadline = time.monotonic() + timeout_seconds
+    names: list[str] | None = []
     while True:
         names = _running_stack_container_names(stack_name)
         if names is None or not names:
             # None: no usable daemon to ask (the reclaim lane already treats a
             # missing docker CLI as 'nothing to do'); empty: genuinely drained.
-            return
+            return []
         if time.monotonic() >= deadline:
+            break
+        sleeper(poll_seconds)
+    survivors = sorted(set(names or ()))
+    removal = _docker(["rm", "-f", *survivors])
+    if removal.returncode != 0:
+        raise UninstallExecutionError(
+            "Dokploy's teardown left stack containers running after "
+            f"{int(timeout_seconds)}s and the force-removal lane failed "
+            f"(rc {removal.returncode}): {', '.join(survivors)}"
+        )
+    force_deadline = time.monotonic() + force_grace_seconds
+    while True:
+        names = _running_stack_container_names(stack_name)
+        if names is None or not names:
+            return survivors
+        if time.monotonic() >= force_deadline:
             raise UninstallExecutionError(
-                "Dokploy's teardown left stack containers running after "
-                f"{int(timeout_seconds)}s: {', '.join(sorted(names))}. The ownership "
-                "ledger no longer tracks the survivors; remove them (docker rm -f) "
-                "before the next install."
+                f"docker rm -f did not clear the stack containers after "
+                f"{int(force_grace_seconds)}s: {', '.join(sorted(set(names)))}"
             )
         sleeper(poll_seconds)
 
@@ -493,6 +522,8 @@ def execute_uninstall_plan(
             ),
         )
 
+    force_removed: list[str] = []
+    quiescence_notes: list[str] = []
     if any(
         _compose_id_of(deletion.resource.resource_id) is not None
         for deletion in plan.deletions
@@ -500,11 +531,14 @@ def execute_uninstall_plan(
         # compose.remove answers before the daemon lets go: Dokploy stops the
         # containers through its own queue. Wait the stack out BEFORE the
         # reclaim sweep below (networks and volumes are still in use while
-        # tasks drain) and fail loudly on survivors — the ledger is already
-        # gone, so a stranded container must be this run's loud problem, not
-        # the next install's puzzling drift-gate rejection.
+        # tasks drain). Pass 5 made the wait end in a force-removal lane:
+        # Dokploy's compose.delete consumes the row without guaranteeing the
+        # instances stop, so survivors are orphaned daemon state the ledger
+        # no longer claims — docker rm -f is the convergent move, receipted.
         try:
-            _await_stack_quiescence(stack_name=plan.environment)
+            force_removed = (
+                _await_stack_quiescence(stack_name=plan.environment) or []
+            )
         except UninstallExecutionError as exc:
             if not deletion_failures:
                 raise
@@ -512,6 +546,12 @@ def execute_uninstall_plan(
             # survivors are evidence for the aggregate failure below, not a
             # second error to propagate.
             deletion_failures.append(f"stack quiescence: {exc}")
+            force_removed = []
+        if force_removed:
+            quiescence_notes.append(
+                "Force-removed stack containers Dokploy's teardown abandoned: "
+                + ", ".join(sorted(force_removed))
+            )
 
     # The Traefik HTTPS-edge drop-in is wizard-owned file state on the box.
     # Dokploy's own teardown usually removes the whole dynamic directory, but
@@ -538,12 +578,13 @@ def execute_uninstall_plan(
         stack_name=plan.environment,
         destroy_volumes=plan.mode == "destroy",
     )
+    reclaimed["containers"] = sorted(force_removed)
 
     state_cleared = not current_ledger.resources
     if state_cleared:
         clear_state_documents(state_dir)
     if deletion_failures:
-        notes = getattr(backend, "teardown_notes", ()) or ()
+        notes = tuple(getattr(backend, "teardown_notes", ()) or ()) + tuple(quiescence_notes)
         detail = "; ".join(deletion_failures)
         if notes:
             detail = f"{detail} (notes: {'; '.join(str(note) for note in notes)})"
@@ -557,7 +598,12 @@ def execute_uninstall_plan(
         remaining_completed_steps=remaining_completed_steps,
         state_cleared=state_cleared,
         reclaimed_docker_state=reclaimed,
-        teardown_notes=tuple(str(note) for note in (getattr(backend, "teardown_notes", ()) or ())),
+        teardown_notes=tuple(
+            str(note)
+            for note in (
+                tuple(getattr(backend, "teardown_notes", ()) or ()) + tuple(quiescence_notes)
+            )
+        ),
     )
 
 

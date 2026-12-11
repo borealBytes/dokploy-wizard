@@ -191,12 +191,17 @@ def build_litellm_config(
         # claim string ("<org>/litellm", shared-core identity lane) and the
         # groups claim does the joining on every authenticated pass. sk- keys
         # are untouched: the JWT lane only claims bearer tokens it can parse.
-        # Box-measured at v1.83.14 (from-zero pass 4): the block has NO
-        # `enabled` member — LiteLLM_JWTAuth(**block) raises ValueError on
-        # unknown args and KILLS proxy startup, so the flag is the sibling
-        # `enable_jwt_auth` (the shape the pin's docs carry), and the mere
-        # presence of the dict is what initializes the lane at startup.
-        general_settings["enable_jwt_auth"] = True
+        # Box-measured at v1.83.14 (from-zero passes 4 and 5): the block has
+        # NO `enabled` member — LiteLLM_JWTAuth(**block) raises ValueError on
+        # unknown args and KILLS proxy startup, so pass 4 moved the flag to
+        # the sibling `enable_jwt_auth` and the proxy finally booted. Pass 5
+        # then measured the wall behind it: on the FREE tier that sibling flag
+        # makes the proxy answer EVERY admin-API request — even a master-key
+        # key/list — with 401 "JWT Auth is an enterprise only feature". So
+        # the flag stays off until the box carries a LITELLM_LICENSE and the
+        # dict rides as declarative intent only: the wizard's group lane
+        # pre-creates the `<org>/litellm` team and the claim field is named,
+        # and flipping one key turns enforcement on the day a license lands.
         general_settings["litellm_jwtauth"] = {
             "team_ids_jwt_field": "groups",
         }

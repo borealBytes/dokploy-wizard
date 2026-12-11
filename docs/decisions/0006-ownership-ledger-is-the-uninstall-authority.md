@@ -159,3 +159,23 @@ both now fixed in the same lane class:
 Four more unit tests: retry-then-converge, bounded-and-loud, no-retry-on-403,
 and the probe cleaner (once-per-uninstall, note-not-strand on failure, and the
 session-lane row parse + compose-then-project order).
+
+## Addendum 4 (2026-12-11, from-zero pass 5): the quiescence wait ends in a
+force-removal lane, not a raise
+
+Pass 5 proved the addendum-3 retry math was right and the substrate wrong:
+Dokploy's `compose.delete` consumes the row but does NOT guarantee the
+instances stop — the cloudflared and auth-probe containers ran 50+ minutes
+past their rows (and the token-lane `project.all` rows carry `composes=[]`,
+so the GC enumerated the project without ever seeing the child to delete).
+A live cloudflared replica means the tunnel's 1022 retries can never
+converge: connections don't close on a container the daemon still runs.
+The ledger's claim was already discharged when the row was accepted, so the
+survivors are orphaned daemon state and the convergent move is
+`docker rm -f` — which is what `_await_stack_quiescence` now does after its
+drain window, with a short re-wait. Force-removed names are receipted in
+`reclaimed_docker_state.containers` and the teardown notes. A raise now
+means the daemon itself refused the removal (or the containers stood pat
+past the grace), which genuinely needs an operator. The tunnel retry pass
+converges behind this lane: the drain is real by the time the second
+attempt lands.

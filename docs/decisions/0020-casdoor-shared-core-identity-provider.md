@@ -790,3 +790,33 @@ fires on the dict's mere presence. The renderer now emits exactly that pair
 lesson generalizes: for any pin whose config lands as `**kwargs` into a
 validating constructor, "documented example" is a hypothesis and the first
 cold boot is the verdict — which is precisely what the from-zero loop is for.
+
+### Correction 17: `enable_jwt_auth` is free-tier poison — the dict rides as intent, the flag waits for a license
+
+From-zero pass 5 measured what correction 16's fix unmasked: with
+`general_settings.enable_jwt_auth: true` the v1.83.14 **free-tier** proxy
+answers every admin-API request — even a master-key `key/list` — with 401
+`"JWT Auth is an enterprise only feature"`. The second cold install died at
+`shared_core` readiness on exactly that wall, while the first install had
+sailed past it only because the casdoor client row (and thus the render gate)
+did not exist yet on that pass. Decision: the renderer emits the
+parameter-only `litellm_jwtauth` dict and NO sibling flag. The wizard's group
+lane still pre-creates the `<org>/litellm` team and names the claim field, so
+the day a `LITELLM_LICENSE` lands the enforcement is one key away; until
+then, LiteLLM access control stays on the lanes the free tier honors (the
+model-access roster and per-user virtual keys). The §K enforcement row is
+re-told accordingly: deferred, not failed.
+
+### Correction 18: Gitea's team POST is strict-binding — a stray user-option field is a 400, not an ignore
+
+Pass 5 created the access organization cleanly but the paired team POST
+answered HTTP 400: Gitea's JSON binding rejects unknown fields, and the
+payload carried `can_create_repositories` — a user-option field that is not
+on the team option. The payload is now the canonical quartet (`name`,
+`description`, `authorize`, `includes_all_repositories`) and the failure note
+receipts the first 160 chars of the response body, so the next proof reads
+the reason off the install output instead of a box visit. Adjacent
+measurement: the pass-5 "user does not exist" collaborator 422s were not a
+lane bug — the reference env simply never declared
+`CODER_COLLABORATOR_PASSWORD_*`, so the (unit-tested) carry-in had nothing
+to seed. The env now declares the two loop users; pass 6 is the box verdict.
