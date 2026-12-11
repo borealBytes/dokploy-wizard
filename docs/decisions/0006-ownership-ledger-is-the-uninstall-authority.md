@@ -179,3 +179,12 @@ means the daemon itself refused the removal (or the containers stood pat
 past the grace), which genuinely needs an operator. The tunnel retry pass
 converges behind this lane: the drain is real by the time the second
 attempt lands.
+
+Addendum (2026-12-11, fresh-proof box): pass 4's 6-attempt 1022 ladder was
+measured too short — two consecutive `proof --fresh` teardowns lost the
+tunnel DELETE after the full 225s window, Cloudflare holding a force-killed
+replica's connections for minutes, not seconds. The ledger-retry pass did
+its designed job both times (the residuals were the *only* failures), but a
+known-minutes-lag oracle deserves a ladder that spans it: the backoff now
+steps 30s × attempt (six attempts, ~7.5 min ceiling), and the ledger-retry
+remains the last resort, not the expected path.

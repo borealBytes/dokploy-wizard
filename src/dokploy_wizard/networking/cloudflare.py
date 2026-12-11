@@ -20,8 +20,13 @@ class CloudflareError(RuntimeError):
 
 
 # Tunnel-delete retry posture (see delete_tunnel): bounded, linear backoff.
+# The 15s ladder was box-measured too short on 2026-12-11: two fresh-proof
+# teardowns lost the tunnel delete to 1022 after the full 225s window —
+# Cloudflare can hold a force-killed replica's connections for minutes.
+# Six attempts on 30s steps caps the wait near 7.5 minutes; the ledger-retry
+# pass stays the last resort beyond that.
 _TUNNEL_DELETE_ATTEMPTS = 6
-_TUNNEL_DELETE_BACKOFF_SECONDS = 15.0
+_TUNNEL_DELETE_BACKOFF_SECONDS = 30.0
 
 
 def _sleep(seconds: float) -> None:
