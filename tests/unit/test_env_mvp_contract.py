@@ -491,7 +491,7 @@ def test_local_base_url_alone_is_a_complete_local_lane() -> None:
     # Autosync discovers whatever the endpoint serves; MODEL and KEY are only
     # needed for the static pinned alias, so URL-only must validate clean.
     raw_env = _litellm_env(
-        LITELLM_LOCAL_BASE_URL="http://«tailnet-host».ts.net:30000/v1",
+        LITELLM_LOCAL_BASE_URL="http://deskbox.ts.net:30000/v1",
         LITELLM_LOCAL_MODEL="",
         LITELLM_LOCAL_API_KEY="",
     )
@@ -503,14 +503,14 @@ def test_local_static_alias_requires_its_key_but_key_needs_no_model() -> None:
     with pytest.raises(StateValidationError, match="LITELLM_LOCAL_API_KEY"):
         resolve_desired_state(
             _litellm_env(
-                LITELLM_LOCAL_BASE_URL="http://«tailnet-host».ts.net:30000/v1",
+                LITELLM_LOCAL_BASE_URL="http://deskbox.ts.net:30000/v1",
                 LITELLM_LOCAL_MODEL="unsloth-active",
                 LITELLM_LOCAL_API_KEY="",
             )
         )
 
     keyless_of_model = _litellm_env(
-        LITELLM_LOCAL_BASE_URL="http://«tailnet-host».ts.net:30000/v1",
+        LITELLM_LOCAL_BASE_URL="http://deskbox.ts.net:30000/v1",
         LITELLM_LOCAL_MODEL="",
         LITELLM_LOCAL_API_KEY="sk-no-key-required",
     )

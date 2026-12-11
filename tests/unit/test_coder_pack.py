@@ -4018,7 +4018,7 @@ def test_workspace_key_policy_replacements_bake_operator_grant(
     # Logins normalize to lowercase at store time so the template's lowercase
     # comparison actually matches Coder's lowercased logins.
     assert replacements["__DOKPLOY_WIZARD_LITELLM_ALLOWED_USERS__"] == "bob,jo-ho"
-    assert replacements["__DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN__"] == "clayton"
+    assert replacements["__DOKPLOY_WIZARD_LITELLM_ADMIN_LOGIN__"] == "owner"
     assert replacements["__DOKPLOY_WIZARD_LITELLM_DENY_MODEL__"] == WORKSPACE_KEY_DENY_MODEL
 
 

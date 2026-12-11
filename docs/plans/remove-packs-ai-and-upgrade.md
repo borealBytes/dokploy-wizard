@@ -1395,7 +1395,7 @@ screenshots must stop reading like a machine placeholder. Delivered:
   waitForResponse(/user\/info/) + landing `table tbody tr`;
   `waitForSelector` honored before `wait`; one automatic retry per shot.
 - Redaction: dotless (`showmeseewhycom`) + hyphenated (`showmeseewhy-com`) +
-  input-value variants, blur of root domain / `clayton` / `«operator-mail-domain»`
+  input-value variants, blur of root domain / operator login / operator mail domain
   / `«tailnet-host»` / `«tailnet»` / box IP; `dokploy-wizard` provisioner stays
   visible; captions spell `«your-domain»`; finals committed via Git LFS
   (`.gitattributes` tracks `screenshots/**/*.png`), raw + `.meta.json`

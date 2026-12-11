@@ -207,7 +207,7 @@ def test_sidecar_script_is_valid_python() -> None:
 
 def test_local_endpoint_syncs_by_serving_host_label() -> None:
     env = {
-        "LITELLM_LOCAL_BASE_URL": "http://«tailnet-host».ts.net:30000/v1",
+        "LITELLM_LOCAL_BASE_URL": "http://deskbox.ts.net:30000/v1",
         "LITELLM_LOCAL_API_KEY": "local-key",
     }
     creds = {"local_api_key_env": "LITELLM_LOCAL_API_KEY"}
@@ -216,10 +216,10 @@ def test_local_endpoint_syncs_by_serving_host_label() -> None:
 
     # Named for the machine that answers, not a generic "local": pickers show
     # which host each alias routes to, and two operators get two honest names.
-    assert [source["name"] for source in sources] == ["«tailnet-host»"]
+    assert [source["name"] for source in sources] == ["deskbox"]
     local = sources[0]
-    assert local["list_url"] == "http://«tailnet-host».ts.net:30000/v1/models"
-    assert local["api_base"] == "http://«tailnet-host».ts.net:30000/v1"
+    assert local["list_url"] == "http://deskbox.ts.net:30000/v1/models"
+    assert local["api_base"] == "http://deskbox.ts.net:30000/v1"
     assert local["model_ref_template"] == "openai/{model}"
     assert local["max_models"] == MODEL_SYNC_LOCAL_MAX_MODELS
     assert local["litellm_params_extra"] == {"supports_system_message": False}
@@ -257,7 +257,7 @@ def test_local_source_name_falls_back_for_ips_and_hostless_urls() -> None:
 
 def test_local_lane_honors_explicit_provider_subset_and_disable_flag() -> None:
     env = {
-        "LITELLM_LOCAL_BASE_URL": "http://«tailnet-host».ts.net:30000/v1",
+        "LITELLM_LOCAL_BASE_URL": "http://deskbox.ts.net:30000/v1",
         "LITELLM_MODEL_SYNC_PROVIDERS": "openrouter",
     }
     creds = {"openrouter_api_key_env": "LITELLM_OPENROUTER_API_KEY"}
@@ -266,17 +266,17 @@ def test_local_lane_honors_explicit_provider_subset_and_disable_flag() -> None:
 
     off = build_model_sync_sources(
         {
-            "LITELLM_LOCAL_BASE_URL": "http://«tailnet-host».ts.net:30000/v1",
+            "LITELLM_LOCAL_BASE_URL": "http://deskbox.ts.net:30000/v1",
             "LITELLM_MODEL_SYNC_ENABLED": "false",
         },
         {},
     )
     # The disable flag gates the service, not the document builder (same rule
     # every other provider follows): callers ask model_sync_enabled.
-    assert [source["name"] for source in off] == ["«tailnet-host»"]
+    assert [source["name"] for source in off] == ["deskbox"]
     assert model_sync_enabled(
         {
-            "LITELLM_LOCAL_BASE_URL": "http://«tailnet-host».ts.net:30000/v1",
+            "LITELLM_LOCAL_BASE_URL": "http://deskbox.ts.net:30000/v1",
             "LITELLM_MODEL_SYNC_ENABLED": "false",
         },
         {},
@@ -289,7 +289,7 @@ def test_shared_core_plan_includes_model_sync_for_a_local_endpoint_only() -> Non
     plan = build_shared_core_plan(
         stack_name="openmerge-me",
         enabled_packs=(),
-        values={"LITELLM_LOCAL_BASE_URL": "http://«tailnet-host».ts.net:30000/v1"},
+        values={"LITELLM_LOCAL_BASE_URL": "http://deskbox.ts.net:30000/v1"},
     )
 
     assert plan.model_sync is not None
@@ -305,9 +305,9 @@ def test_sidecar_registers_local_models_under_host_alias_and_prunes_gone_ones(
         "max_models_per_provider": 50,
         "sources": [
             {
-                "name": "«tailnet-host»",
-                "list_url": "http://«tailnet-host».ts.net:30000/v1/models",
-                "api_base": "http://«tailnet-host».ts.net:30000/v1",
+                "name": "deskbox",
+                "list_url": "http://deskbox.ts.net:30000/v1/models",
+                "api_base": "http://deskbox.ts.net:30000/v1",
                 "model_ref_template": "openai/{model}",
                 "max_models": 50,
                 "default_api_key": "sk-no-key-required",
@@ -329,7 +329,7 @@ def test_sidecar_registers_local_models_under_host_alias_and_prunes_gone_ones(
             return {
                 "data": [
                     {
-                        "model_name": "sync/«tailnet-host»-retired-model",
+                        "model_name": "sync/deskbox-retired-model",
                         "model_info": {
                             "id": "db-id-retired",
                             "metadata": {"managed_by": "dokploy-wizard-model-sync"},
@@ -346,10 +346,10 @@ def test_sidecar_registers_local_models_under_host_alias_and_prunes_gone_ones(
     assert summary["created"] == 1
     assert summary["pruned"] == 1
     create = next(call for call in calls if call[1].endswith("/model/new"))
-    assert create[2]["model_name"] == "sync/«tailnet-host»-Qwen3.8-Flash-Next-Uncensored"
+    assert create[2]["model_name"] == "sync/deskbox-Qwen3.8-Flash-Next-Uncensored"
     assert create[2]["litellm_params"] == {
         "model": "openai/Qwen3.8-Flash-Next-Uncensored",
-        "api_base": "http://«tailnet-host».ts.net:30000/v1",
+        "api_base": "http://deskbox.ts.net:30000/v1",
         "api_key": "sk-no-key-required",
         "supports_system_message": False,
     }
