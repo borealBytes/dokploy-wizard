@@ -109,7 +109,12 @@ const stackName = String(installEnv.STACK_NAME ?? rootDomain.replace(/\./g, '-')
 async function signInAtDoor(page, actor) {
   const user = page.getByRole('textbox', { name: /username/i }).first();
   await user.waitFor({ timeout: 20000 });
-  await user.fill(actor.login ?? String(actor.email ?? '').split('@')[0]);
+  // Org-QUALIFIED login name: on any /login surface that lacks the org
+  // context (bare /login is the built-in portal) a plain username answers
+  // user-not-found (built-in/<name>) — Casdoor's own error points at the
+  // `<organization>/<username>` form (box-measured 2026-12-11). The
+  // qualified spelling works everywhere, bounce or no bounce.
+  await user.fill(`${stackName}/${actor.login ?? String(actor.email ?? '').split('@')[0]}`);
   await page.getByRole('textbox', { name: /password/i }).first().fill(actor.password);
   await page.locator('button:has-text("Sign In")').first().click();
 }

@@ -295,13 +295,14 @@ const SHOTS = [
   // ---- FileX shared drive -----------------------------------------------------
   {
     shot: 'filex-login', area: 'filex', service: 'filex', viewportOnly: true, noAuth: true,
-    caption: 'FileX login — the deployer signs in as the account the pack bootstrapped; nothing else to remember.',
-    // Box-measured: /admin/login hydrates its form ~1s after first paint —
-    // capture before that and you photograph a blank page.
+    caption: 'Under the front door FileX has no local login at all: /admin/login bounces straight to the one form — the bounce itself is the story.',
+    // Rung G renders FILEX_OIDC_AUTO_REDIRECT=true under the door, so the
+    // old email-input selector can never appear (measured pass: the wait
+    // timed out mid-bounce). Let the redirect land on the door and photograph
+    // the door's form instead.
     steps: [
       { goto: '/admin/login' },
-      { waitForSelector: 'input[name="email"]' },
-      { wait: 1200 },
+      { waitForSelector: 'text=/Username|Email/', wait: 3000 },
     ],
   },
   {
