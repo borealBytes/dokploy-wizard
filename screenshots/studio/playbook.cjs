@@ -57,11 +57,13 @@ const SHOTS = [
   {
     shot: 'door-groups', area: 'door', service: 'casdoor',
     caption: 'Three purpose groups — the member list IS the access list. Add yourself to enable, remove yourself to disable, and the page reads as one org chart.',
-    // Console route box-verifies on the shoot pass ({org} = STACK_NAME —
-    // the org name IS the stack name, ADR 0020 org doctrine).
+    // Route pin-verified at casdoor v4.35.0 (App.tsx): the group page is
+    // /groups/:organizationName/:groupName — bare /groups/{org} would render
+    // the SPA's 404. The 'team' group edit page frames the FileX folder
+    // group with its members table ({org} = STACK_NAME, ADR 0020 org rule).
     steps: [
-      { goto: '/groups/{org}' },
-      { waitForSelector: 'text=FileX Shared Folder', wait: 1200 },
+      { goto: '/groups/{org}/team' },
+      { waitForSelector: 'text=FileX Shared Folder', wait: 1500 },
     ],
   },
   {
