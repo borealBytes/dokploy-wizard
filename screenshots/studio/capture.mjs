@@ -93,6 +93,45 @@ const combined = new RegExp(
   'gi',
 );
 
+// The front door (CASDOOR_FRONT_DOOR=1, ADR 0020): every human login except
+// Dokploy's (the anchor) and DocuSeal's (not federated) rides the Casdoor
+// form. Selectors box-measured by the fresh-browser login check (2026-12-10):
+// the form at auth.<root>/login is a role=textbox pair labeled
+// Username/Password plus a "Sign In" button — the same form every service
+// bounce lands on. Org name IS the stack name (ADR 0020 org doctrine), so
+// playbook paths template {org} from STACK_NAME.
+const frontDoor = /^(1|true|yes)$/i.test(String(installEnv.CASDOOR_FRONT_DOOR ?? '').trim());
+const stackName = String(installEnv.STACK_NAME ?? rootDomain.split('.')[0]);
+
+async function signInAtDoor(page, actor) {
+  const user = page.getByRole('textbox', { name: /username/i }).first();
+  await user.waitFor({ timeout: 20000 });
+  await user.fill(actor.login ?? String(actor.email ?? '').split('@')[0]);
+  await page.getByRole('textbox', { name: /password/i }).first().fill(actor.password);
+  await page.locator('button:has-text("Sign In")').first().click();
+}
+
+// Seed the service's own login route so the redirect CONTEXT (app, state) is
+// set, follow (or start) the bounce, sign, and wait for the return. Returns
+// false when no door bounce happened (flag off, or that surface not yet
+// converted) so callers fall back to their local form.
+async function loginViaDoor(page, actor, service, seedPath, ssoButton) {
+  const serviceUrl = baseUrl(service);
+  await page.goto(serviceUrl + seedPath, { waitUntil: 'domcontentloaded' });
+  if (!page.url().startsWith(baseUrl('casdoor'))) {
+    if (ssoButton) {
+      await page.locator(ssoButton).first().click().catch(() => {});
+    }
+    await page
+      .waitForURL((url) => url.hostname === `auth.${rootDomain}`, { timeout: 8000 })
+      .catch(() => {});
+  }
+  if (!page.url().startsWith(baseUrl('casdoor'))) return false;
+  await signInAtDoor(page, actor);
+  await page.waitForURL((url) => url.hostname === new URL(serviceUrl).hostname, { timeout: 30000 });
+  return true;
+}
+
 const loginFunctions = {
   dokploy: async (page, credentials) => {
     // Box-measured (v0.31.4): the sign-in form is served at '/' itself;
@@ -109,6 +148,9 @@ const loginFunctions = {
     await page.waitForSelector('text=/Projects/i', { timeout: 45000 });
   },
   coder: async (page, credentials) => {
+    if (frontDoor && (await loginViaDoor(page, credentials, 'coder', '/login', 'button:has-text("OIDC"), a:has-text("OIDC")'))) {
+      return;
+    }
     await page.goto(baseUrl('coder') + '/login', { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="email"]').waitFor({ timeout: 15000 });
     await page.locator('input[name="email"]').fill(credentials.email);
@@ -117,6 +159,14 @@ const loginFunctions = {
     await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20000 });
   },
   gitea: async (page, credentials) => {
+    // Under the door /user/login 302s straight to /user/oauth2/casdoor
+    // (built-in single-provider auto-login — the passkey button removal is
+    // what unblocks it, ADR 0020); the weld means the return lands on the
+    // dashboard, never /user/link_account (correction 14).
+    if (frontDoor && (await loginViaDoor(page, credentials, 'gitea', '/user/login'))) {
+      return;
+    }
+    await page.goto(baseUrl('gitea') + '/user/login', { waitUntil: 'domcontentloaded' });
     // Box-measured (28.4.0): the login fields are #user_name/#password and the
     // page carries an unrelated hidden submit button (Stop Timer) — so the
     // submitter is picked by its visible label, never by type alone.
@@ -128,6 +178,12 @@ const loginFunctions = {
     await page.waitForURL((url) => !url.pathname.startsWith('/user/login'), { timeout: 20000 });
   },
   filex: async (page, credentials) => {
+    // Under the door the login page starts the OIDC flow itself
+    // (FILEX_OIDC_AUTO_REDIRECT — a client-side bounce).
+    if (frontDoor && (await loginViaDoor(page, credentials, 'filex', '/admin/login'))) {
+      return;
+    }
+    await page.goto(baseUrl('filex') + '/admin/login', { waitUntil: 'domcontentloaded' });
     // Box-measured: the whole console lives under /admin/; /login 404s.
     await page.goto(baseUrl('filex') + '/admin/login', { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="email"]').waitFor({ timeout: 15000 });
@@ -137,6 +193,29 @@ const loginFunctions = {
     await page.waitForURL((url) => !url.pathname.startsWith('/admin/login'), { timeout: 20000 });
   },
   litellm: async (page, credentials) => {
+    // Under the door the UI login offers the Casdoor option; the bounce
+    // through /sso/key/generate returns an adopted session (box-proven:
+    // user_id = preferred_username, correction 13's claims).
+    if (
+      frontDoor &&
+      (await loginViaDoor(
+        page,
+        credentials,
+        'litellm',
+        '/ui/login/',
+        'button:has-text("SSO"), button:has-text("Casdoor"), a:has-text("SSO")',
+      ))
+    ) {
+      // Same post-login settle as the form lane (below): the SPA validates
+      // the session before it honours deep links, and the first table render
+      // is the session-ready signal.
+      await page
+        .waitForResponse((res) => /user\/info/.test(res.url()), { timeout: 25000 })
+        .catch(() => null);
+      await page.waitForSelector('table tbody tr', { timeout: 30000 }).catch(() => {});
+      await page.waitForTimeout(1000);
+      return;
+    }
     // Box-measured (v1.83.14): the React form hydrates after first paint, so
     // the inputs are awaited before filling. After a successful POST /v2/login
     // the SPA validates the session (GET /v2/user/info) before it will honour
@@ -173,6 +252,12 @@ const loginFunctions = {
     await page.locator('button[type=submit], input[type=submit]').first().click();
     await page.waitForURL((url) => !url.pathname.startsWith('/sign_in'), { timeout: 20000 });
   },
+  casdoor: async (page, credentials) => {
+    // The door's own session: sign at the form, land on the portal.
+    await page.goto(baseUrl('casdoor') + '/login', { waitUntil: 'domcontentloaded' });
+    await signInAtDoor(page, credentials);
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 });
+  },
 };
 
 // Where each service parks an anonymous visitor. A captured shot that still
@@ -188,6 +273,7 @@ const loginPaths = {
   filex: '/admin/login',
   litellm: '/ui/login',
   docuseal: '/sign_in',
+  casdoor: '/login',
 };
 
 // Character-precise rectangles: every regex hit inside a text node becomes
@@ -314,7 +400,9 @@ async function runShot(browser, shot, credentials) {
       }
       for (const step of shot.steps) {
         if (step.goto) {
-          const path = step.goto.replace('{owner}', actor.login ?? String(actor.email ?? '').split('@')[0]);
+          const path = step.goto
+            .replace('{owner}', actor.login ?? String(actor.email ?? '').split('@')[0])
+            .replaceAll('{org}', stackName);
           await page.goto(
             path.startsWith('http') ? path : baseUrl(shot.service) + path,
             { waitUntil: 'domcontentloaded' },

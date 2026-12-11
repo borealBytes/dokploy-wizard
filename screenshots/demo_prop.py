@@ -8,8 +8,23 @@ resident. One-ID design means the deployer (DOKPLOY_ADMIN_*) can drive every
 surface; the wizard's own state files carry the service tokens.
 
 All API shapes here were measured on the box (2026-11-19/20):
-  coder   : POST /api/v2/users/login -> {"session_token"}; header spelling
-            Coder-Session-Token; user removal rides the product's own CLI
+  casdoor : loopback edge with a session cookie (curl -c/-b jar): POST
+            /api/login {application: app-built-in, organization: <stack>,
+            username: <admin login>, password: ..., type: "login", name: ...}
+            — the exact body the product's own client posts (measured:
+            type="login", NOT "password"); then POST /api/add-user
+            {owner: <stack>, name, email, password, type: normal-user}.
+            Creating the row HERE (not in Coder) is the door-era point of the
+            prop: the 5-minute identity timer converges everything else —
+            gitea pre-stand + weld, FileX account + private storage, LiteLLM
+            user — and the prop just waits for the lanes, loudly.
+  coder   : the token lane now prefers the wizard's stored document
+            (state file coder-wizard-token.json): under
+            CODER_DISABLE_PASSWORD_AUTH the password login welds 401 for
+            EVERYONE (ADR 0020 front-door addendum). CLI-created demo rows
+            carry --login-type oidc so the door's callback accepts them
+            (box-verifies on the shoot pass; `users update` is the fallback).
+            User removal rides the product's own CLI
             lane — docker exec -e CODER_URL=http://127.0.0.1:3000
             -e CODER_SESSION_TOKEN=<t> <server> /opt/coder users delete demo
             (REST DELETE /api/v2/users/{user} exists but refuses
@@ -26,6 +41,9 @@ All API shapes here were measured on the box (2026-11-19/20):
   litellm : GET /user/list, POST /user/delete {"user_ids": [...]} (measured:
             {"user_id": ...} alone is rejected "body user_ids Field required")
             with the master key (LITELLM_MASTER_KEY on the container env)
+  casdoor : POST /api/delete-user {"owner": <stack>, "name": "demo"} with the
+            admin session cookie — LAST, so every consumer lane above can
+            still drive its own API while the identity row is intact.
 Everything rides the loopback edge on the box (https://127.0.0.1 + Host
 header, -k): UFW blocks host->overlay, and this is the same door the wizard's
 own pack lanes use. The gitea-identities ledger drops the demo claim by
@@ -34,6 +52,7 @@ nowhere (see _identity_sync_actions), so the next forced coder pass converges
 the ledger — no state-file editing here.
 
 Usage:
+  uv run screenshots/demo_prop.py --env-file <install.env> --host <ip> seed
   uv run screenshots/demo_prop.py --env-file <install.env> --host <ip> status
   uv run screenshots/demo_prop.py --env-file <install.env> --host <ip> teardown
 """
@@ -43,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import time
 from pathlib import Path
 
 import paramiko  # type: ignore[import-untyped]
@@ -56,6 +76,7 @@ HOSTS = {
     "coder": "coder.{root}",
     "gitea": "gitea.{root}",
     "filex": "filex.{root}",
+    "casdoor": "auth.{root}",
 }
 
 
@@ -90,15 +111,26 @@ def _state_json(client: paramiko.SSHClient, name: str) -> dict[str, object]:
 
 class DemoProp:
     def __init__(self, client: paramiko.SSHClient, root: str,
-                 deployer_email: str, deployer_password: str) -> None:
+                 deployer_email: str, deployer_password: str,
+                 stack: str = "") -> None:
         self.client = client
         self.root = root
         self.email = deployer_email
         self.password = deployer_password
+        # The Casdoor org name IS the stack name (ADR 0020 org doctrine).
+        self.stack = stack or root.split(".")[0]
 
     # -- coder ----------------------------------------------------------------
 
     def _coder_token(self) -> str:
+        # Door era first: CODER_DISABLE_PASSWORD_AUTH welds the password
+        # login for EVERYONE (box-measured 401, ADR 0020 addendum), so the
+        # wizard's stored personal token is the lane when present; the
+        # password login is the pre-door fallback.
+        doc = _state_json(self.client, "coder-wizard-token.json")
+        token = str(doc.get("token") or "")
+        if token:
+            return token
         _, payload = self._coder("POST", "/api/v2/users/login",
                                  {"email": self.email, "password": self.password})
         return str(json.loads(payload).get("session_token", ""))
@@ -178,29 +210,138 @@ class DemoProp:
             return []
         return [str(r.get("user_id", "")) for r in rows if isinstance(r, dict)]
 
+    # -- casdoor ----------------------------------------------------------------
+
+    def _casdoor_cookie(self) -> str:
+        """Admin session cookie from the door's own form endpoint (loopback)."""
+        body = json.dumps({
+            "application": "app-built-in",
+            "organization": self.stack,
+            "username": self.email.split("@")[0],
+            "password": self.password,
+            "type": "login",
+            "name": self.email.split("@")[0],
+        })
+        raw = _run(self.client,
+                   "curl -sk -m 30 -c /tmp/demo-prop-cookies -X POST "
+                   "-H 'Content-Type: application/json' "
+                   f"-H 'Host: {HOSTS['casdoor'].format(root=self.root)}' "
+                   f"--data {shlex.quote(body)} https://127.0.0.1/api/login")
+        if '"status":"ok"' not in raw.replace(" ", ""):
+            raise RuntimeError(f"casdoor admin login failed: {raw[:300]}")
+        jar = _run(self.client, "cat /tmp/demo-prop-cookies")
+        for line in jar.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 7 and parts[5].startswith("casdoor"):
+                return f"{parts[5]}={parts[6]}"
+        raise RuntimeError("casdoor login set no session cookie")
+
+    def casdoor(self, method: str, path: str, cookie: str,
+                body: str | None = None) -> tuple[int, str]:
+        data = f" --data {shlex.quote(body)}" if body is not None else ""
+        raw = _run(self.client,
+                   f"curl -sk -m 30 -X {method} -w '\\nHTTP%{{http_code}}' "
+                   f"-H 'Host: {HOSTS['casdoor'].format(root=self.root)}' "
+                   f"-H 'Content-Type: application/json' "
+                   f"-H 'Cookie: {cookie}'{data} "
+                   f"https://127.0.0.1{path}")
+        code_text, _, payload = raw.rpartition("\nHTTP")
+        return int(code_text.rsplit("\n", 1)[-1] or 0), payload
+
+    def casdoor_user(self, cookie: str, name: str = DEMO_USER) -> dict[str, object] | None:
+        code, payload = self.casdoor(
+            "GET",
+            f"/api/get-user?id={self.stack}/{name}",
+            cookie,
+        )
+        if code != 200 or not payload.startswith("{"):
+            return None
+        row = json.loads(payload).get("data")
+        return row if isinstance(row, dict) and row.get("name") else None
+
+    def casdoor_usernames(self, cookie: str) -> list[str]:
+        code, payload = self.casdoor("GET", f"/api/get-users?owner={self.stack}", cookie)
+        if code != 200:
+            return []
+        try:
+            rows = json.loads(payload).get("data") or []
+        except json.JSONDecodeError:
+            return []
+        return [str(r.get("name", "")) for r in rows if isinstance(r, dict)]
+
     # -- surfaces --------------------------------------------------------------
 
     def seed(self) -> None:
-        """Re-prime the capture prop: coder user + booting workspace.
+        """Re-prime the capture prop the door-era way: ONE Casdoor row.
 
-        The Gitea account (plus its wizard-demo repo) springs through the
-        workspace's own boot lane (owner-basic door, same as any real
-        person), and FileX/LiteLLM accounts + the ledger claim land on the
-        next forced coder pass (identity pre-flight). Seeding is therefore
-        only half this function — the other half is the product converging,
-        which is exactly the demo being real, not painted in.
+        Under the front door a person is a Casdoor org row and everything
+        downstream is the product converging — the 5-minute identity timer
+        springs the Gitea account (with the login weld), the FileX account
+        and private storage, and the LiteLLM user, with no wizard pass at
+        all. The prop creates the row through the door's own API (exactly
+        what the console does) and then WAITS for the lanes, loudly; only
+        the Coder workspace — a human's own create — is prodded by CLI, so
+        the workspace shot has a running box to photograph.
         """
+        cookie = self._casdoor_cookie()
+        if self.casdoor_user(cookie):
+            print(f"casdoor: '{DEMO_USER}' row already exists")
+        else:
+            body = json.dumps({
+                "owner": self.stack,
+                "name": DEMO_USER,
+                "displayName": DEMO_USER,
+                "email": DEMO_EMAIL,
+                "password": DEMO_PASSWORD,
+                "type": "normal-user",
+                # Group-less on purpose: a NEW joiner starts with no
+                # entitlements (rung K creation-only doctrine) — the shot
+                # story is the identity lanes, not shared drives.
+            })
+            code, payload = self.casdoor("POST", "/api/add-user", cookie, body)
+            if code != 200 or '"status":"ok"' not in payload.replace(" ", ""):
+                raise RuntimeError(f"casdoor add-user failed ({code}): {payload[:300]}")
+            print(f"casdoor user '{DEMO_USER}': created under '{self.stack}'")
+
+        # Wait for the timer (cadence 5 min): the consumer lanes must show
+        # the person before the shots ride them. Loud on timeout. The CODER
+        # row is deliberately not waited for — on a human path it JITs at
+        # the first door login (that IS the walkthrough's next frame), but
+        # the workspace prodded below needs an owner row to hang from, so
+        # the prop mints it the same shape the callback would have made.
+        deadline = time.monotonic() + 420
+        seen: dict[str, list[str]] = {}
+        while time.monotonic() < deadline:
+            seen = self.status()
+            if (DEMO_USER in seen["gitea"] and DEMO_USER in seen["filex"]
+                    and DEMO_USER in seen["litellm"]):
+                break
+            time.sleep(15)
+        else:
+            raise RuntimeError(f"identity lanes did not converge in 7 minutes: {seen}")
+        print(f"converged: gitea+filex+litellm rows all carry '{DEMO_USER}'")
+
+        # The workspace is the one thing a person clicks; the prop clicks it
+        # so the shot has a running box. `create` asks "Confirm create?
+        # (yes/no)" and EOFs on a no-TTY exec — the GLOBAL --yes (accepted
+        # here, unlike on `users delete`) is what makes it run through.
         token = self._coder_token()
         container = self._coder_server_container()
         env = ("-e CODER_URL=http://127.0.0.1:3000 "
                f"-e CODER_SESSION_TOKEN={token}")
+        door = bool(_state_json(self.client, "coder-wizard-token.json").get("token"))
         existing = {str(u.get("username")) for u in self.coder_users(token)}
         if DEMO_USER not in existing:
+            # Door era: the row must answer the OIDC callback, so it is born
+            # oidc-typed (box-verifies on the shoot pass that `users create`
+            # takes --login-type oidc at the pin; `users update` after a
+            # password-type create is the documented fallback).
+            login_type = "oidc" if door else "password"
             out = _run(self.client,
                        f"docker exec {env} {container} /opt/coder users create "
-                       f"-u {DEMO_USER} -e {DEMO_EMAIL} --login-type password "
+                       f"-u {DEMO_USER} -e {DEMO_EMAIL} --login-type {login_type} "
                        f"-p {DEMO_PASSWORD} 2>&1; echo EXIT=$?")
-            print(f"coder user '{DEMO_USER}':\n{out}")
+            print(f"coder user '{DEMO_USER}' (login-type {login_type}):\n{out}")
         else:
             print(f"coder: '{DEMO_USER}' already exists")
         # Measured: users created by the CLI land DORMANT, and a dormant
@@ -219,9 +360,6 @@ class DemoProp:
                        f"docker exec {env} {container} /opt/coder create {ws} "
                        f"--template ubuntu-vscode-hermes-desktop --yes 2>&1; "
                        f"echo EXIT=$?", timeout=600)
-            # Measured: `create` asks "Confirm create? (yes/no)" and EOFs on
-            # a no-TTY exec — the GLOBAL --yes (accepted here, unlike on
-            # `users delete`) is what makes it run through.
             print(f"coder workspace '{ws}':\n{out[-500:]}")
         else:
             print("coder: demo workspace already listed")
@@ -230,7 +368,12 @@ class DemoProp:
         token = self._coder_token()
         users = self.coder_users(token)
         tracked = _state_json(self.client, "gitea-identities.json").get("usernames", [])
+        try:
+            casdoor_rows = self.casdoor_usernames(self._casdoor_cookie())
+        except (RuntimeError, ValueError):
+            casdoor_rows = []
         return {
+            "casdoor": casdoor_rows,
             "coder": [str(u.get("username")) for u in users
                       if str(u.get("status") or "") != "deleted"],
             "gitea": self.gitea_usernames(),
@@ -297,6 +440,18 @@ class DemoProp:
                                 f"-d '{{\"user_ids\": [\"{DEMO_USER}\"]}}' http://127.0.0.1:4000/user/delete")
         print(f"litellm user '{DEMO_USER}': {raw[:200]}")
 
+        # Casdoor row LAST: while the door row lives, every consumer lane
+        # above can still drive its own APIs; deleting it is what takes the
+        # person out of the org (and out of the next deprovision pass).
+        try:
+            code, payload = self.casdoor(
+                "POST", "/api/delete-user", self._casdoor_cookie(),
+                json.dumps({"owner": self.stack, "name": DEMO_USER}),
+            )
+            print(f"casdoor user '{DEMO_USER}': HTTP {code} {payload[:160]}")
+        except RuntimeError as error:
+            print(f"casdoor: removal did not run — check the console ({error})")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -316,7 +471,8 @@ def main() -> int:
     client = _ssh(host, values["VPS_ROOT_PASSWORD"])
     try:
         prop = DemoProp(client, values["ROOT_DOMAIN"],
-                        values["DOKPLOY_ADMIN_EMAIL"], values["DOKPLOY_ADMIN_PASSWORD"])
+                        values["DOKPLOY_ADMIN_EMAIL"], values["DOKPLOY_ADMIN_PASSWORD"],
+                        stack=values.get("STACK_NAME", ""))
         if args.action == "teardown":
             prop.teardown()
         elif args.action == "seed":

@@ -34,7 +34,14 @@ What gets blurred and what stays:
 
 `studio/playbook.cjs` is the shot list: id, output area, login identity,
 navigation steps, explicit extra blur selectors, and the exact caption text.
-Add a shot = add an entry; nothing else moves.
+Add a shot = add an entry; nothing else moves. Paths template `{owner}` (the
+actor's login) and `{org}` (STACK_NAME — the Casdoor org name IS the stack
+name). Under `CASDOOR_FRONT_DOOR=1` every login function rides the door —
+seed the service's own login route, follow (or click into) the Casdoor
+bounce, sign at the shared form, land back with the session — with each
+service's local form kept as the flag-off fallback, and the door itself is a
+gallery area (`door/`: form, portal launcher, the three purpose groups, one
+person's Groups column).
 
 ## Re-shooting on a new box
 
@@ -44,9 +51,12 @@ cp screenshots/redact.env.example screenshots/redact.env   # fill YOUR values
 chmod 600 screenshots/redact.env
 cd screenshots
 make build
-make demo-seed                 # re-prime the demo capture prop (below)
-                               # + one forced coder pass for identity pre-flight:
-                               #   dokploy-wizard-remote modify … --force-phase coder
+make demo-seed                 # re-prime the demo capture prop (below); on a
+                               # door box it creates the Casdoor row and WAITS
+                               # for the identity timer (up to 7 min) to
+                               # converge the lanes — no forced pass needed
+                               # (or speed it up: dokploy-wizard-remote
+                               # sync-identities …)
 make all                       # every shot, then the demo teardown
                                # or: make shot SHOT=gitea-profile
 ```
@@ -59,27 +69,36 @@ in `raw/video/`, also gitignored until a reel is cut).
 
 Several surfaces only prove anything with a *second person* present
 (`coder-users`, `filex-people`, `litellm-users`, the walkthrough strip), so a
-`demo` account is seeded for capture. It is a prop, not a fixture: `make all`
-ends with `make demo-teardown`, and nothing demo-shaped survives the run —
-`make demo-status` reports the footprint across coder, gitea (incl. the
-ledger), filex, and litellm. `studio/../demo_prop.py` rides each service's
-own door with the wizard's own tokens (measured API/CLI shapes in its module
-docstring), so the removal is the same lane a real person's would be, and the
-gitea-identities ledger converges by itself on the next coder pass (the
-identity sync untracks a claim whose account exists nowhere).
+`demo` account is seeded for capture. On a door box the prop IS the
+walkthrough: one `add-user` POST at Casdoor (exactly what the console does),
+then the product's own 5-minute identity timer springs the Gitea account and
+login weld, the FileX account and private storage, and the LiteLLM user — the
+prop polls the lanes and fails loudly rather than photographing a painted set.
+Only the Coder workspace (a person's own click, and the row that would JIT at
+their first login) is prodded by CLI, riding the wizard's stored token because
+the door welds the password login for everyone. It is a prop, not a fixture:
+`make all` ends with `make demo-teardown` — consumer lanes first, the Casdoor
+row last — and nothing demo-shaped survives the run; `make demo-status`
+reports the footprint across casdoor, coder, gitea (incl. the ledger), filex,
+and litellm. `studio/../demo_prop.py` rides each service's own door with the
+wizard's own tokens (measured API/CLI shapes in its module docstring), so the
+removal is the same lane a real person's would be, and the gitea-identities
+ledger converges by itself on the next coder pass (the identity sync untracks
+a claim whose account exists nowhere).
 
 ## Walkthrough lane (second person)
 
-The strip under `walkthrough/` proves the identity lane for a *new* account.
-`make demo-seed` before capturing, teardown after (`make all` does the
-teardown for you):
+The strip under `walkthrough/` is the new-human story end to end: the row at
+the door, Coder's single option, the JIT first login, the welded Gitea landing
+with no linking hoop, and the sprung profile:
 
 ```bash
-make demo-seed   # coder user + workspace; the workspace boot lane springs
-                 # demo's Gitea account, a forced coder pass runs the
-                 # identity pre-flight (filex/litellm + the ledger claim)
-make shot SHOT=walkthrough-login && \
-  make shot SHOT=walkthrough-workspace && make shot SHOT=walkthrough-gitea-profile
+make demo-seed   # one Casdoor row + the timer converging; CLI-minted workspace
+make shot SHOT=walkthrough-casdoor-user && \
+  make shot SHOT=walkthrough-login && \
+  make shot SHOT=walkthrough-workspace && \
+  make shot SHOT=walkthrough-gitea-dashboard && \
+  make shot SHOT=walkthrough-gitea-profile
 make demo-teardown   # the gallery showed a visitor; the box keeps no stranger
 ```
 

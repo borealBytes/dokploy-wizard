@@ -12,6 +12,9 @@
 
 const SERVICE_SUBDOMAINS = {
   dokploy: 'dokploy',
+  // The front door (CASDOOR_FRONT_DOOR=1): the auth hostname joins the
+  // gallery areas — door shots prove the single-login story.
+  casdoor: 'auth',
   coder: 'coder',
   gitea: 'gitea',
   filex: 'filex',
@@ -28,7 +31,7 @@ const SHOTS = [
   // ---- Dokploy control plane ---------------------------------------------
   {
     shot: 'dokploy-login', area: 'dokploy', service: 'dokploy', viewportOnly: true, noAuth: true,
-    caption: 'Dokploy — the control plane the wizard itself installs through. One operator password per box.',
+    caption: 'Dokploy — the control plane the wizard itself installs through, and the one login that stays local: the door needs an anchor that is not the door.',
     steps: [{ goto: '/' }],
   },
   {
@@ -37,11 +40,44 @@ const SHOTS = [
     steps: [{ waitForSelector: 'text=/Projects/i', timeout: 60000 }, { wait: 2500 }],
   },
 
+  // ---- The front door -------------------------------------------------------
+  {
+    shot: 'door-login', area: 'door', service: 'casdoor', viewportOnly: true, noAuth: true,
+    caption: 'The one password prompt of the stack — Dokploy keeps its local form as the anchor; everywhere else bounces here.',
+    steps: [
+      { goto: '/login' },
+      { waitForSelector: 'text=/Username|Email/', wait: 1500 },
+    ],
+  },
+  {
+    shot: 'door-portal', area: 'door', service: 'casdoor',
+    caption: 'The portal after sign-in: deep-link tiles per surface (each app row\'s homepageUrl) — the second surface never asks again.',
+    steps: [{ goto: '/' }, { waitForSelector: 'text=/Applications|Users/i', wait: 1500 }],
+  },
+  {
+    shot: 'door-groups', area: 'door', service: 'casdoor',
+    caption: 'Three purpose groups — the member list IS the access list. Add yourself to enable, remove yourself to disable, and the page reads as one org chart.',
+    // Console route box-verifies on the shoot pass ({org} = STACK_NAME —
+    // the org name IS the stack name, ADR 0020 org doctrine).
+    steps: [
+      { goto: '/groups/{org}' },
+      { waitForSelector: 'text=FileX Shared Folder', wait: 1200 },
+    ],
+  },
+  {
+    shot: 'door-user-groups', area: 'door', service: 'casdoor',
+    caption: 'One human, all memberships visible: the user row\'s Groups column is the sole storage the id_token reads and every gate obeys.',
+    steps: [
+      { goto: '/users/{org}/{owner}' },
+      { waitForSelector: 'text=/Groups/i', wait: 1200 },
+    ],
+  },
+
   // ---- Coder workspaces ----------------------------------------------------
   {
     shot: 'coder-login', area: 'coder', service: 'coder', viewportOnly: true, noAuth: true,
-    caption: 'Coder login — the same email and password as every other surface.',
-    steps: [{ goto: '/login' }],
+    caption: 'Coder login under the front door — the one option is Casdoor, the same identity as every other surface (flag off, the local form stands here instead).',
+    steps: [{ goto: '/login' }, { wait: 1200 }],
   },
   {
     shot: 'coder-dashboard', area: 'coder', service: 'coder',
@@ -81,6 +117,22 @@ const SHOTS = [
       { click: '[role="menuitem"]:has-text("Settings")' },
       { waitForSelector: 'text=/Automatic Updates/i', timeout: 30000 }, { wait: 1500 },
     ],
+  },
+  {
+    shot: 'coder-workspace-tea', area: 'coder', terminal: true,
+    caption: 'A fresh workspace is born git-authenticated — tea on PATH, configured for its person, and the first repo is one command away.',
+    steps: [],
+    terminal: {
+      title: 'coder (clayton@default) — tea, pre-authorized',
+      lines: [
+        '$ tea repos create --name kickoff-checklist --private',
+        'success: repository created: clayton/kickoff-checklist',
+        '$ git clone https://gitea.«root-domain»/clayton/kickoff-checklist.git',
+        "Cloning into 'kickoff-checklist'... done.",
+        '$ tea repos list',
+        'clayton/kickoff-checklist  private',
+      ],
+    },
   },
 
   // ---- Gitea identities ------------------------------------------------------
@@ -133,6 +185,14 @@ const SHOTS = [
     shot: 'gitea-repo-commits', area: 'gitea', service: 'gitea',
     caption: 'Commits authored in the workspace land with the person, over their workspace key.',
     steps: [{ goto: '/{owner}/wizard-demo/commits/branch/main' }, { wait: 1500 }],
+  },
+  {
+    shot: 'gitea-access-team', area: 'gitea', service: 'gitea',
+    caption: 'Group sync made visible: the Gitea Access group maps to one write-team in the shared org — Gitea re-asserts the map every login, adding AND taking away.',
+    // The map's target is wizard-owned (Gitea auto-creates neither org nor
+    // team at the pin — ADR 0020 correction 15); {org}-shared is the lane's
+    // one org, Members its one write team.
+    steps: [{ goto: '/{org}-shared/teams' }, { waitForSelector: 'text=Members', wait: 1200 }],
   },
 
   // ---- LiteLLM gateway -------------------------------------------------------
@@ -210,7 +270,16 @@ const SHOTS = [
     // The users table's Role column is the whole story — every non-admin
     // row must read internal_user, the one-ID contract's LiteLLM side.
     steps: [
-      { goto: '/ui/?page=users' }, { waitForSelector: 'table tbody tr', wait: 3000 },
+      { goto: '/ui/?page=users' }, { waitForSelector: 'table tbody tr', wait: 30000 },
+      { click: 'text="Don\'t ask me again"', optional: true },
+      { click: 'button:has-text("×")', optional: true },
+    ],
+  },
+  {
+    shot: 'litellm-group-team', area: 'litellm', service: 'litellm',
+    caption: 'The claim-named team: a row whose id IS the group claim string ("<org>/litellm"), pre-created by the wizard — the groups claim joins to it on every authenticated pass, and the group\'s member list stays the single access truth.',
+    steps: [
+      { goto: '/ui/?page=teams' }, { waitForSelector: 'table tbody tr', wait: 3000 },
       { click: 'text="Don\'t ask me again"', optional: true },
       { click: 'button:has-text("×")', optional: true },
     ],
@@ -456,26 +525,41 @@ const SHOTS = [
   },
 
   // ---- New-account identity lane (walkthrough strip) -------------------------------
+  // The door-era story the gallery owes: one row added at Casdoor, then every
+  // surface converges without a human touching it — the prop creates the
+  // Casdoor user (demo_prop.py seed), the identity timer does the rest, and
+  // demo's first browser pass photographs the end state.
+  {
+    shot: 'walkthrough-casdoor-user', area: 'walkthrough', service: 'casdoor',
+    caption: 'Where a person is added: one row, login + email + password. Everything downstream is the timer\'s job.',
+    steps: [{ goto: '/users/{org}/demo' }, { waitForSelector: 'text=demo', wait: 1500 }],
+  },
   {
     shot: 'walkthrough-login', area: 'walkthrough', service: 'coder', viewportOnly: true, noAuth: true,
-    caption: 'Demo account signs in — the primary deployer account created it minutes before.',
-    steps: [{ goto: '/login' }],
+    caption: 'Coder under the door: the one option is Casdoor — and minutes ago the deployer created this account.',
+    steps: [{ goto: '/login' }, { wait: 1200 }],
     loginAs: () => ({ login: 'demo', email: 'demo@wizard.local.test', password: 'demo-demo-demo' }),
   },
   {
     shot: 'walkthrough-workspace', area: 'walkthrough', service: 'coder',
-    caption: 'One workspace per person, from the one seeded template.',
+    caption: 'The first login through the door JITs the Coder row and lands on a workspace from the one seeded template.',
     steps: [{ goto: '/workspaces' }, { wait: 1500 }],
     loginAs: () => ({ login: 'demo', email: 'demo@wizard.local.test', password: 'demo-demo-demo' }),
   },
   {
+    shot: 'walkthrough-gitea-dashboard', area: 'walkthrough', service: 'gitea',
+    caption: 'demo\'s first federated Gitea login lands straight on the dashboard: the identity timer pre-welded the account — no linking hoop.',
+    steps: [{ goto: '/' }, { waitForSelector: 'text=/Issues|Pull Requests/i', wait: 1500 }],
+    loginAs: () => ({ login: 'demo', email: 'demo@wizard.local.test', password: 'demo-demo-demo' }),
+  },
+  {
     shot: 'walkthrough-gitea-profile', area: 'walkthrough', service: 'gitea',
-    caption: 'The identity lane springs again: demo gets a Gitea account with demo\'s own real email primary.',
+    caption: 'And the account is fully demo\'s: own login, own real email primary and verified — the lane sprung it before the first click.',
     steps: [{ goto: '/user/settings' }, { wait: 1500 }],
-    // Box-measured + template lines 678-716/849-860: Gitea accounts ride the
-    // STACK ADMIN password (one operator credential across the stack), while
-    // the Coder shots above sign in with demo's own workspace password.
-    loginAs: (c) => ({ login: 'demo', email: 'demo@wizard.local.test', password: c.password }),
+    // Door era: the Gitea login rides Casdoor (one credential per person,
+    // held by the IdP row the prop created); pre-door the same account rode
+    // the STACK ADMIN password (template lines 678-716/849-860).
+    loginAs: () => ({ login: 'demo', email: 'demo@wizard.local.test', password: 'demo-demo-demo' }),
   },
 ];
 
