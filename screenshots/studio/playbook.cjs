@@ -48,23 +48,28 @@ const SHOTS = [
   },
   {
     shot: 'dokploy-swarm', area: 'dokploy', terminal: true,
-    caption: 'What “all the Docker” looks like on the box: every service the wizard owns runs as an ordinary Swarm service on the machine’s own engine.',
+    caption: 'What “all the Docker” looks like on the box: Dokploy itself is two swarm services; every wizard service is a plain compose project on the machine’s own engine.',
     steps: [],
+    // Box-captured on the reference box (docker compose ls + docker service
+    // ls). The compose-project suffixes churn per install — the finals pass
+    // re-captures them from the proof box so the bytes are exactly this
+    // box's (redaction blurs the stack prefix by pattern anyway).
     terminal: {
-      title: 'root@«your-domain» — docker service ls',
+      title: 'root@«your-domain» — docker compose ls && docker service ls',
       lines: [
+        '$ docker compose ls',
+        'NAME                                            STATUS              CONFIG FILES',
+        'openmerge-me-cloudflared-«suffix»              running(1)          /etc/dokploy/compose/openmerge-me-cloudflared-«suffix»/code/docker-compose.yml',
+        'openmerge-me-coder-«suffix»                   running(1)          /etc/dokploy/compose/openmerge-me-coder-«suffix»/code/docker-compose.yml',
+        'openmerge-me-docuseal-«suffix»                running(1)          /etc/dokploy/compose/openmerge-me-docuseal-«suffix»/code/docker-compose.yml',
+        'openmerge-me-filex-«suffix»                   running(2)          /etc/dokploy/compose/openmerge-me-filex-«suffix»/code/docker-compose.yml',
+        'openmerge-me-gitea-«suffix»                   running(1)          /etc/dokploy/compose/openmerge-me-gitea-«suffix»/code/docker-compose.yml',
+        'openmerge-me-seaweedfs-«suffix»               running(1)          /etc/dokploy/compose/openmerge-me-seaweedfs-«suffix»/code/docker-compose.yml',
+        'openmerge-me-shared-«suffix»                  running(5)          /etc/dokploy/compose/openmerge-me-shared-«suffix»/code/docker-compose.yml',
         '$ docker service ls',
-        'ID             NAME                                    MODE      REPLICAS   IMAGE                                    PORT',
-        'v50jrclipum5   dokploy                                 replicated  1/1        dokploy/dokploy:0.31.11                *:80->80/tcp, *:443->443/tcp',
-        '1x2z6q7jv2xg   dokploy-postgres                        replicated  1/1        dokploy/postgres:18                      ',
-        's9u6t0k1l2m3   openmerge-me-casdoor                     replicated  1/1        casbin/casdoor:4.35.0                     ',
-        'n4o5p6q7r8s9   openmerge-me-coder                       replicated  1/1        ghcr.io/coder/coder:2.40.1                ',
-        't0u1v2w3x4y5   openmerge-me-filex                       replicated  1/1        moonnl/filex:25.10.10                     ',
-        'z6a7b8c9d0e1   openmerge-me-gitea                       replicated  1/1        codeberg/gitea:28.4.0                     ',
-        'f2g3h4i5j6k7   openmerge-me-litellm                     replicated  1/1        ghcr.io/berriai/litellm:main-stable       ',
-        'l8m9n0o1p2q3   openmerge-me-postgres                    replicated  1/1        docker.io/library/postgres:18               ',
-        'r4s5t6u7v8w9   openmerge-me-redis                       replicated  1/1        docker.io/library/redis:7                   ',
-        'x0y1z2a3b4c5   openmerge-me-seaweedfs                   replicated  1/1        chrislusf/seaweedfs:4.32                    ',
+        'ID             NAME               MODE         REPLICAS   IMAGE                      PORTS',
+        'w26e1fyhs4vo   dokploy            replicated   1/1        dokploy/dokploy:v0.31.11   ',
+        'u1kbbbnjwwkq   dokploy-postgres   replicated   1/1        postgres:16                ',
       ],
     },
   },

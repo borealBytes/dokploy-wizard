@@ -35,8 +35,14 @@ What gets blurred and what stays:
 `studio/playbook.cjs` is the shot list: id, output area, login identity,
 navigation steps, explicit extra blur selectors, and the exact caption text.
 Add a shot = add an entry; nothing else moves. Paths template `{owner}` (the
-actor's login) and `{org}` (STACK_NAME — the Casdoor org name IS the stack
-name). Under `CASDOOR_FRONT_DOOR=1` every login function rides the door —
+actor's login), `{org}` (STACK_NAME — the Casdoor org name IS the stack
+name), `{root}` (the root domain), and `{ws}` (the deterministic default
+workspace name). A `{follow: <selector>}` step reads the href of a live link
+and navigates in-tab — the right lane for Coder's subdomain app tiles
+(OpenCode Web, Hermes Desktop), because the wildcard URL shape
+(`{slug}-{workspace}…`) is the server's business, not the playbook's. The
+coder lane reaches workspace apps exactly the way a person does: workspace
+list → the row's own app tile href → settle → shoot. Under `CASDOOR_FRONT_DOOR=1` every login function rides the door —
 seed the service's own login route, follow (or click into) the Casdoor
 bounce, sign at the shared form, land back with the session — with each
 service's local form kept as the flag-off fallback, and the door itself is a
@@ -58,6 +64,11 @@ make all                       # seeds the demo prop first (the prop forces one
                                # prop down
                                # or: make shot SHOT=gitea-profile
                                #     make demo-seed / demo-status / demo-teardown
+make door-verify               # ADR 0020's lock: a brand-new browser context
+                               # asserts the Coder login page carries ZERO
+                               # email/password inputs, signs in through the
+                               # Casdoor door, and proves the landing is the
+                               # workspace area on an oidc-typed session.
 ```
 
 Point the studio at non-default URLs with `--url=service=https://…` appended
