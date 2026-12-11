@@ -44,8 +44,13 @@ const SHOTS = [
   {
     shot: 'door-login', area: 'door', service: 'casdoor', viewportOnly: true, noAuth: true,
     caption: 'The one password prompt of the stack — Dokploy keeps its local form as the anchor; everywhere else bounces here.',
+    // The org-scoped page (/login/{org}), not bare /login: at the built-in
+    // portal the form defaults to the built-in org and answers
+    // user-not-found for member accounts (box-measured 2026-12-11 — the
+    // error even points at /login/<organization>). Service bounces already
+    // carry the org, so this is the door's front door for humans.
     steps: [
-      { goto: '/login' },
+      { goto: '/login/{org}' },
       { waitForSelector: 'text=/Username|Email/', wait: 1500 },
     ],
   },

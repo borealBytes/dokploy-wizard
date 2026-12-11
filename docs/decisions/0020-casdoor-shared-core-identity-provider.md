@@ -831,3 +831,24 @@ the access level is spelled **`permission`** at v28.4.0; the older
 innocent — the correction's strict-binding guess was wrong, the diagnosis
 lane is what the note exists for). The payload now posts the v28.4 quartet:
 `name`, `description`, `permission: "write"`, `includes_all_repositories`.
+
+### Correction 19 (2026-12-11, pass-6 §K verdicts): two pin facts the lane evidence pinned down
+
+- **Gitea v28.4.0's DB layout moved the org model:** there is no
+  `organization` table — an org is a `"user"` row with `type=1` (members
+  table `org_user`), `team.org_id` points at that user row, and the display
+  column is `user.name` (no `username`). Any read-side membership query
+  written against the pre-refactor schema silently returns nothing; the §K
+  verdict harness now speaks the new shape.
+- **The door's human entry point is `/login/<organization>`, not `/login`:**
+  on the built-in portal the form defaults to the built-in org and answers
+  `user-not-found (built-in/<name>)` for member accounts (the response body
+  itself names the org path). Service bounces always carry the org, so only
+  the *typed* URL differs — README and studio now use the org-scoped page.
+
+With that, the §K verdict table closed green on the reference box: claim
+strings carry (Gitea synced the deployer into the mapped team at first
+login — the sync is the claim proof); group rows, display names, and member
+rosters all read back ok; the LiteLLM claim-named team row exists with the
+dict-only render booting clean (enforcement row stays DEFERRED with the
+license, correction 17).
