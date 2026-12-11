@@ -245,8 +245,12 @@ def test_destroy_uninstall_reclaims_project_networks_and_volumes(
         ],
         "volumes": ["showmeseewhy-com-gitea-dli8ob_showmeseewhy-com-gitea-data"],
         "skipped": ["showmeseewhy-com-shared"],
+        # Destroy mode also buries the bootstrap the wizard itself raised
+        # (pass-4 lesson: an "empty" leftover gate had to excuse dokploy).
+        "bootstrap": ["dokploy", "dokploy-postgres", "volume:dokploy", "volume:dokploy-postgres"],
     }
     assert ["network", "ls", "-q", "--filter", "name=^showmeseewhy-com-"] in fake.commands
+    assert ["service", "rm", "dokploy"] in fake.commands
 
 
 def test_retain_uninstall_reclaims_networks_but_spares_volumes(
@@ -264,6 +268,7 @@ def test_retain_uninstall_reclaims_networks_but_spares_volumes(
         "networks": ["showmeseewhy-com-gitea-dli8ob_default"],
         "volumes": [],
         "skipped": [],
+        "bootstrap": [],
     }
     assert not [c for c in fake.commands if c[:2] == ["volume", "rm"]]
 
@@ -278,7 +283,12 @@ def test_reclaim_survives_a_box_without_docker(
 
     result = _run_uninstall(tmp_path, mode="destroy")
 
-    assert result.reclaimed_docker_state == {"networks": [], "volumes": [], "skipped": []}
+    assert result.reclaimed_docker_state == {
+        "networks": [],
+        "volumes": [],
+        "skipped": [],
+        "bootstrap": [],
+    }
 
 
 def _shell_backend(values: dict[str, str] | None = None, **kwargs: Any) -> Any:

@@ -371,8 +371,23 @@ def _reclaim_docker_state(*, stack_name: str, destroy_volumes: bool) -> dict[str
     the box, ~31 of them stale wizard-era generations). The sweep is
     best-effort (an in-use resource belongs to a stack that is still tearing
     down; skip, the next pass retries) and never fails a teardown.
+
+    In destroy mode the sweep ends with the Dokploy bootstrap itself — the
+    first thing the wizard installed, so from-zero means it leaves too
+    (from-zero pass 4 measured the alternative: every "clean" uninstall left
+    dokploy, dokploy-postgres, and dokploy-traefik standing, and the loop's
+    leftover gate had to excuse the control plane it was meant to bury).
+    This is the manual lane AGENTS.md documents, productized: services
+    first, force-remove the draining tasks and the Traefik sidecar by name,
+    then the two bootstrap volumes. Retain mode keeps the bootstrap (that is
+    what a retained stack re-adopts into).
     """
-    reclaimed: dict[str, list[str]] = {"networks": [], "volumes": [], "skipped": []}
+    reclaimed: dict[str, list[str]] = {
+        "networks": [],
+        "volumes": [],
+        "skipped": [],
+        "bootstrap": [],
+    }
     try:
         networks = _docker(["network", "ls", "-q", "--filter", f"name=^{stack_name}-"])
     except FileNotFoundError:
@@ -389,6 +404,15 @@ def _reclaim_docker_state(*, stack_name: str, destroy_volumes: bool) -> dict[str
                 reclaimed["volumes"].append(volume_name)
             else:
                 reclaimed["skipped"].append(volume_name)
+        for service in ("dokploy", "dokploy-postgres"):
+            if _docker(["service", "rm", service]).returncode == 0:
+                reclaimed["bootstrap"].append(service)
+        tasks = _docker(["ps", "-aq", "--filter", "name=^dokploy"])
+        if tasks.returncode == 0 and tasks.stdout.split():
+            _docker(["rm", "-f", *tasks.stdout.split()])
+        for volume in ("dokploy", "dokploy-postgres"):
+            if _docker(["volume", "rm", volume]).returncode == 0:
+                reclaimed["bootstrap"].append(f"volume:{volume}")
     return reclaimed
 
 

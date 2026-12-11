@@ -147,6 +147,14 @@ both now fixed in the same lane class:
 - The aggregate-failure path proved itself: pass 4's uninstall reported both
   residuals with receipts (tailnet logout, coder workspace teardown) and
   retained the tunnel row for the retry pass — no pass-3-style stranding.
+- **Destroy-data now buries the Dokploy bootstrap too.** Pass 4's leftover
+  gate had to excuse `dokploy`, `dokploy-postgres`, and `dokploy-traefik` —
+  the first things the wizard ever installed — because no ledger row and no
+  reclaim lane covered them. The destroy branch of the reclaim sweep now
+  runs the manual lane AGENTS.md documents (services, force-remove the
+  draining tasks and the Traefik sidecar by name, then the two bootstrap
+  volumes) and reports it under `reclaimed_docker_state.bootstrap`. Retain
+  mode keeps the bootstrap untouched — a retained stack re-adopts into it.
 
 Four more unit tests: retry-then-converge, bounded-and-loud, no-retry-on-403,
 and the probe cleaner (once-per-uninstall, note-not-strand on failure, and the
