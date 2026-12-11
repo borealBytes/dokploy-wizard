@@ -1612,7 +1612,14 @@ def _render_compose_file(
             or DEFAULT_LITELLM_IMAGE_TAG
         )
         upstream_creds = _build_litellm_upstream_creds(litellm_env)
-        litellm_config_payload = build_litellm_config(litellm_env, upstream_creds)
+        # The generic-OIDC values are rendered into the compose as the
+        # sso_lines block below — NOT part of litellm_env — so the renderer
+        # only sees the door when the SSO map is merged into its env view;
+        # without the merge the rung-K `litellm_jwtauth` gate could never
+        # fire (the block keys off GENERIC_CLIENT_ID's presence).
+        litellm_config_payload = build_litellm_config(
+            {**litellm_env, **litellm_sso_values}, upstream_creds
+        )
         _use_litellm_env_refs(litellm_config_payload, litellm_env)
         _configure_local_litellm_chat_template_compatibility(litellm_config_payload)
         litellm_config = render_litellm_config_yaml(litellm_config_payload)

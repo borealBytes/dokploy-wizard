@@ -2620,3 +2620,48 @@ def test_ai_provider_mutation_recovery_requires_single_match() -> None:
             model="opencode-go/deepseek-v4.1-flash",
             is_enabled=True,
         )
+
+
+def test_shared_core_compose_gates_jwtauth_on_the_generic_client() -> None:
+    """Rung K's renderer gate must SEE the door through the compose lane.
+
+    GENERIC_* reach the compose as the SSO env block, not through
+    LITELLM_* env-file keys — the compose renderer merges the SSO map into
+    the config builder's env view (without the merge the gate could never
+    fire on a real box, and the block would silently never ship).
+    """
+    from dokploy_wizard.dokploy.shared_core import _render_compose_file
+
+    plan = build_shared_core_plan(stack_name="wizard-stack", enabled_packs=())
+    env = {
+        "AI_DEFAULT_PROVIDER": "openrouter",
+        "AI_DEFAULT_MODEL": "deepseek/deepseek-v4.1-flash:free",
+        "LITELLM_OPENROUTER_API_KEY": "sk-test",
+        "LITELLM_OPENROUTER_MODELS": "deepseek/deepseek-v4.1-flash:free",
+    }
+    sso = {
+        "GENERIC_CLIENT_ID": "casdoor-litellm-id",
+        "GENERIC_CLIENT_SECRET": "casdoor-litellm-secret",
+        "GENERIC_AUTHORIZATION_ENDPOINT": "https://auth.example.com/login/oauth/authorize",
+    }
+
+    rendered = _render_compose_file(
+        plan,
+        {},
+        dict(env),
+        None,
+        litellm_admin_hostname="litellm.example.com",
+        litellm_sso_values=dict(sso),
+    )
+    assert "litellm_jwtauth" in rendered.compose_file
+    assert 'team_ids_jwt_field: "groups"' in rendered.compose_file
+
+    plain = _render_compose_file(
+        plan,
+        {},
+        dict(env),
+        None,
+        litellm_admin_hostname="litellm.example.com",
+        litellm_sso_values={},
+    )
+    assert "litellm_jwtauth" not in plain.compose_file
