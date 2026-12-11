@@ -678,13 +678,6 @@ class DokployCoderBackend:
                 )
         from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
 
-        # Computed BEFORE the re-apply: at this moment the document has just
-        # been minted or re-measured (shipped claim false), so the deferral
-        # renders its honest answer. Re-checking after the apply would probe
-        # the capability door mid-roll — the mark already wrote `shipped`, the
-        # rolling task would read `enabled`, and the live-verify branch would
-        # clear the fresh claim again, churning one extra pass forever.
-        door_shipping = CODER_DISABLE_PASSWORD_AUTH_KEY in self._federated_oidc_values()
         if self._wizard_token_minted or self._door_flag_owed():
             # The flag is owed the moment the render carries it (the token
             # document was minted just now and/or the conversion above
@@ -695,6 +688,16 @@ class DokployCoderBackend:
             # claim (proof --fresh, box-measured), the password lane re-mints
             # through the open door, and this branch re-earns the weld in
             # this pass.
+            #
+            # The shipping decision is evaluated AFTER the owed check, never
+            # before it (the repair pass, box-measured): when the owed check's
+            # own render live-verifies a stale shipped claim it strips the
+            # flag from that render (correct) — and a decision computed
+            # before the check would read "not shipping", skip the settle
+            # gate, and then watch the mark write `shipped` onto a deploy the
+            # gate never confirmed. After the check the claim is cleared, so
+            # this render is the one _ensure_compose_applied below delivers.
+            door_shipping = CODER_DISABLE_PASSWORD_AUTH_KEY in self._federated_oidc_values()
             self._wizard_token_minted = False
             notes.append(
                 "Re-applying the Coder compose to weld the front door "
@@ -716,9 +719,14 @@ class DokployCoderBackend:
                 # measured a queued un-welded deploy landing ~40s late and
                 # re-opening the door behind the flag; the re-arm re-runs
                 # the stored content so the weld lands last).
-                _wait_for_password_door_welded(
+                rearms = _wait_for_password_door_welded(
                     hostname=self._hostname, rearm=self._redeploy_coder_compose
                 )
+                if rearms:
+                    notes.append(
+                        f"Coder door settle: re-armed the stored deploy {rearms}x "
+                        "after a queued revision re-opened the password form."
+                    )
             session_token = self._coder_session_token()
         container_name = _coder_container_name(_service_name(self._stack_name))
         if container_name is None:
@@ -1644,7 +1652,7 @@ def _wait_for_password_door_welded(
     settle_seconds: float = 90.0,
     rearm: Callable[[], None] | None = None,
     rearm_limit: int = 3,
-) -> None:
+) -> int:
     """Wait until the RUNNING server reports password login switched off —
     and keeps reporting it through a settle window.
 
@@ -1677,7 +1685,7 @@ def _wait_for_password_door_welded(
         if not enabled:
             settle_streak += 1
             if settle_streak >= settle_needed:
-                return  # welded and holding
+                return rearms  # welded and holding; report re-arms spent
         elif settle_streak:
             # The weld regressed: a queued un-welded deploy landed on top.
             if rearm is None or rearms >= rearm_limit:

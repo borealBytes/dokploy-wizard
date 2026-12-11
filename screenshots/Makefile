@@ -21,7 +21,9 @@ REDACT_ENV   ?= redact.env
 ROOT         := $(abspath ..)
 # The image carries the dependencies at /studio; the host scripts are mounted
 # over the image copies so studio edits never need a rebuild.
-RUN          := docker run --rm -v $(ROOT):/repo -v $(ENV_DIR):/host \
+# Public resolvers: an operator's ISP resolver can cache an NXDOMAIN across
+# a rebuild (box-measured), and the studio must not inherit that lag.
+RUN          := docker run --rm --dns 1.1.1.1 --dns 8.8.8.8 -v $(ROOT):/repo -v $(ENV_DIR):/host \
 	-v $(ROOT)/screenshots/studio/capture.mjs:/studio/capture.mjs \
 	-v $(ROOT)/screenshots/studio/redact.mjs:/studio/redact.mjs \
 	-v $(ROOT)/screenshots/studio/playbook.cjs:/studio/playbook.cjs \
@@ -57,7 +59,7 @@ redact:
 # through the door, and proves the landing is the workspace area on an
 # oidc-typed session. Artifacts land in raw/ (gitignored).
 door-verify:
-	docker run --rm --entrypoint node -v $(ROOT):/repo -v $(ENV_DIR):/host \
+	docker run --rm --entrypoint node --dns 1.1.1.1 --dns 8.8.8.8 -v $(ROOT):/repo -v $(ENV_DIR):/host \
 	  -v $(ROOT)/screenshots/studio/door_verify.mjs:/studio/door_verify.mjs:ro \
 	  $(STUDIO_IMAGE) /studio/door_verify.mjs /host/$(notdir $(ENV_FILE)) /repo/screenshots/raw/door-verify
 

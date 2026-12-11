@@ -1029,3 +1029,18 @@ the STORED content (bounded re-arms — the content already carries the
 flag, the repair is order, not payload) and the window restarts; a
 regress with a spent budget fails the pass loudly. Two tests pin the
 trailing-deploy survival and the spent-budget raise.
+
+Reorder addendum (2026-12-11, same box, the repair pass): the settle window
+shipped one build too eager — `door_shipping` was computed BEFORE the owed
+check, and on the stale-claim path the owed check's own render is exactly
+what live-verifies and strips the flag; the decision then read "not
+shipping" and skipped the settle gate on precisely the pass that re-welds.
+(The repair pass welded for real at 20:18Z — deploy log, container env,
+`password.enabled=false` — with the gate sitting it out, proving the order
+wrong by omission.) The decision now evaluates AFTER the owed check, where
+the cleared claim makes the render honest, and the gate reports its
+re-arms back into the pass notes — telemetry the fifth pass will have to
+answer for: the install's gate window observed 90s of `enabled:false`
+while no deploy log, no stored content, and no container env carried the
+flag anywhere in that window. The next cold proof either re-creates that
+anomaly with receipts attached or can't produce it at all.
