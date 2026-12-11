@@ -184,6 +184,17 @@ def build_litellm_config(
     }
     if model_sync_enabled(flat_env, upstream_creds):
         general_settings["store_model_in_db"] = True
+    if str(flat_env.get("GENERIC_CLIENT_ID") or "").strip():
+        # ADR 0020 rung K: claim-named team binding. At this pin a team is
+        # never auto-created from a claim — an unmatched team_id is skipped
+        # at auth time — so the wizard pre-creates the team whose id IS the
+        # claim string ("<org>/litellm", shared-core identity lane) and the
+        # groups claim does the joining on every authenticated pass. sk- keys
+        # are untouched: the JWT lane only claims bearer tokens it can parse.
+        general_settings["litellm_jwtauth"] = {
+            "enabled": True,
+            "team_ids_jwt_field": "groups",
+        }
     config: dict[str, object] = {
         "model_list": model_list,
         "litellm_settings": {"drop_params": True},

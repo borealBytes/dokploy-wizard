@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1625,3 +1626,84 @@ def test_workspace_key_policy_sweep_backfills_personal_team_and_email_metadata()
         workspace_key_policy=policy,
     )
     assert len(api.updated_keys) == 1
+
+
+# --- ADR 0020 rung K: claim-bound team (jwtauth needs the row pre-created) ---
+
+
+def test_rung_k_group_team_created_with_claim_id_and_served_models() -> None:
+    api = GroupRecordingLiteLLMApi(served=("sync/default-chat", "sync/nvidia-gemma"))
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+
+    notes = manager.ensure_group_team(team_id="acme/litellm", team_alias="LiteLLM APIs")
+
+    assert notes == ["Created LiteLLM team 'acme/litellm' (LiteLLM APIs) for group-driven access."]
+    assert api.created_team_requests == [
+        {"team_alias": "LiteLLM APIs", "team_id": "acme/litellm", "members": []}
+    ]
+    assert api.created_teams[0].models == ("sync/default-chat", "sync/nvidia-gemma")
+    # Idempotent: the second pass sees the row and stays silent.
+    assert manager.ensure_group_team(team_id="acme/litellm", team_alias="LiteLLM APIs") == []
+    assert api.updated_teams == []
+
+
+def test_rung_k_group_team_converges_alias_and_model_drift() -> None:
+    api = GroupRecordingLiteLLMApi(served=("sync/default-chat", "sync/new-model"))
+    manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
+    manager.ensure_group_team(team_id="acme/litellm", team_alias="LiteLLM APIs")
+    # A deployment added models; someone renamed the alias by hand.
+    stored = api.created_teams[0]
+    api._teams["LiteLLM APIs"] = replace(
+        stored, team_alias="old label", models=("sync/default-chat",)
+    )
+    api.created_teams.clear()
+    api.updated_teams.clear()
+
+    notes = manager.ensure_group_team(team_id="acme/litellm", team_alias="LiteLLM APIs")
+
+    assert notes == ["Converged LiteLLM team 'acme/litellm' (alias or model list)."]
+    assert api.updated_teams == [
+        LiteLLMTeamRecord(
+            team_id="acme/litellm",
+            team_alias="LiteLLM APIs",
+            models=("sync/default-chat", "sync/new-model"),
+            metadata={},
+        )
+    ]
+    assert api.created_teams == []
+
+
+def test_rung_k_identity_lane_mints_the_group_team_when_asked() -> None:
+    from dokploy_wizard.dokploy.coder import _litellm_identity_lane
+
+    api = GroupRecordingLiteLLMApi(served=("sync/default-chat",))
+
+    notes = _litellm_identity_lane(
+        coder_users={"nina": "nina@example.com"},
+        admin_email="ops@example.com",
+        password="StackPw!23",
+        api=api,
+        collaborator_passwords={"nina": "pw-nina"},
+        group_team_id="acme/litellm",
+    )
+
+    assert any("Created LiteLLM team 'acme/litellm'" in note for note in notes)
+    assert api.created_team_requests[-1]["team_id"] == "acme/litellm"
+
+
+def test_rung_k_identity_lane_leaves_the_team_alone_without_the_group_id() -> None:
+    from dokploy_wizard.dokploy.coder import _litellm_identity_lane
+
+    api = GroupRecordingLiteLLMApi(served=("sync/default-chat",))
+
+    _litellm_identity_lane(
+        coder_users={"nina": "nina@example.com"},
+        admin_email="ops@example.com",
+        password="StackPw!23",
+        api=api,
+        collaborator_passwords={"nina": "pw-nina"},
+    )
+
+    # The per-user personal teams (pre-existing lane behavior) still mint,
+    # but the claim-bound group team does not.
+    assert [r["team_id"] for r in api.created_team_requests] == ["user-nina"]

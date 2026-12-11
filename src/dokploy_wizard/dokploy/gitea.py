@@ -73,6 +73,11 @@ _DEFAULT_GITEA_PORT = "3000"
 _DEFAULT_GITEA_SSH_PORT = "2222"
 _GITEA_DATA_ROOT = "/var/lib/gitea"
 _GITEA_CONFIG_ROOT = "/etc/gitea"
+# ADR 0020 rung K: the org + team the 'Gitea Access' Casdoor group syncs.
+# Gitea never auto-creates either (measured at the pin), so the wizard owns
+# both; the org name is stack-prefixed because Gitea orgs share one global
+# namespace, and the team name reads as the org chart the operator asked for.
+GITEA_ACCESS_TEAM_NAME = "Members"
 _GITEA_RUN_USER = "1000:1000"
 _GITEA_HEALTH_PATH = "/api/healthz"
 _GITEA_SHARED_DB_PASSWORD = "change-me"
@@ -305,6 +310,7 @@ class DokployGiteaBackend:
                 notes.append(provisioner_note)
             if provisioner_ready:
                 notes.extend(self._migrate_identity_visibility())
+                notes.extend(self._ensure_access_org_team())
                 notes.extend(self._ensure_casdoor_login_source())
                 notes.extend(weld_casdoor_login_links(stack_name=self._stack_name))
         return (
@@ -617,6 +623,73 @@ class DokployGiteaBackend:
         status, payload = self._gitea_api("GET", "/api/v1/user", token=token)
         return status == 200 and isinstance(payload, dict) and payload.get("username") == username
 
+    def _access_org_name(self) -> str:
+        return f"{self._stack_name}-shared"
+
+    def _ensure_access_org_team(self) -> list[str]:
+        """Ensure the org + write team the Gitea Access group maps onto.
+
+        The map's target must pre-exist or every login's sync warns and skips
+        (measured at the pin), so the wizard creates both here. Idempotent by
+        read: a present org or team is left exactly as found, and a manual
+        rename is the operator's truth (we only create what is missing).
+        """
+        if not self._casdoor_front_door:
+            return []
+        from dokploy_wizard.state.store import load_gitea_provisioner
+
+        provisioner = load_gitea_provisioner(self._state_dir)
+        if provisioner is None:
+            return []  # pre-provisioner pass: the next apply converges
+        org = self._access_org_name()
+        status, _body = self._gitea_api(
+            "GET", f"/api/v1/orgs/{org}", token=provisioner.token
+        )
+        if status is None:
+            return ["Skipped Gitea access org: the Gitea API door did not answer."]
+        notes: list[str] = []
+        if status == 404:
+            status, _body = self._gitea_api(
+                "POST",
+                "/api/v1/orgs",
+                token=provisioner.token,
+                body={"username": org, "fullname": "Shared", "visibility": "private"},
+            )
+            if status in (200, 201):
+                notes.append(f"Created Gitea organization '{org}' (group-mapped access).")
+            elif status == 409:
+                pass  # racing pass created it
+            else:
+                return [f"Gitea access org could not be created (HTTP {status})."]
+        status, teams = self._gitea_api(
+            "GET", f"/api/v1/orgs/{org}/teams", token=provisioner.token
+        )
+        team_names = {
+            str(row.get("name") or "")
+            for row in (teams if isinstance(teams, list) else [])
+            if isinstance(row, dict)
+        }
+        if GITEA_ACCESS_TEAM_NAME not in team_names:
+            status, _body = self._gitea_api(
+                "POST",
+                f"/api/v1/orgs/{org}/teams",
+                token=provisioner.token,
+                body={
+                    "name": GITEA_ACCESS_TEAM_NAME,
+                    "description": "Every identity in the Casdoor 'Gitea Access' group.",
+                    "authorize": "write",
+                    "includes_all_repositories": False,
+                    "can_create_repositories": True,
+                },
+            )
+            if status in (200, 201):
+                notes.append(f"Created Gitea team '{org}/{GITEA_ACCESS_TEAM_NAME}'.")
+            elif status == 409:
+                pass  # racing pass created it
+            else:
+                notes.append(f"Gitea access team could not be created (HTTP {status}).")
+        return notes
+
     def _ensure_casdoor_login_source(self) -> list[str]:
         """Materialize the federated Casdoor login source in Gitea's own DB.
 
@@ -657,6 +730,32 @@ class DokployGiteaBackend:
             "--scopes",
             "email",
         ]
+        if self._casdoor_front_door:
+            # Rung K: the group IS the access list. Gitea re-asserts the map
+            # on EVERY login (add and — with the removal flag — take-away),
+            # keys on the claim's exact strings, and the value form is the
+            # user row's "<org>/<name>" membership (source-read at v28.4.0:
+            # claim arrays become per-element group names, no splitting).
+            # update-oauth applies a flag only when set, so passing it every
+            # pass is the convergence mechanism, not a diff risk.
+            from dokploy_wizard.casdoor.seed import entitlement_group_ref
+
+            group_map = json.dumps(
+                {
+                    entitlement_group_ref(self._stack_name, "gitea"): {
+                        self._access_org_name(): [GITEA_ACCESS_TEAM_NAME]
+                    }
+                }
+            )
+            credentials.extend(
+                [
+                    "--group-claim-name",
+                    "groups",
+                    "--group-team-map",
+                    group_map,
+                    "--group-team-map-removal",
+                ]
+            )
         listing = _gitea_cli_exec(self._compose_name, ["admin", "auth", "list"])
         if not listing.ok:
             return [f"Skipped Gitea federated login source: {listing.output[:160]}"]

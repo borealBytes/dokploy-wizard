@@ -307,6 +307,8 @@ class _FakeCasdoorApi:
     applications: dict[str, dict[str, Any]] = field(default_factory=dict)
     # "owner/name" -> stored provider row
     providers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # "owner/name" -> stored group row (rung K)
+    groups: dict[str, dict[str, Any]] = field(default_factory=dict)
     cert: dict[str, Any] | None = field(default_factory=lambda: {"certificate": CERT_PEM_A})
     calls: list[tuple[str, Any]] = field(default_factory=list)
     sign_ins: list[dict[str, str]] = field(default_factory=list)
@@ -391,6 +393,28 @@ class _FakeCasdoorApi:
     def update_provider(self, provider: Mapping[str, Any]) -> None:
         self._record("update_provider", dict(provider))
         self.providers[f"{provider['owner']}/{provider['name']}"].update(provider)
+
+    def get_group(self, organization: str, name: str) -> dict[str, Any] | None:
+        self._record("get_group", f"{organization}/{name}")
+        return self.groups.get(f"{organization}/{name}")
+
+    def add_group(self, group: Mapping[str, Any]) -> None:
+        self._record("add_group", dict(group))
+        self.groups[f"{group['owner']}/{group['name']}"] = dict(group)
+
+    def update_group(self, organization: str, name: str, group: Mapping[str, Any]) -> None:
+        self._record("update_group", {"id": f"{organization}/{name}", "body": dict(group)})
+        self.groups[f"{organization}/{name}"].update(group)
+
+    def set_user_field(self, *, organization: str, name: str, field: str, value: Any) -> None:
+        self._record(
+            "set_user_field",
+            {"organization": organization, "name": name, "field": field, "value": value},
+        )
+        # The columns lane names Go fields ("Groups"); the stored row carries
+        # the JSON spelling — the fake keeps that casing faithful.
+        key = field[:1].lower() + field[1:]
+        self.users[organization][name][key] = value
 
     def get_cert(self, owner: str, name: str = "cert-built-in") -> dict[str, Any] | None:
         self._record("get_cert", f"{owner}/{name}")
@@ -1562,3 +1586,56 @@ def test_no_post_seed_reapply_without_a_consumed_litellm_row(
     document = load_casdoor_clients(tmp_path)
     assert document is not None
     assert document.litellm_sso_shipped is False
+
+
+# --- ADR 0020 rung K: purpose groups ------------------------------------------
+
+
+def test_rung_k_groups_seed_with_members_at_creation() -> None:
+    from dokploy_wizard.casdoor.seed import ENTITLEMENT_GROUPS
+
+    api = _FakeCasdoorApi()
+    config = _seed_config(
+        front_door=True, collaborator_passwords={"nina": "pw-nina", "omar": "pw-omar"}
+    )
+    result = seed_casdoor(api, config)
+
+    assert result.outcome == "applied"
+    for name, display_name in ENTITLEMENT_GROUPS:
+        assert api.groups[f"acme/{name}"] == {
+            "owner": "acme",
+            "name": name,
+            "displayName": display_name,
+        }
+    for login in ("ops", "nina", "omar"):
+        stored = set(api.users["acme"][login].get("groups") or [])
+        assert stored >= {"acme/team", "acme/gitea", "acme/litellm"}, login
+
+
+def test_rung_k_removals_stick_and_labels_converge() -> None:
+    api = _FakeCasdoorApi()
+    config = _seed_config(front_door=True, collaborator_passwords={"nina": "pw-nina"})
+    seed_casdoor(api, config)
+
+    # The operator's console actions between passes: nina left one group and
+    # someone renamed a label by hand.
+    nina = api.users["acme"]["nina"]
+    nina["groups"] = [g for g in nina["groups"] if g != "acme/gitea"]
+    api.groups["acme/litellm"]["displayName"] = "old label"
+    api.calls.clear()
+
+    result = seed_casdoor(api, config)
+
+    assert api.users["acme"]["nina"]["groups"] == ["acme/team", "acme/litellm"]
+    assert api.groups["acme/litellm"]["displayName"] == "LiteLLM APIs"
+    assert result.outcome == "applied"  # the label drift counts as a change
+    mutation_names = [name for name, _payload in api.calls if name.startswith("add_")]
+    assert mutation_names == []  # nothing re-created, no membership re-added
+    assert [c for c in api.calls if c[0] == "set_user_field"] == []
+
+
+def test_rung_k_groups_are_inert_without_the_front_door() -> None:
+    api = _FakeCasdoorApi()
+    seed_casdoor(api, _seed_config(collaborator_passwords={"nina": "pw-nina"}))
+    assert api.groups == {}
+    assert all(name != "set_user_field" for name, _payload in api.calls)

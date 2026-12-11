@@ -216,6 +216,17 @@ class CasdoorClient:
             payload=body,
         )
 
+    def get_group(self, organization: str, name: str) -> dict[str, Any] | None:
+        return self._get_optional("/api/get-group", owner=organization, name=name)
+
+    def add_group(self, group: Mapping[str, Any]) -> None:
+        self._write("/api/add-group", group)
+
+    def update_group(self, organization: str, name: str, group: Mapping[str, Any]) -> None:
+        # Query-id-keyed and live-row-echoed like the org/app updates at this
+        # pin (the id is owner/name and only the query carries it).
+        self._write_update("/api/update-group", f"{organization}/{name}", group)
+
     def add_provider(self, provider: Mapping[str, Any]) -> None:
         self._write("/api/add-provider", provider)
 

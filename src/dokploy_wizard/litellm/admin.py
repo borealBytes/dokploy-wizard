@@ -572,6 +572,27 @@ class LiteLLMGatewayManager:
             f"Check /health/readiness, LiteLLM logs, and shared-core Postgres connectivity. {detail}"
         )
 
+    def ensure_group_team(self, *, team_id: str, team_alias: str) -> list[str]:
+        """Pre-create the claim-bound team the group doctrine needs (rung K).
+
+        The team id IS the claim string ("<org>/litellm"): a login carrying
+        that group binds to this team because the ids match exactly, and
+        claims never invent rows at this pin. Models come from the live
+        deployment roster so the team can actually spend; the alias converges
+        on drift. Membership is the claim's job — never seeded here, so the
+        group's member list stays the single access truth.
+        """
+        existing = {team.team_id: team for team in self._api.list_teams()}
+        models = self._api.list_model_names()
+        if team_id not in existing:
+            self._api.create_team(team_alias=team_alias, models=models, team_id=team_id)
+            return [f"Created LiteLLM team '{team_id}' ({team_alias}) for group-driven access."]
+        team = existing[team_id]
+        if team.team_alias != team_alias or set(team.models) != set(models):
+            self._api.update_team(team_id=team_id, team_alias=team_alias, models=models)
+            return [f"Converged LiteLLM team '{team_id}' (alias or model list)."]
+        return []
+
     def reconcile_virtual_keys(
         self,
         *,

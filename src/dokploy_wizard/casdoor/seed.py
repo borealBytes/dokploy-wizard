@@ -38,6 +38,14 @@ class CasdoorApi(Protocol):
     def add_application(self, application: Mapping[str, Any]) -> None: ...
     def update_application(self, name: str, application: Mapping[str, Any]) -> None: ...
     def get_provider(self, owner: str, name: str) -> dict[str, Any] | None: ...
+
+    def get_group(self, organization: str, name: str) -> dict[str, Any] | None: ...
+
+    def add_group(self, group: Mapping[str, Any]) -> None: ...
+
+    def update_group(self, organization: str, name: str, group: Mapping[str, Any]) -> None: ...
+
+    def set_user_field(self, *, organization: str, name: str, field: str, value: Any) -> None: ...
     def add_provider(self, provider: Mapping[str, Any]) -> None: ...
     def update_provider(self, provider: Mapping[str, Any]) -> None: ...
     def get_cert(self, owner: str, name: str = ...) -> dict[str, Any] | None: ...
@@ -340,6 +348,71 @@ def cert_fingerprint(cert: Mapping[str, Any] | None) -> str | None:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
 
+# ADR 0020 rung K: purpose-named groups whose member list IS the access
+# list. The internal name is the stable handle carried in the `groups` claim
+# as "<org>/<name>" (the sole membership column on the user row, box-measured);
+# displayName is the human label the console shows, so the roster page reads
+# as one clean org chart. Internal names never move.
+ENTITLEMENT_GROUPS: tuple[tuple[str, str], ...] = (
+    ("team", "FileX Shared Folder"),
+    ("gitea", "Gitea Access"),
+    ("litellm", "LiteLLM APIs"),
+)
+
+
+def entitlement_group_ref(organization: str, name: str) -> str:
+    """The claim/column membership string for one entitlement group."""
+    return f"{organization}/{name}"
+
+
+def _seed_entitlement_groups(api: CasdoorApi, config: CasdoorSeedConfig) -> tuple[list[str], bool]:
+    """Create the purpose groups; initial members are written AT CREATION ONLY.
+
+    The operator doctrine that makes "remove yourself to disable it" survive
+    the 5-minute identity timer: memberships this lane seeds once are truth
+    the console owns afterwards — a rerun never re-adds a deliberate
+    removal. Only the human label (displayName) converges on drift, because
+    a label is presentation, not access.
+    """
+    notes: list[str] = []
+    changed = False
+    initial = sorted({config.admin_login, *config.collaborator_passwords})
+    for name, display_name in ENTITLEMENT_GROUPS:
+        ref = entitlement_group_ref(config.organization, name)
+        existing = api.get_group(config.organization, name)
+        if existing is None:
+            api.add_group(
+                {
+                    "owner": config.organization,
+                    "name": name,
+                    "displayName": display_name,
+                }
+            )
+            notes.append(f"group '{name}' created (display name '{display_name}')")
+            changed = True
+            for login in initial:
+                row = api.get_user(config.organization, login)
+                if row is None:
+                    continue
+                groups = [str(entry) for entry in (row.get("groups") or [])]
+                if ref in groups:
+                    continue
+                api.set_user_field(
+                    organization=config.organization,
+                    name=login,
+                    field="Groups",
+                    value=groups + [ref],
+                )
+            continue
+        if str(existing.get("displayName") or "") != display_name:
+            api.update_group(
+                config.organization, name, {**existing, "displayName": display_name}
+            )
+            notes.append(f"group '{name}' display name converged")
+            changed = True
+    return notes, changed
+
+
 def seed_casdoor(api: CasdoorApi, config: CasdoorSeedConfig) -> CasdoorSeedResult:
     """Converge org, admin, people, clients, SMTP, and social — idempotently."""
 
@@ -467,6 +540,15 @@ def seed_casdoor(api: CasdoorApi, config: CasdoorSeedConfig) -> CasdoorSeedResul
     if people_added:
         notes.append(f"{people_added} declared collaborator(s) carried into the roster")
         created = True
+
+    if config.front_door:
+        # Rung K rides the front door: on a pre-door stack the groups would
+        # be a claim surface nobody reads yet, and the FileX gate group keeps
+        # its own lane's semantics (folder groups are FileX's to create).
+        group_notes, groups_changed = _seed_entitlement_groups(api, config)
+        notes.extend(group_notes)
+        if groups_changed:
+            created = True
 
     if config.smtp is not None:
         provider = desired_email_provider(config.smtp)

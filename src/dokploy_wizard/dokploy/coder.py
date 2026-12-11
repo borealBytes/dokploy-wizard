@@ -485,6 +485,9 @@ class DokployCoderBackend:
             password=self._admin_password,
             api=self._litellm_admin_api,
             collaborator_passwords=self._collaborator_passwords_for(coder_users),
+            group_team_id=(
+                f"{self._stack_name}/litellm" if self._casdoor_front_door else None
+            ),
         )
 
     @property
@@ -3161,6 +3164,7 @@ def _litellm_identity_lane(
     password: str,
     api: LiteLLMAdminApi,
     collaborator_passwords: Mapping[str, str] | None = None,
+    group_team_id: str | None = None,
 ) -> list[str]:
     """The gateway identity surface: upsert every roster person as a user.
 
@@ -3191,6 +3195,11 @@ def _litellm_identity_lane(
     manager = LiteLLMGatewayManager(api=api, sleep_fn=lambda _: None)
     notes = manager.ensure_user_identities(assignments)
     notes.extend(manager.report_unattributed_keys())
+    if group_team_id:
+        # ADR 0020 rung K: the 'LiteLLM APIs' group binds through a team
+        # whose id is the claim string; the row must exist before the first
+        # login (the renderer's litellm_jwtauth block never creates teams).
+        notes.extend(manager.ensure_group_team(team_id=group_team_id, team_alias="LiteLLM APIs"))
     return notes
 
 
@@ -3446,6 +3455,14 @@ def sync_stack_identities(
                         password=admin_password,
                         api=litellm_admin_api,
                         collaborator_passwords=declared,
+                        group_team_id=(
+                            # The Casdoor pass answered (casdoor_groups is set
+                            # on the path that reaches here), so the org IS the
+                            # identity authority and the group team belongs.
+                            f"{stack_name}/litellm"
+                            if casdoor_groups is not None and stack_name
+                            else None
+                        ),
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - lane doctrine

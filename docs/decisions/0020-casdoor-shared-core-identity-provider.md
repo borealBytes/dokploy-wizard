@@ -727,3 +727,50 @@ GitHub-flavored `all:all` is not a scope and 400s at the username-scoped
 door), and the tea config switched to 0.16's `logins:` LIST schema — the
 legacy `giteas:` map parses to zero logins there and every tea command
 answered "no available login" (config.go at v0.16.0 is the contract).
+
+### Correction 15: rung K ships the group contract — Gitea's map is nested JSON with exact claim strings, and both doors need their rows pre-created
+
+The group-driven line implemented with every shape pinned from source at the
+pins (Gitea v28.4.0 `services/auth/source/oauth2` + `cmd/admin_auth_oauth.go`,
+LiteLLM v1.83.14 docs at the tag), and three contracts turned out sharper than
+the workspec draft assumed:
+
+- **The Gitea group-team map is one nested JSON string** —
+  `{"<claim value>": {"<org>": ["<Team>"]}}` — passed whole to
+  `--group-team-map`; claim arrays are matched **per element, exactly** (no
+  slash-splitting), so the map key must be verbatim `"<org>/<name>"`, the same
+  string the user row's `groups` column stores and the `groups` claim carries.
+  A key of just `gitea` would sync nothing and warn silently.
+- **Neither door auto-creates the row the claim names.** Gitea skips (warns)
+  orgs or teams missing from the map, so the gitea phase ensures the
+  `<stack>-shared` org and its `Members` write-authorized team through the
+  provisioner token BEFORE the source lane flags them. LiteLLM skips unknown
+  `team_id`s at auth time, so the shared-core identity lane pre-creates the
+  team whose id IS the claim string (`"<org>/litellm"`, models from the live
+  deployment roster) — `ensure_group_team` converges alias and model drift,
+  and NEVER seeds members: the claim's job is the joining, the group's member
+  list stays the single access truth.
+- **Sync flags are pass-every-pass, not diff-once.** `update-oauth` applies a
+  flag only when set, so the wizard re-sends `--group-claim-name`,
+  `--group-team-map`, and `--group-team-map-removal` (the explicit take-away
+  half — logins re-assert AND revoke team membership) on every pass;
+  convergence by repetition, no state to lose.
+- **Members land at creation only.** The seed creates each purpose group with
+  the deployer + declared collaborators written through the `columns=Groups`
+  lane on that first pass and afterwards converges only the human label
+  (`displayName`) — a deliberate removal in the console is permanent truth and
+  survives the 5-minute timer, which is what makes "remove yourself to
+  disable it" real. Group writes ride `/api/get-group`, `/api/add-group`, and
+  the query-id-keyed `/api/update-group?id=<org>/<name>` family (update
+  mirrors the measured org/app shape; the box re-verifies on first deploy).
+- **Coder is the documented tier exception**: group→role sync is Premium at
+  the pin, so the account remains the unit of workspace access — stated in
+  the workspec, not silently skipped.
+
+The renderer's `litellm_jwtauth` block (`team_ids_jwt_field: groups`) emits
+only when `GENERIC_CLIENT_ID` is in the env, keeping pre-door stacks on
+plain sk- auth; sk- keys are unaffected either way because the JWT lane only
+claims bearer tokens it can parse. Two verdicts ride the next box deploy and
+land in the workspec's §K table: the exact claim strings on a first live
+login, and whether jwtauth team-binding fires on browser SSO sessions or only
+API-JWT calls at this pin.

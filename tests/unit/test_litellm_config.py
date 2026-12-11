@@ -660,3 +660,33 @@ def test_build_litellm_config_rejects_mangled_hostname_provider_upstream_target(
                 "opencode_go_api_key_env": "OPENCODE_GO_API_KEY",
             },
         )
+
+
+# --- ADR 0020 rung K: claim-named team binding -------------------------------
+
+
+def _general_settings(flat_env: dict[str, str]) -> dict[str, Any]:
+    config = build_litellm_config(
+        {
+            "AI_DEFAULT_PROVIDER": "openrouter",
+            "AI_DEFAULT_MODEL": "deepseek/deepseek-v4.1-flash:free",
+            "LITELLM_OPENROUTER_API_KEY": "SECRET_TEST_OPENROUTER_PROVIDER_KEY",
+            "LITELLM_OPENROUTER_MODELS": "deepseek/deepseek-v4.1-flash:free",
+            **flat_env,
+        },
+        {"openrouter_api_key_env": "LITELLM_OPENROUTER_API_KEY"},
+    )
+    return cast(dict[str, Any], config["general_settings"])
+
+
+def test_litellm_jwtauth_enabled_once_the_generic_client_exists() -> None:
+    settings = _general_settings({"GENERIC_CLIENT_ID": "casdoor-litellm-client"})
+    assert settings["litellm_jwtauth"] == {
+        "enabled": True,
+        "team_ids_jwt_field": "groups",
+    }
+
+
+def test_litellm_jwtauth_absent_without_the_generic_client() -> None:
+    assert "litellm_jwtauth" not in _general_settings({})
+    assert "litellm_jwtauth" not in _general_settings({"GENERIC_CLIENT_ID": "   "})

@@ -537,7 +537,7 @@ is the operator's to walk.
   `GET /users/auth` (password.enabled), not the per-user `login-type`.
   Implemented exactly so; see the ADR 0020 correction note.
 
-## K. Rung K — group-driven entitlements (plan of record, 2026-12-11)
+## K. Rung K — group-driven entitlements (SHIPPED 2026-12-11, box verdicts pending)
 
 The operator's doctrine, in their words: *"a group for each thing, named for
 the thing, whose member list IS the access list; adding or removing yourself
@@ -590,3 +590,22 @@ human labels, internal names stay stable):
 hard-gate on the group — one config key, but it can lock the admin out when
 mis-valued; lands with its own measured checkbox). SMTP batch and the phone
 checklists stay on their own lines.
+
+**Status (2026-12-11): code landed.** Seed creates the three groups with
+members at creation (labels converge on drift, removals stick); the gitea
+phase ensures `<stack>-shared` + `Members` and rides the three sync flags on
+add AND update; the renderer emits `litellm_jwtauth` only when
+`GENERIC_CLIENT_ID` is present; the shared-core identity lane pre-creates the
+team whose id is the claim string. The nested-map shape and per-element exact
+matching are settled from the pin's source (ADR 0020 correction 15).
+
+**§K box-verdict table (first deploy + first live login after this line
+ships):**
+
+| verdict | question | state |
+|---|---|---|
+| claim strings | does a live id_token carry `groups: ["<org>/gitea", "<org>/litellm", "<org>/team"]` verbatim | PENDING |
+| Gitea sync | first group member login lands in `<stack>-shared.Members`; leaving the group + re-login removes (removal flag) | PENDING |
+| jwtauth scope | does team-binding fire on browser SSO sessions at v1.83.14, or API-JWT calls only | PENDING |
+| group API | `/api/update-group?id=<org>/<name>` accepts the live-row-echoed body like org/app updates (columns trap) | PENDING |
+| LiteLLM team | `<org>/litellm` row present after shared-core pass; models = live roster; alias drift converges | PENDING |

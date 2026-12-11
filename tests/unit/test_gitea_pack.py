@@ -1334,3 +1334,111 @@ def test_weld_inert_without_the_shared_core_databases(monkeypatch: Any) -> None:
         "Skipped Casdoor identity weld: no running container for "
         "'openmerge-me-shared-postgres'."
     ]
+
+
+# --- ADR 0020 rung K: group-mapped org/team + source flags -------------------
+
+
+def _run_rung_k_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli: ScriptedCli,
+    prequeue: list[tuple[str, str, int, object]],
+    **extra: object,
+) -> tuple[list[str], _ScriptedGiteaHttp]:
+    monkeypatch.setattr(gitea_module, "_wait_for_local_https_health", lambda *a, **k: True)
+    monkeypatch.setattr(gitea_module, "_gitea_cli_exec", cli)
+    http = _ScriptedGiteaHttp()
+    http.queue(
+        "POST",
+        "/api/v1/users/clayton/tokens",
+        201,
+        {"name": "wizard-provisioner", "sha1": "prov-token-1"},
+    )
+    for method, path, status, payload in prequeue:
+        http.queue(method, path, status, payload)
+    monkeypatch.setattr(gitea_module.urlrequest, "urlopen", http)
+    backend = _gitea_backend(tmp_path, ScriptedS3(head_script=[200]), **extra)
+    _state, notes = backend.ensure_application_ready(
+        secret_key_secret_ref="wizard-stack-gitea-secret-key"
+    )
+    return list(notes), http
+
+
+def _rung_k_http_pairs(http: _ScriptedGiteaHttp) -> list[tuple[str, str]]:
+    return [
+        (req.get_method(), req.full_url.replace("https://127.0.0.1", ""))
+        for req in http.requests
+    ]
+
+
+def test_rung_k_ensures_org_team_and_flags_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_gitea_client_document(tmp_path)
+    cli = _federated_cli("2\tforgejo-oauth\tOAuth2\ttrue")
+    notes, http = _run_rung_k_pass(
+        tmp_path,
+        monkeypatch,
+        cli,
+        [
+            ("GET", "/api/v1/orgs/wizard-stack-shared", 404, {"errors": []}),
+            ("POST", "/api/v1/orgs", 201, {"username": "wizard-stack-shared"}),
+            ("GET", "/api/v1/orgs/wizard-stack-shared/teams", 404, {"errors": []}),
+            ("POST", "/api/v1/orgs/wizard-stack-shared/teams", 201, {"name": "Members"}),
+        ],
+        casdoor_hostname="auth.example.com",
+        oidc_env={"GITEA__openid-connect__casdoor__CLIENT_ID": "gid"},
+        casdoor_front_door=True,
+    )
+    pairs = _rung_k_http_pairs(http)
+    assert ("POST", "/api/v1/orgs") in pairs
+    assert ("POST", "/api/v1/orgs/wizard-stack-shared/teams") in pairs
+    assert any("Created Gitea organization" in note for note in notes)
+    assert any("Created Gitea team" in note for note in notes)
+    add = next(call for call in cli.calls if call[:3] == ["admin", "auth", "add-oauth"])
+    assert add[add.index("--group-claim-name") + 1] == "groups"
+    mapping = json.loads(add[add.index("--group-team-map") + 1])
+    assert mapping == {"wizard-stack/gitea": {"wizard-stack-shared": ["Members"]}}
+    assert "--group-team-map-removal" in add
+
+
+def test_rung_k_existing_org_and_team_are_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_gitea_client_document(tmp_path)
+    cli = _federated_cli("1\tcasdoor\tOAuth2\ttrue")
+    notes, http = _run_rung_k_pass(
+        tmp_path,
+        monkeypatch,
+        cli,
+        [
+            ("GET", "/api/v1/orgs/wizard-stack-shared", 200, {"username": "wizard-stack-shared"}),
+            ("GET", "/api/v1/orgs/wizard-stack-shared/teams", 200, [{"name": "Members"}]),
+        ],
+        casdoor_hostname="auth.example.com",
+        oidc_env={"GITEA__openid-connect__casdoor__CLIENT_ID": "gid"},
+        casdoor_front_door=True,
+    )
+    pairs = _rung_k_http_pairs(http)
+    assert ("POST", "/api/v1/orgs") not in pairs
+    assert ("POST", "/api/v1/orgs/wizard-stack-shared/teams") not in pairs
+    assert not any("Created Gitea" in note for note in notes)
+    # The sync flags ride the update lane too (IsSet-gated: convergence, not churn).
+    update = next(call for call in cli.calls if call[:3] == ["admin", "auth", "update-oauth"])
+    assert "--group-team-map" in update
+    assert "--group-team-map-removal" in update
+
+
+def test_rung_k_org_lane_inert_without_the_front_door(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_gitea_client_document(tmp_path)
+    cli = _federated_cli("2\tforgejo-oauth\tOAuth2\ttrue")
+    _notes, http = _run_rung_k_pass(
+        tmp_path,
+        monkeypatch,
+        cli,
+        [],
+        casdoor_hostname="auth.example.com",
+        oidc_env={"GITEA__openid-connect__casdoor__CLIENT_ID": "gid"},
+    )
+    assert not [pair for pair in _rung_k_http_pairs(http) if "/orgs" in pair[1]]
