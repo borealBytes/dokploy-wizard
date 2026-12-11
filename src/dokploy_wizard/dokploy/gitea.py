@@ -670,12 +670,15 @@ class DokployGiteaBackend:
             if isinstance(row, dict)
         }
         if GITEA_ACCESS_TEAM_NAME not in team_names:
-            # Pass 5 measured HTTP 400 on the first POST here. Gitea's JSON
-            # binding rejects unknown fields, and the pass-4-era payload
-            # carried `can_create_repositories` — a user-option field that is
-            # not on the team option. The canonical quartet stays; the
-            # failure note now receipts the body so the next proof reads the
-            # reason off the note instead of a box visit.
+            # Passes 5+6 measured the 400 and its body: at v28.4.0 the team
+            # option (modules/structs/org_team.go, CreateTeamOption) spells
+            # the access level `permission` — the older `authorize` key is
+            # not on this option and binds nothing, so the handler answers
+            # "no permission specified" (unknown fields are silently
+            # ignored, which is why the pass-4 payload's stray
+            # can_create_repositories was innocent). The failure note keeps
+            # receipting the body so the next proof reads the reason off the
+            # install output.
             status, body = self._gitea_api(
                 "POST",
                 f"/api/v1/orgs/{org}/teams",
@@ -683,7 +686,7 @@ class DokployGiteaBackend:
                 body={
                     "name": GITEA_ACCESS_TEAM_NAME,
                     "description": "Every identity in the Casdoor 'Gitea Access' group.",
-                    "authorize": "write",
+                    "permission": "write",
                     "includes_all_repositories": False,
                 },
             )

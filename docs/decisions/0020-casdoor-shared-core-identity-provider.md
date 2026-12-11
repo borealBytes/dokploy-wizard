@@ -820,3 +820,14 @@ measurement: the pass-5 "user does not exist" collaborator 422s were not a
 lane bug — the reference env simply never declared
 `CODER_COLLABORATOR_PASSWORD_*`, so the (unit-tested) carry-in had nothing
 to seed. The env now declares the two loop users; pass 6 is the box verdict.
+
+### Correction 18 addendum (same day, from-zero pass 6): the body named the real field
+
+Pass 6's receipted failure body read `"no permission specified"` — and the
+pinned source (modules/structs/org_team.go, CreateTeamOption) settles it:
+the access level is spelled **`permission`** at v28.4.0; the older
+`authorize` key is simply unknown to this option, and unknown fields are
+**silently ignored** (so the pass-4 payload's `can_create_repositories` was
+innocent — the correction's strict-binding guess was wrong, the diagnosis
+lane is what the note exists for). The payload now posts the v28.4 quartet:
+`name`, `description`, `permission: "write"`, `includes_all_repositories`.
