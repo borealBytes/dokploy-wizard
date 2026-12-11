@@ -526,7 +526,8 @@ mocks:
 - fresh-VPS install, rerun, and inspect-state flows are part of the validation path
 - SeaweedFS, Matrix, Moodle, DocuSeal, FileX, Gitea, and Coder are all part of the wizard-managed path
 - FileX ships with a bundled ONLYOFFICE editing sidecar on its own hostname (JWT on every hop), and the Coder phase installs the on-host identity timer that reconciles Gitea, FileX, and gateway accounts
-- The Casdoor identity layer (ADR 0020) and the optional front door (`CASDOOR_FRONT_DOOR`, default OFF) ship; the door's plumbing is box-validated on the reference box — FileX's through-the-door login is browser-proven, Gitea's form-hide pair is live and probe-measured, and the Coder flip converged with the `me`-scoped mint, the email-domain unpin, and the v2.40.1 pin with its explicit token ceiling (corrections 1–6)
+- The Casdoor identity layer (ADR 0020) and the front door (`CASDOOR_FRONT_DOOR`, default OFF) ship; the door is box-validated end to end — the four federated surfaces (Coder, FileX, Gitea, LiteLLM) each hold browser-proven through-the-door logins on the reference box, including the Gitea login weld (no linking hoop), the adopted-LiteLLM-identity pair, and the pre-authorized tea workspace battery; the rung-K entitlement groups ship with their claim-shape verdicts recorded as pending in the workspec §K table
+- Uninstall tears the box down physically, not just in the ledger: Dokploy `compose.remove` per owned project, Coder workspace teardown, the zone footprint (tunnel, DNS, any Access app), then a quiescence wait that fails loudly on survivors — the destroy→from-zero round trip is part of the validation path
 - Unchanged healthy services skip Dokploy update/deploy on rerun through compose artifact hash tracking
 
 ## High-level architecture
@@ -629,13 +630,17 @@ stateDiagram-v2
 
 ## What happens when a person joins
 
-The one flow that ties the stack together: the operator adds a user in Coder,
-and the identity surfaces reconcile themselves — the on-host systemd timer
-(the wizard installs it during the Coder phase) pre-stands that person's
-accounts in Gitea, FileX, and the gateway within minutes, before the first
-login. The workspace boot lane then claims and adopts; it never stomps a
+The one flow that ties the stack together: the operator adds a person — on a
+front-door box that means one row in the Casdoor org (flag off, the same flow
+starts at Coder's users page) — and the identity surfaces reconcile themselves:
+the on-host systemd timer (the wizard installs it during the Coder phase)
+pre-stands that person's accounts in Gitea, FileX, and the gateway within
+minutes, before the first login, and welds the Gitea login link (the
+`external_login_user` row) so the first federated sign-in lands straight on the
+dashboard. The workspace boot lane then claims and adopts; it never stomps a
 personal password. No manual account creation on four systems, no shared bot
-account.
+account. The new person arrives group-less: entitlement groups are added by
+choice (console, self-service), never by surprise.
 
 ```mermaid
 %%{init: {
