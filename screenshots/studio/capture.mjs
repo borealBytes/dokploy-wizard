@@ -101,7 +101,10 @@ const combined = new RegExp(
 // bounce lands on. Org name IS the stack name (ADR 0020 org doctrine), so
 // playbook paths template {org} from STACK_NAME.
 const frontDoor = /^(1|true|yes)$/i.test(String(installEnv.CASDOOR_FRONT_DOOR ?? '').trim());
-const stackName = String(installEnv.STACK_NAME ?? rootDomain.split('.')[0]);
+// Wizard rule (state.planner stack_name): the root domain with every dot
+// spelled as a dash — openmerge.me -> openmerge-me. First-label-only breaks
+// {org} templating for TLD-brand roots (measured on the shoot pass).
+const stackName = String(installEnv.STACK_NAME ?? rootDomain.replace(/\./g, '-'));
 
 async function signInAtDoor(page, actor) {
   const user = page.getByRole('textbox', { name: /username/i }).first();

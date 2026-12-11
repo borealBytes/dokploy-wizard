@@ -117,8 +117,12 @@ class DemoProp:
         self.root = root
         self.email = deployer_email
         self.password = deployer_password
-        # The Casdoor org name IS the stack name (ADR 0020 org doctrine).
-        self.stack = stack or root.split(".")[0]
+        # The Casdoor org name IS the stack name (ADR 0020 org doctrine),
+        # and the wizard derives the stack from the root domain by spelling
+        # every dot as a dash (openmerge.me -> openmerge-me, state.planner
+        # stack_name); taking only the first label was wrong on any root
+        # whose TLD is part of the brand (measured on the shoot pass).
+        self.stack = stack or root.replace(".", "-")
 
     # -- coder ----------------------------------------------------------------
 
@@ -246,7 +250,10 @@ class DemoProp:
                    f"-H 'Cookie: {cookie}'{data} "
                    f"https://127.0.0.1{path}")
         code_text, _, payload = raw.rpartition("\nHTTP")
-        return int(code_text.rsplit("\n", 1)[-1] or 0), payload
+        # rpartition returns (before, sep, after): the body is the BEFORE and
+        # the status digits the AFTER — the first seed pass on the box caught
+        # the halves swapped (int('}')).
+        return int(payload.strip() or 0), code_text
 
     def casdoor_user(self, cookie: str, name: str = DEMO_USER) -> dict[str, object] | None:
         code, payload = self.casdoor(
