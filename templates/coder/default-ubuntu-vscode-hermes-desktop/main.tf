@@ -1546,10 +1546,13 @@ if host:
     auth_host = os.environ.get("DOKPLOY_GT_PUBLIC_HOST", "").strip() or host
     admin_login = os.environ.get("DOKPLOY_GT_ADMIN_LOGIN", "").strip() or login
     admin_basic = "Basic " + base64.b64encode((admin_login + ":" + password).encode()).decode()
-    # all:all: this token IS the user's own CLI credential on the user's own
-    # workspace; a narrower list (write:repository + read:user) answered 403
-    # for the first repo read-back — tea needs to read what it writes.
-    mint_body = {"name": token_name, "scopes": ["all:all"]}
+    # Gitea's scope vocabulary has exactly one full-access word: "all"
+    # (box-measured 201 at the username-scoped door; the GitHub-flavored
+    # "all:all" is NOT a scope and answers 400 — measured the hard way). A
+    # narrower list (write:repository + read:user) 403'd the first repo
+    # read-back: tea must read what it writes, and this token is the user's
+    # own CLI credential on the user's own workspace.
+    mint_body = {"name": token_name, "scopes": ["all"]}
     token_path = "/api/v1/users/" + user_path + "/tokens"
     status, minted = call("POST", token_path, admin_basic, mint_body)
     if status in (400, 409):
@@ -1566,13 +1569,19 @@ if host:
         tea_dir = os.path.expanduser("~/.config/tea")
         os.makedirs(tea_dir, exist_ok=True)
         tea_path = os.path.join(tea_dir, "config.yml")
+        # tea 0.16 rewrote its config schema: `logins` is a LIST of
+        # {name, url, token, default, user} records (modules/config
+        # .LocalConfig at v0.16.0) — the legacy `giteas:` map parses to zero
+        # logins and every command answers "no available login" (box-eaten
+        # 2026-12-11). The old map form only still works from the pre-XDG
+        # ~/.tea/tea.yml fallback, which this lane does not write.
         with open(tea_path, "w", encoding="utf-8") as handle:
-            handle.write("giteas:\n")
-            handle.write("  " + auth_host + ":\n")
-            handle.write("    url: https://" + auth_host + "\n")
-            handle.write("    tokens:\n")
-            handle.write("      " + token_name + ": " + secret + "\n")
-            handle.write("defaults:\n  gitea:\n    default: " + auth_host + "\n")
+            handle.write("logins:\n")
+            handle.write("- name: " + login + "\n")
+            handle.write("  url: https://" + auth_host + "\n")
+            handle.write("  token: " + secret + "\n")
+            handle.write("  default: true\n")
+            handle.write("  user: " + login + "\n")
         os.chmod(tea_path, 0o600)
         cred_path = os.path.expanduser("~/.git-credentials")
         try:
@@ -1589,7 +1598,13 @@ if host:
     elif status == 401:
         note("skipped cli auto-auth: basic auth refused (password changed outside the lane?)")
     else:
-        note("warning: gitea token mint refused (HTTP %s); cli auto-auth skipped" % status)
+        reason = ""
+        if isinstance(minted, dict):
+            reason = str(minted.get("message") or minted.get("error") or "")[:120]
+        note(
+            "warning: gitea token mint refused (HTTP %s%s); cli auto-auth skipped"
+            % (status, " " + reason if reason else "")
+        )
 note("ready: git over the 'gitea' host alias clones as '" + title + "'")
 GITEAPROV
       ) > /tmp/gitea-identity.log 2>&1 &

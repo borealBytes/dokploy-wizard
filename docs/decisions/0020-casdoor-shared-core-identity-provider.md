@@ -702,3 +702,28 @@ full v0.16.0 URL as the fallback origin. The workspace token also moved to
 `all:all` scopes: the minted narrower set (`write:repository`, `read:user`)
 answered 403 on the first repo read-back — tea must read what it writes, and
 the token is the user's own credential on the user's own workspace.
+
+### Correction 14: the login weld is a DB row, not a browser page — Gitea 28.4 offers no CLI verb and the mobile link page is a dead loop
+
+A provisioned account meeting its first federated login bounces to
+`/user/link_account`, whose only affordance on mobile is a button that re-runs
+the same unlinked flow forever (no password form renders), and the CLI has no
+`link` verb at this pin (`admin auth` only adds/updates/deletes sources —
+help-measured). Reading the pin's source settled the mechanism: an OIDC login
+resolves a person by the `external_login_user` row keyed
+`(external_id, login_source_id)`, and `external_id` is the Casdoor `sub` claim
+— verbatim `"<org>/<login>"`, the same string the user row's `groups` column
+already carries. So the wizard welds it directly in the shared-core Postgres:
+`weld_casdoor_login_links(stack_name=...)` runs the roster of the Casdoor
+organization through a guarded INSERT-SELECT (missing account or missing
+source inserts nothing; composite PK + NOT EXISTS make reruns silent), called
+from the gitea phase apply AND from the identity lane every timer cadence —
+which is what makes NEW Casdoor users welded within minutes, no browser hoop,
+admin included by construction. Verified end-to-end on the reference box the
+night of 2026-12-10: three welded rows, and a headless Casdoor bounce landed
+on the Gitea dashboard. Same-night lane fixes folded here: the workspace
+token mints with Gitea's one and only full-access scope word, `all` (the
+GitHub-flavored `all:all` is not a scope and 400s at the username-scoped
+door), and the tea config switched to 0.16's `logins:` LIST schema — the
+legacy `giteas:` map parses to zero logins there and every tea command
+answered "no available login" (config.go at v0.16.0 is the contract).

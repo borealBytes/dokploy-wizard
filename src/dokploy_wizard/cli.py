@@ -766,6 +766,7 @@ def _handle_sync_identities(args: argparse.Namespace) -> int:
             notes.extend(
                 sync_stack_identities(
                     coder_hostname=coder_hostname,
+                    stack_name=desired_state.stack_name,
                     admin_email=raw_env.values.get("DOKPLOY_ADMIN_EMAIL", "admin@example.com"),
                     admin_password=raw_env.values.get(
                         "DOKPLOY_ADMIN_PASSWORD", _DEFAULT_DOKPLOY_ADMIN_PASSWORD

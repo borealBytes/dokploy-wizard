@@ -418,6 +418,7 @@ class DokployCoderBackend:
             coder_users=coder_users,
             password=self._admin_password,
             collaborator_passwords=self._collaborator_passwords_for(coder_users),
+            stack_name=self._stack_name,
         )
 
     def _collaborator_passwords_for(
@@ -3110,6 +3111,7 @@ def _gitea_identity_lane(
     coder_users: Mapping[str, str] | None,
     password: str,
     collaborator_passwords: Mapping[str, str] | None = None,
+    stack_name: str = "",
 ) -> list[str]:
     """The Gitea identity surface end to end: sync, spring, persist claims.
 
@@ -3140,6 +3142,15 @@ def _gitea_identity_lane(
                 usernames=tuple(sorted(updated)),
             ),
         )
+    if stack_name:
+        # ADR 0020 correction 14: weld every IdP identity onto its Gitea
+        # account so a brand-new person's first browser bounce lands on the
+        # dashboard, not /user/link_account (which at this pin offers only a
+        # dead-loop button). The weld reads the Casdoor org, so it covers
+        # humans the spring lane has never seen.
+        from dokploy_wizard.dokploy.gitea import weld_casdoor_login_links
+
+        notes.extend(weld_casdoor_login_links(stack_name=stack_name))
     return notes
 
 
@@ -3308,6 +3319,7 @@ def sync_stack_identities(
     s3_access_key: str = "",
     s3_secret_key: str = "",
     filex_shared_gate_group: str = "",
+    stack_name: str = "",
 ) -> list[str]:
     """Reconcile every identity surface against the live roster.
 
@@ -3397,6 +3409,7 @@ def sync_stack_identities(
                         coder_users=roster,
                         password=admin_password,
                         collaborator_passwords=declared,
+                        stack_name=stack_name,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - lane doctrine

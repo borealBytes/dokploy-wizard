@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Mapping
@@ -305,6 +306,7 @@ class DokployGiteaBackend:
             if provisioner_ready:
                 notes.extend(self._migrate_identity_visibility())
                 notes.extend(self._ensure_casdoor_login_source())
+                notes.extend(weld_casdoor_login_links(stack_name=self._stack_name))
         return (
             GiteaBootstrapState(
                 initialized=initialized,
@@ -1021,6 +1023,116 @@ class _TransientS3Error(RuntimeError):
 class _CliResult:
     ok: bool
     output: str
+
+
+
+def weld_casdoor_login_links(*, stack_name: str) -> list[str]:
+    """Weld Casdoor identities onto existing Gitea accounts (DB-side link).
+
+    ADR 0020 correction 14, box-proven at Gitea 28.4: an OIDC login matches a
+    person by the ``external_login_user`` row keyed
+    ``(external_id, login_source_id)`` where ``external_id`` is the Casdoor
+    ``sub`` claim — ``"<org>/<login>"``. Without the row, an already-existing
+    account (every person the provisioner or the spring lane created first)
+    bounces to ``/user/link_account``, whose only affordance at this pin is a
+    button that re-runs the same unlinked flow — a dead loop, and the mobile
+    template hides even the desktop password form. The CLI offers no link
+    verb (``admin auth`` only adds/updates/deletes sources), so the weld is a
+    direct DB write against the shared-core Postgres, the same lane class
+    ``shared_core._run_psql`` rides. The INSERT is guarded twice (a NOT EXISTS
+    subquery plus the composite PK) so reruns are silent no-ops, and it is
+    SELECT-driven so a missing Gitea account or a missing 'casdoor' source
+    simply inserts nothing — the spring lane and the source lane own those
+    rows, and the next pass picks the weld up once they exist. Roster truth
+    is the Casdoor organization itself: every new human the IdP gains is
+    welded by the identity timer within its cadence, no browser hoop.
+    """
+    organization = stack_name  # the wizard's org name IS the stack name (ADR 0020)
+    underscored = stack_name.replace("-", "_")
+    service_name = f"{stack_name}-shared-postgres"
+    container_id = _find_running_container(service_name)
+    if container_id is None:
+        return [
+            f"Skipped Casdoor identity weld: no running container for '{service_name}'."
+        ]
+    try:
+        databases = _weld_psql(
+            container_id,
+            "postgres",
+            "select datname from pg_database where datname in "
+            f"('{underscored}_gitea', '{underscored}_casdoor')",
+        )
+    except RuntimeError as error:
+        return [f"Skipped Casdoor identity weld: {error}"]
+    found = {line.strip() for line in databases.splitlines() if line.strip()}
+    if f"{underscored}_gitea" not in found or f"{underscored}_casdoor" not in found:
+        return ["Skipped Casdoor identity weld: shared-core service databases not found."]
+    roster_rows = _weld_psql(
+        container_id,
+        f"{underscored}_casdoor",
+        "select name||chr(9)||coalesce(email, '') from \"user\" where owner='"
+        + organization.replace("'", "''")
+        + "'",
+    )
+    welded: list[str] = []
+    deferred: list[str] = []
+    for line in roster_rows.splitlines():
+        if "\t" not in line:
+            continue
+        login, _, email = line.partition("\t")
+        login = login.strip()
+        if not login or login == "admin":
+            continue
+        safe_email = email.strip().replace("'", "''")
+        external_id = f"{organization}/{login}".replace("'", "''")
+        inserted = _weld_psql(
+            container_id,
+            f"{underscored}_gitea",
+            "insert into external_login_user (external_id, user_id, login_source_id,"
+            " provider, raw_data, email)"
+            f" select '{external_id}', u.id, ls.id, 'casdoor', '{{}}', '{safe_email}'"
+            " from \"user\" u, login_source ls"
+            f" where u.name='{login.replace("'", "''")}' and ls.name='casdoor'"
+            " and not exists (select 1 from external_login_user e"
+            f"  where e.external_id='{external_id}' and e.login_source_id=ls.id)",
+        )
+        if inserted.strip().startswith("INSERT 0 1"):
+            welded.append(login)
+        else:
+            deferred.append(login)
+    notes: list[str] = []
+    if welded:
+        notes.append(
+            "Welded Casdoor identities to Gitea accounts: " + ", ".join(sorted(welded)) + "."
+        )
+    if deferred:
+        notes.append(
+            "Casdoor identity weld deferred (account or source row pending): "
+            + ", ".join(sorted(deferred))
+            + "."
+        )
+    if not welded and not deferred:
+        notes.append("Casdoor identity weld: every roster identity already linked.")
+    return notes
+
+
+def _weld_psql(container_id: str, database: str, sql: str) -> str:
+    """Run one psql statement as the shared-core superuser (inside its own net)."""
+    shell = (
+        'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U postgres'
+        f" -d {shlex.quote(database)} -v ON_ERROR_STOP=1 -tA -c {shlex.quote(sql)}"
+    )
+    result = subprocess.run(
+        ["docker", "exec", container_id, "sh", "-lc", shell],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"Casdoor identity weld SQL failed: {detail[:160] or 'unknown error'}")
+    return result.stdout
 
 
 def _gitea_cli_exec(service_name: str, args: list[str]) -> _CliResult:
