@@ -502,22 +502,26 @@ graph LR
     C3 --> A3["model access through<br/>the claim-named team"]
 ```
 
-### Screenshots (planned)
+### Gallery (the studio run fills this)
 
-The gallery pass owes this section its captures once the door is fully
-converged on the reference box; until then the section rides diagrams, not
-mocks:
+Captured from the live box by `screenshots/` (playbook-defined, deterministically
+redacted — see [screenshots/README.md](screenshots/README.md)). The run against
+the proven box lands these frames per area; until the captures commit, the
+diagrams above are the source of truth, not mocks:
 
-- The Coder login page showing the single Casdoor option — post conversion,
-  with the deferred flag shipped.
-- The Casdoor portal as a launcher: deep-link tiles per surface, no second
-  prompt.
-- FileX bounced to the door, with `?local=1` one query away.
-- Gitea's `/user/login` mid-bounce toward `/user/oauth2/casdoor`.
-- A workspace with the shared drive mounted beside the private one.
-- The connect client syncing on a laptop (S3/WebDAV, the user's own key)
-  against the same two drives the workspace sees.
-- The LiteLLM UI on one person's group-gated model access.
+| Area | Frames |
+|---|---|
+| `door/` | the one login form; the portal launcher; the three purpose groups; one person's Groups column |
+| `dokploy/` | login (the anchor), projects (everything the wizard owns) |
+| `coder/` | the single-option login, dashboard, per-person app tiles, template source, users, schedule, and a `tea`-pre-authorized workspace |
+| `gitea/` | anonymous 404 privacy, home, sprung profile, managed identities, deploy keys, the people list, commits by the person, the group-mapped org team |
+| `litellm/` | login, synced models, per-(user, workspace) keys, key detail with the model allow-list, spend, logs, users, the claim-named team |
+| `filex/` | the door-bounced login, My files, per-version Activity, connect clients, per-(user, workspace) S3 keys, people, the ONLYOFFICE frame |
+| `docuseal/` | login, the builder dashboard |
+| `shared/` | the two-person act: a write from workspace A, the same bytes (and versions) in workspace B |
+| `tailnet/` | `tailscale status`, a tailnet vLLM box registered as `sync/*` models |
+| `day2/` | `modify` answering `noop`, `upgrade --check`, ledger-scoped uninstall |
+| `walkthrough/` | the new-human strip: one Casdoor row, Coder's single option, the JIT workspace, the welded Gitea landing, the sprung profile |
 
 ## Current reality
 
