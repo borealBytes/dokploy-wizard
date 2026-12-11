@@ -8,7 +8,7 @@ import dataclasses
 import json
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -200,6 +200,7 @@ class FakeCoderBackend:
 
 class FakeCoderApi:
     last_create_compose_file: str | None = None
+    update_files: list[str] = field(default_factory=list)
 
     def list_projects(self):
         return ()
@@ -224,6 +225,7 @@ class FakeCoderApi:
         del compose_id, env
         if compose_file is not None:
             self.last_create_compose_file = compose_file
+            self.update_files.append(compose_file)
 
         class Compose:
             compose_id = "compose-1"
@@ -6842,6 +6844,64 @@ def test_run7_cold_box_welds_inside_the_installing_pass(
     assert any("weld the front door" in note for note in notes)
     assert api.last_create_compose_file is not None
     assert "CODER_DISABLE_PASSWORD_AUTH" in api.last_create_compose_file
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None
+    assert document.password_door_shipped is True
+
+
+def test_run8_cold_create_repushes_when_the_weld_lands_mid_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Proof run 8 (box-measured): the run-7 replay found its compose already
+    # in Dokploy's listing. A true cold install creates the service in-process
+    # instead — and the create-time render is un-welded BY DEFINITION (no
+    # token document yet), so the mint+conversion that follows lands the flag
+    # on a LATER render the in-process guard swallowed: the install marked
+    # the door shipped on a flagless compose, and the corrective modify
+    # re-entered the same hole (its noop-guard `applied` status re-armed the
+    # guard mid-pass). The owed re-apply must re-push the changed render in
+    # the installing pass itself.
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    backend = _front_door_backend(tmp_path)
+    api = FakeCoderApi()
+    backend._client = api
+    monkeypatch.setattr(backend, "_coder_session_token", lambda: "pat-abcdef")
+    monkeypatch.setattr(coder_module, "_coder_first_user_exists", lambda hostname: True)
+    monkeypatch.setattr(coder_module, "_coder_password_auth_enabled", lambda **kwargs: False)
+    monkeypatch.setattr(coder_module, "_coder_container_name", lambda service_name: "coder-ctr")
+    monkeypatch.setattr(coder_module, "_wait_for_password_door_welded", lambda **kwargs: 0)
+    monkeypatch.setattr(coder_module, "_sync_hermes_workspace_secrets", lambda **kwargs: None)
+    _stub_coder_pass_lanes(monkeypatch, backend)
+
+    # The lifecycle applies the service before the ready lane; with no token
+    # document the cold render ships un-welded.
+    backend.create_service(
+        resource_name="wizard-stack-coder",
+        hostname="coder.example.com",
+        wildcard_hostname="*.coder.example.com",
+        postgres_service_name="wizard-stack-shared-postgres",
+        postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_coder",
+            user_name="wizard_stack_coder",
+            password_secret_ref="wizard-stack-coder-postgres-password",
+        ),
+        data_resource_name="wizard-stack-coder-data",
+    )
+    assert api.last_create_compose_file is not None
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in api.last_create_compose_file
+    # The pass mints the token and the login-type refresh records `oidc`.
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc())
+
+    notes = backend.ensure_application_ready()
+
+    assert any("weld the front door" in note for note in notes)
+    assert api.update_files, "the cold-pass re-apply never reached Dokploy"
+    # Index 0 is the create-time push (the placeholder `services: {}` create
+    # is followed by an update carrying the render); the LAST push is what
+    # Dokploy deploys, and it must carry the weld.
+    assert "CODER_DISABLE_PASSWORD_AUTH" in api.update_files[-1]
     document = load_coder_wizard_token(tmp_path)
     assert document is not None
     assert document.password_door_shipped is True

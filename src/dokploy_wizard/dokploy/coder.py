@@ -272,6 +272,10 @@ class DokployCoderBackend:
         self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
+        # The exact render the in-process create or a mid-pass re-push sent
+        # to Dokploy (run 8): `_apply_compose_render` no-ops a second call
+        # only while the render matches this byte-for-byte.
+        self._in_process_render: RenderedCompose | None = None
         # Protocol member (`CoderBackend.apply_time_owned_resources`): set
         # inside `ensure_application_ready`; initialized empty so the engine
         # harvest before any apply reads as "nothing claimed", not an
@@ -1149,8 +1153,6 @@ class DokployCoderBackend:
     def _apply_compose_render(
         self, *, oidc_values: Mapping[str, str]
     ) -> _ComposeLocator:
-        if self._applied_locator is not None and self._created_in_process:
-            return self._applied_locator
         compose_file = _render_compose_file(
             stack_name=self._stack_name,
             hostname=self._hostname,
@@ -1160,12 +1162,38 @@ class DokployCoderBackend:
             oidc_values=oidc_values,
             image_ref=self._image_ref,
         )
+        if self._applied_locator is not None and self._created_in_process:
+            # Proof run 8 (box-measured): the run-7 guard returned
+            # unconditionally whenever the compose was created in-process —
+            # but a cold install's create render is un-welded BY DEFINITION
+            # (no token document yet), and the mint+conversion that follows
+            # makes a later render carry the flag. The swallowed re-apply
+            # marked the door shipped on a flagless compose. A create-time
+            # push stays a noop only while the render is byte-identical to
+            # what that push delivered; a render that gained the flag
+            # re-pushes in the same pass. A locator FOUND from Dokploy's
+            # listing takes the guarded path below instead — its stored text
+            # can legitimately differ from our render (Dokploy decorations),
+            # so equivalence cannot decide that lane's noop.
+            if compose_file == self._in_process_render:
+                return self._applied_locator
+            try:
+                self._applied_locator = self._apply_existing_compose(
+                    locator=self._applied_locator,
+                    compose_file=compose_file,
+                )
+            except (DokployApiError, RuntimeError) as error:
+                raise CoderError(str(error)) from error
+            self._in_process_render = compose_file
+            self._persist_compose_hash_if_checkpoint_present(compose_file)
+            return self._applied_locator
         try:
             if self._applied_locator is not None:
                 self._applied_locator = self._apply_existing_compose(
                     locator=self._applied_locator,
                     compose_file=compose_file,
                 )
+                self._in_process_render = compose_file
                 return self._applied_locator
             projects = self._client.list_projects()
             for project in projects:
@@ -1266,6 +1294,7 @@ class DokployCoderBackend:
                 msg = "Dokploy deploy for compose service 'coder' did not report success."
                 raise RuntimeError(msg)
             self._created_in_process = True
+            self._in_process_render = compose_file
             return _ComposeLocator(
                 project_id=locator.project_id,
                 environment_id=locator.environment_id,
@@ -1288,6 +1317,7 @@ class DokployCoderBackend:
             ),
         )
         self._created_in_process = apply_result.status == "applied"
+        self._in_process_render = compose_file
         return apply_result.locator
 
     def _has_applied_state_checkpoint(self) -> bool:

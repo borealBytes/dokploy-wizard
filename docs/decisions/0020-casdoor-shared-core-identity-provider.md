@@ -1069,3 +1069,41 @@ an otherwise-converged pass exited 1. The repair pass 2 deploy (20:58:49Z
 log, container env flag, `password.enabled=false`) proves the block itself
 fires the moment the claim reads false — which is exactly what the fixed
 cold-install path now guarantees within the installing pass.
+
+### Correction 22 (2026-12-11, proof run 8): the cold install creates the
+### coder compose *in-process* — the weld re-apply must re-push a render that
+### changed after the create
+
+The run-7 replay found its compose already in Dokploy's listing. A true cold
+install (fully rebuilt box) instead creates the service inside the installing
+process, and that create-time render is un-welded BY DEFINITION: the
+deferral holds `CODER_DISABLE_PASSWORD_AUTH` back until the token document
+exists, and at create time none does. The in-process guard in
+`_apply_compose_render` treated every later apply call as a repeat of the
+create and returned early, which swallowed the re-apply entirely: the pass
+marked `password_door_shipped` on a flagless compose (the mark writes
+whenever the fresh render *would* carry the flag, even if the push it
+followed was skipped), then the weld gate waited 600 s on a server that was
+never restarted, and the install died in the coder phase with the password
+form wide open. The corrective `modify` fell into the same hole from the
+other side: the pass's first noop-guard push returned `applied`, which sets
+the in-process marker mid-pass, so the weld re-apply early-returned again —
+the deploy landed (a second coder deploy log) but carried the un-flagged
+render the guard had just pushed, and the stored compose never gained the
+line the run-3-era boxes always had.
+
+The fix, same commit as this correction: the backend records the exact
+render its last in-process push delivered, and the guard keeps short-circuit
+only while the new render is byte-identical to it; a render that gained the
+flag after the create re-pushes inside the installing pass and the claim
+lands behind a real deploy. The locator-FOUND path (modify on a box Dokploy
+already hosts) keeps the checkpointed noop-guard lane untouched — Dokploy's
+stored text carries its own decorations, so render equivalence cannot decide
+that lane's noop. The regression test replays run 8 end to end: create
+un-welded, mint + conversion mid-pass, and the LAST compose update Dokploy
+receives carries the weld with the shipped claim behind it.
+
+Teardown telemetry from the same cycle (0006): the attempt-1 uninstall died
+on residual 1022s — the fourth measurement of the ~15-min force-kill
+expiry — and the cooldown retry converged in 12.2 s, the third same-day
+sub-minute confirmation of the ledger-retry doctrine.
