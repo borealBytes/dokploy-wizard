@@ -534,11 +534,25 @@ async function runShot(browser, shot, credentials) {
         if (step.goto) {
           const path = step.goto
             .replace('{owner}', actor.login ?? String(actor.email ?? '').split('@')[0])
-            .replaceAll('{org}', stackName);
+            .replaceAll('{org}', stackName)
+            // Coder workspace-app subdomains ride the wildcard host; the
+            // workspace name is the wizard's deterministic default (root
+            // domain with dots stripped + -workspace, ADR 0019). {root} and
+            // {ws} let the playbook address app URLs without hardcoding the
+            // operator's domain.
+            .replaceAll('{root}', rootDomain)
+            .replaceAll('{ws}', rootDomain.replace(/\./g, '') + '-workspace');
           await page.goto(
             path.startsWith('http') ? path : baseUrl(shot.service) + path,
             { waitUntil: 'domcontentloaded' },
           );
+        } else if (step.follow) {
+          // In-tab follow of an href (Coder app tiles open_in=tab would
+          // spawn a popup; the href is the same target, and staying in one
+          // page keeps the shot lane stateless).
+          const href = await page.locator(step.follow).first().getAttribute('href');
+          if (!href) throw new Error(`follow: no href on '${step.follow}'`);
+          await page.goto(href, { waitUntil: 'domcontentloaded' });
         } else if (step.waitForSelector) {
           await page.waitForSelector(step.waitForSelector, { timeout: step.timeout ?? 15000 });
           if (step.wait) await page.waitForTimeout(step.wait);

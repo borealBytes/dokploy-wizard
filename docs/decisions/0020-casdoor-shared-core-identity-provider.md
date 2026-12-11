@@ -987,3 +987,28 @@ so the converged third pass initially noted a converted login named
 designed: the shipping pass converted the owner's row (its note rode the
 crashed output), the gated second pass answered "every roster identity
 already linked" and synced the secrets lanes clean.
+
+Fresh-install addendum (2026-12-11, `proof --fresh` on the reference box):
+the cold run died in the coder phase — "the wizard's Coder API token is
+gone on the server side and the password lane to re-mint it failed ()",
+empty parens because `_CoderHTTPError` carried only a keyword status and
+the 403 body was empty. The trace named a real hole in correction 21:
+`_federated_oidc_values` deferred the flag on the *document's*
+`owner_login_type`, but a document is a file and a weld is a server fact.
+`destroy-data` rebuilt Coder's database under a state directory that
+survived, so a stale owner-oidc + shipped claim rendered
+`CODER_DISABLE_PASSWORD_AUTH` into the NEW server's first apply: the box
+booted welded, the stale token 401ed, and the password lane to re-mint
+died on the very door the flag had just closed — no lane in, no token,
+self-locked. The deferral now live-verifies the shipped claim against the
+unauthenticated capability door (`_coder_password_auth_enabled`): a claim
+the running server does not honor is dropped for that render and cleared
+from the document, so the pass re-mints over the open password door, the
+conversion re-runs, and the same-pass re-apply re-earns the weld — one
+pass, both cold and warm. The re-apply's shipping decision is computed
+BEFORE the apply (a post-apply re-check would probe mid-roll, read the
+old task as un-welded, and clear the claim just written — churning an
+extra redeploy every pass forever). `_CoderHTTPError` messages now always
+name the status and any server detail, so the next empty-body 403
+diagnoses itself. Two regression tests pin both faces: a stale claim
+strips and self-clears, a live-confirmed weld keeps the noop.

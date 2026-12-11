@@ -5713,6 +5713,50 @@ def test_apply_with_the_welded_door_marks_the_token_document(tmp_path: Path) -> 
     assert load_coder_wizard_token(tmp_path).password_door_shipped is False  # type: ignore[union-attr]
 
 
+def test_stale_shipped_claim_is_cleared_by_the_live_door(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # proof --fresh, box-measured 2026-12-11: destroy-data rebuilt Coder's
+    # database under a state directory that survived, so the document's
+    # owner-oidc + shipped=True claims belonged to a server that no longer
+    # existed. The new server took CODER_DISABLE_PASSWORD_AUTH on its very
+    # first render, booted welded, and the password lane to re-mint the lost
+    # token died on its own 403 (empty body, before the message fix). The
+    # live capability door outranks the file: a stale claim strips the flag
+    # for this render and clears itself, so the same pass can re-mint over
+    # the open door and re-earn the weld (the cleared claim also reads as
+    # owed, so the re-apply ships it in that same pass).
+    from dokploy_wizard.state.store import load_coder_wizard_token, write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    monkeypatch.setattr(coder_module, "_coder_password_auth_enabled", lambda **kwargs: True)
+    backend = _front_door_backend(tmp_path)
+
+    assert "CODER_DISABLE_PASSWORD_AUTH" not in backend._federated_oidc_values()
+    document = load_coder_wizard_token(tmp_path)
+    assert document is not None and document.password_door_shipped is False
+    assert backend._door_flag_owed() is True
+
+
+def test_welded_box_keeps_the_flag_on_the_live_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The other face of the same oracle: a genuinely welded box (the probe
+    # answers password.enabled=false) keeps its claim, so converged passes
+    # stay noops with the door shut — the live check defends the rebuild
+    # case without ever re-opening a real weld.
+    from dokploy_wizard.state.store import write_coder_wizard_token
+
+    _front_door_clients(tmp_path)
+    write_coder_wizard_token(tmp_path, _oidc_wizard_doc(shipped=True))
+    monkeypatch.setattr(coder_module, "_coder_password_auth_enabled", lambda **kwargs: False)
+    backend = _front_door_backend(tmp_path)
+
+    assert backend._federated_oidc_values()["CODER_DISABLE_PASSWORD_AUTH"] == "true"
+    assert backend._door_flag_owed() is False
+
+
 def test_door_flag_owed_tracks_deferral_and_the_shipped_fact(tmp_path: Path) -> None:
     # Correction 21: the same-pass re-apply fires exactly when the render
     # carries the flag and it has never shipped — a deferred render (no doc,

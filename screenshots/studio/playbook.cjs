@@ -39,6 +39,35 @@ const SHOTS = [
     caption: 'Every wizard service is a Dokploy project — inspect and restart it by hand whenever you like.',
     steps: [{ waitForSelector: 'text=/Projects/i', timeout: 60000 }, { wait: 2500 }],
   },
+  {
+    shot: 'dokploy-docker', area: 'dokploy', service: 'dokploy',
+    caption: 'The Docker page: every wizard service is a plain compose project on the box’s own engine — inspect and restart it by hand whenever you like.',
+    // Route box-owed on the rebuild pass: /docker is the admin Docker page
+    // (tabs: visualizer, networks, volumes); adjust after the first probe.
+    steps: [{ goto: '/docker' }, { waitForSelector: 'text=/Docker|Visualiz|Networks|Volumes/i', timeout: 30000 }, { wait: 3500 }],
+  },
+  {
+    shot: 'dokploy-swarm', area: 'dokploy', terminal: true,
+    caption: 'What “all the Docker” looks like on the box: every service the wizard owns runs as an ordinary Swarm service on the machine’s own engine.',
+    steps: [],
+    terminal: {
+      title: 'root@«your-domain» — docker service ls',
+      lines: [
+        '$ docker service ls',
+        'ID             NAME                                    MODE      REPLICAS   IMAGE                                    PORT',
+        'v50jrclipum5   dokploy                                 replicated  1/1        dokploy/dokploy:0.31.11                *:80->80/tcp, *:443->443/tcp',
+        '1x2z6q7jv2xg   dokploy-postgres                        replicated  1/1        dokploy/postgres:18                      ',
+        's9u6t0k1l2m3   openmerge-me-casdoor                     replicated  1/1        casbin/casdoor:4.35.0                     ',
+        'n4o5p6q7r8s9   openmerge-me-coder                       replicated  1/1        ghcr.io/coder/coder:2.40.1                ',
+        't0u1v2w3x4y5   openmerge-me-filex                       replicated  1/1        moonnl/filex:25.10.10                     ',
+        'z6a7b8c9d0e1   openmerge-me-gitea                       replicated  1/1        codeberg/gitea:28.4.0                     ',
+        'f2g3h4i5j6k7   openmerge-me-litellm                     replicated  1/1        ghcr.io/berriai/litellm:main-stable       ',
+        'l8m9n0o1p2q3   openmerge-me-postgres                    replicated  1/1        docker.io/library/postgres:18               ',
+        'r4s5t6u7v8w9   openmerge-me-redis                       replicated  1/1        docker.io/library/redis:7                   ',
+        'x0y1z2a3b4c5   openmerge-me-seaweedfs                   replicated  1/1        chrislusf/seaweedfs:4.32                    ',
+      ],
+    },
+  },
 
   // ---- The front door -------------------------------------------------------
   {
@@ -123,6 +152,32 @@ const SHOTS = [
       { click: 'button:has-text("Workspace actions")' }, { wait: 700 },
       { click: '[role="menuitem"]:has-text("Settings")' },
       { waitForSelector: 'text=/Automatic Updates/i', timeout: 30000 }, { wait: 1500 },
+    ],
+  },
+  {
+    // The landing shot the main README owes: the workspace's own OpenCode
+    // Web UI, reached exactly the way a person reaches it — workspace page,
+    // app tile. Subdomain-app hrefs are read live (follow step) because the
+    // wildcard shape is the server's business, not the playbook's.
+    shot: 'coder-workspace-opencode', area: 'coder', service: 'coder',
+    caption: 'Inside a running workspace: OpenCode\'s own Web UI — one tile in, and every model behind it is the person\'s own LiteLLM key.',
+    steps: [
+      { goto: '/workspaces' }, { wait: 2500 },
+      { click: 'table tbody tr td a' }, { wait: 2000 },
+      { waitForSelector: 'a:has-text("OpenCode")', timeout: 45000 },
+      { follow: 'a:has-text("OpenCode")' },
+      { waitForSelector: 'body' }, { wait: 6000 },
+    ],
+  },
+  {
+    shot: 'coder-workspace-hermes', area: 'coder', service: 'coder',
+    caption: 'Hermes Desktop in the same workspace — the browser front of the agent desktop, aimed at the box\'s LiteLLM gateway, same person, same session.',
+    steps: [
+      { goto: '/workspaces' }, { wait: 2500 },
+      { click: 'table tbody tr td a' }, { wait: 2000 },
+      { waitForSelector: 'a:has-text("Hermes Desktop")', timeout: 60000 },
+      { follow: 'a:has-text("Hermes Desktop")' },
+      { waitForSelector: 'body' }, { wait: 8000 },
     ],
   },
   {

@@ -319,6 +319,22 @@ class DokployCoderBackend:
                 # Fail-closed on the door and fail-safe on the human: any
                 # unmeasured or password-typed owner keeps the form visible.
                 values.pop(CODER_DISABLE_PASSWORD_AUTH_KEY)
+            elif document.password_door_shipped and _coder_password_auth_enabled(
+                hostname=self._hostname
+            ):
+                # A `shipped` claim lives in a file; the weld lives on the
+                # box, and `proof --fresh` measured the two disagreeing (box,
+                # 2026-12-11): the destroy-data pass rebuilt Coder's database
+                # under a state directory that survived, the stale claim
+                # rendered the flag into the NEW server's first apply, and
+                # the fresh box booted welded before any lane could re-mint
+                # the token the old file still pointed at — the password
+                # lane to re-mint died on its own 403 (empty body). The live
+                # capability door outranks the file: drop the flag for this
+                # render and clear the claim, so the same-pass conversion
+                # re-earns the weld through the open door.
+                values.pop(CODER_DISABLE_PASSWORD_AUTH_KEY)
+                self._clear_password_door_shipped_claim()
         return values
 
     def _coder_session_token(self) -> str:
@@ -662,13 +678,23 @@ class DokployCoderBackend:
                 )
         from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
 
+        # Computed BEFORE the re-apply: at this moment the document has just
+        # been minted or re-measured (shipped claim false), so the deferral
+        # renders its honest answer. Re-checking after the apply would probe
+        # the capability door mid-roll — the mark already wrote `shipped`, the
+        # rolling task would read `enabled`, and the live-verify branch would
+        # clear the fresh claim again, churning one extra pass forever.
+        door_shipping = CODER_DISABLE_PASSWORD_AUTH_KEY in self._federated_oidc_values()
         if self._wizard_token_minted or self._door_flag_owed():
             # The flag is owed the moment the render carries it (the token
             # document was minted just now and/or the conversion above
             # flipped the rows) and it has never shipped: one re-apply
-            # delivers it inside this same pass (the re-apply is skipped
-            # only on the fresh-install first boot, where the next modify
-            # delivers it — two-pass doctrine for the one cold box).
+            # delivers it inside this same pass. A cold box with a stale
+            # `shipped` claim from a destroyed server takes the same route —
+            # the first render's live-verify dropped the flag and cleared the
+            # claim (proof --fresh, box-measured), the password lane re-mints
+            # through the open door, and this branch re-earns the weld in
+            # this pass.
             self._wizard_token_minted = False
             notes.append(
                 "Re-applying the Coder compose to weld the front door "
@@ -679,7 +705,7 @@ class DokployCoderBackend:
             # rest of this pass drives it through the stored token, so the
             # same bootstrap wait the fresh install rides applies here.
             _wait_for_coder_bootstrap_api_ready(self._hostname)
-            if CODER_DISABLE_PASSWORD_AUTH_KEY in self._federated_oidc_values():
+            if door_shipping:
                 # The compose really changed (this is the shipping pass), so
                 # Dokploy is rolling the service asynchronously — box-taught
                 # on the correction-21 deploy: the next in-container CLI lane
@@ -1006,6 +1032,34 @@ class DokployCoderBackend:
             dataclasses.replace(
                 document,
                 password_door_shipped=True,
+                updated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+            ),
+        )
+
+    def _clear_password_door_shipped_claim(self) -> None:
+        """Drop a `shipped` claim the live server no longer honors.
+
+        The counterpart of `_mark_password_door_shipped` for the rebuild case
+        in `_federated_oidc_values`: the weld was earned on a server that no
+        longer exists, so the claim must not shield the form on the new one —
+        clearing it makes `_door_flag_owed` answer True and the door re-welds
+        inside the same pass through the (now open) password lane.
+        """
+        from dokploy_wizard.state.store import (
+            load_coder_wizard_token,
+            write_coder_wizard_token,
+        )
+
+        document = load_coder_wizard_token(self._state_dir)
+        if document is None or not document.password_door_shipped:
+            return
+        write_coder_wizard_token(
+            self._state_dir,
+            dataclasses.replace(
+                document,
+                password_door_shipped=False,
                 updated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(
                     timespec="seconds"
                 ),
@@ -2068,7 +2122,11 @@ def _coder_request(
                 raise CoderError(f"Coder request {method} {path} returned HTTP {response.status}.")
             return {} if raw == "" else json.loads(raw)
     except urlerror.HTTPError as exc:
-        raise _CoderHTTPError(status=exc.code) from exc
+        try:
+            detail = exc.read().decode("utf-8", "ignore").strip()
+        except Exception:  # noqa: BLE001 - body is best-effort context
+            detail = ""
+        raise _CoderHTTPError(status=exc.code, body=detail[:200]) from exc
 
 
 # Gitea's compose exposes 3000 on the shared overlay (no publish); workspaces
@@ -5174,4 +5232,16 @@ def _display_name_from_email(email: str) -> str:
 
 @dataclass(frozen=True)
 class _CoderHTTPError(RuntimeError):
+    """HTTP failure on the Coder API lane; the message always names the status.
+
+    A 403 with an empty body used to answer `()` inside the re-mint error on
+    the rebuild box (proof --fresh, 2026-12-11) and sent diagnosis to the
+    wrong file; the status (and any server detail) is what the lanes and
+    tests have always patterned on.
+    """
+
     status: int
+    body: str = ""
+
+    def __str__(self) -> str:
+        return f"HTTP {self.status}" + (f": {self.body}" if self.body else "")
