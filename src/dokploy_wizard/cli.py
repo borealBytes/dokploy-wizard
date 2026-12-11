@@ -1320,13 +1320,18 @@ def run_uninstall_flow(
             environment=loaded_state.desired_state.stack_name,
         )
 
+    backend = uninstall_backend or _build_uninstall_backend(
+        raw_input=loaded_state.raw_input,
+        desired_state=loaded_state.desired_state,
+        state_dir=state_dir,
+    )
     execution = execute_uninstall_plan(
         state_dir=state_dir,
         raw_input=loaded_state.raw_input,
         desired_state=loaded_state.desired_state,
         ownership_ledger=loaded_state.ownership_ledger,
         plan=plan,
-        backend=uninstall_backend or ShellUninstallBackend(loaded_state.raw_input),
+        backend=backend,
         dry_run=dry_run,
     )
     payload = {
@@ -1344,7 +1349,103 @@ def run_uninstall_flow(
     }
     if execution.reclaimed_docker_state is not None:
         payload["reclaimed_docker_state"] = execution.reclaimed_docker_state
+    if execution.teardown_notes:
+        payload["teardown_notes"] = list(execution.teardown_notes)
     return payload
+
+
+def _build_uninstall_backend(
+    *, raw_input: RawEnvInput, desired_state: DesiredState, state_dir: Path
+) -> ShellUninstallBackend:
+    """Compose-deletion-aware uninstall backend (ADR 0006 correction 15).
+
+    The plain shell backend silently passed Dokploy-backed rows through,
+    which let an uninstall clear the ledger while the daemon kept every
+    container running (measured on the from-zero loop, pass 2). The Dokploy
+    lane makes removal physical — token first, session as the fallback
+    because the admin pair always outlives a generated key — and the
+    executor's quiescence wait makes the claim verifiable.
+    """
+    values = raw_input.values
+    api_url = desired_state.dokploy_api_url or values.get("DOKPLOY_API_URL") or LOCAL_HEALTH_URL
+    admin_email, admin_password = _resolve_dokploy_admin_auth(values)
+    compose_deleter = _build_uninstall_compose_deleter(
+        api_url=api_url,
+        api_key=values.get("DOKPLOY_API_KEY"),
+        admin_email=admin_email,
+        admin_password=admin_password,
+    )
+    coder_teardown: Callable[[], list[str]] | None = None
+    coder_hostname = desired_state.hostnames.get("coder")
+    if coder_hostname is not None and "coder" in desired_state.enabled_packs:
+        stack_name = desired_state.stack_name
+        coder_email, coder_password = admin_email, admin_password
+
+        def coder_teardown() -> list[str]:
+            from dokploy_wizard.dokploy.coder import teardown_workspaces_for_uninstall
+
+            return teardown_workspaces_for_uninstall(
+                state_dir=state_dir,
+                stack_name=stack_name,
+                hostname=str(coder_hostname),
+                email=coder_email or "",
+                password=coder_password or "",
+            )
+
+    cloudflare_backend = (
+        CloudflareApiBackend(raw_input) if values.get("CLOUDFLARE_API_TOKEN") else None
+    )
+    return ShellUninstallBackend(
+        raw_input,
+        cloudflare_backend=cloudflare_backend,
+        compose_deleter=compose_deleter,
+        coder_teardown=coder_teardown,
+    )
+
+
+def _build_uninstall_compose_deleter(
+    *,
+    api_url: str,
+    api_key: str | None,
+    admin_email: str | None,
+    admin_password: str | None,
+) -> Callable[[str], None] | None:
+    token_client = DokployApiClient(api_url=api_url, api_key=str(api_key)) if api_key else None
+    session_client = (
+        DokployBootstrapAuthClient(base_url=api_url)
+        if admin_email and admin_password
+        else None
+    )
+    if token_client is None and session_client is None:
+        return None
+
+    def _delete(compose_id: str) -> None:
+        last_error: Exception | None = None
+        for lane in (token_client, session_client):
+            if lane is None:
+                continue
+            try:
+                if isinstance(lane, DokployApiClient):
+                    lane.delete_compose(compose_id=compose_id)
+                else:
+                    lane.delete_compose(
+                        admin_email=str(admin_email),
+                        admin_password=str(admin_password),
+                        compose_id=compose_id,
+                    )
+                return
+            except (DokployApiError, DokployBootstrapAuthError, OSError) as exc:
+                text = str(exc).lower()
+                if any(
+                    needle in text
+                    for needle in ("status 404", "not found", "no such", "does not exist")
+                ):
+                    # Already gone upstream: an uninstall pass converges.
+                    return
+                last_error = exc
+        raise DokployApiError(f"Unable to remove Dokploy compose '{compose_id}': {last_error}")
+
+    return _delete
 
 
 def _run_lifecycle_flow(
@@ -1691,10 +1792,8 @@ def _run_lifecycle_flow(
                 desired_state=desired_state,
                 ownership_ledger=ownership_ledger,
                 plan=disable_plan,
-                backend=(
-                    ShellUninstallBackend(raw_env, cloudflare_backend=CloudflareApiBackend(raw_env))
-                    if raw_env.values.get("CLOUDFLARE_API_TOKEN")
-                    else ShellUninstallBackend(raw_env)
+                backend=_build_uninstall_backend(
+                    raw_input=raw_env, desired_state=desired_state, state_dir=state_dir
                 ),
                 dry_run=False,
             )

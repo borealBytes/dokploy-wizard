@@ -69,6 +69,10 @@ class FakeCloudflareBackend:
         self.existing_tunnel = tunnel
         return tunnel
 
+    def delete_tunnel(self, account_id: str, tunnel_id: str) -> None:
+        del account_id, tunnel_id
+        return None
+
     def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str:
         del account_id
         return f"token-{tunnel_id}"

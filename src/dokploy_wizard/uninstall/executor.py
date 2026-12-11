@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
+from dokploy_wizard.networking import (
+    ACCESS_OTP_PROVIDER_RESOURCE_TYPE,
+    DNS_RESOURCE_TYPE,
+    TUNNEL_RESOURCE_TYPE,
+)
 from dokploy_wizard.networking.edge_https import EDGE_HTTPS_FILENAME, TRAEFIK_DYNAMIC_DIR
 from dokploy_wizard.packs.coder import (
     CODER_IDENTITY_TIMER_RESOURCE_TYPE,
     CODER_IDENTITY_TIMER_UNIT,
+    CODER_SERVICE_RESOURCE_TYPE,
 )
 from dokploy_wizard.state import (
     LIFECYCLE_CHECKPOINT_CONTRACT_VERSION,
@@ -42,6 +49,12 @@ class UninstallBackend(Protocol):
 ACCESS_APPLICATION_RESOURCE_TYPE = "cloudflare_access_application"
 ACCESS_POLICY_RESOURCE_TYPE = "cloudflare_access_policy"
 _ACCESS_DELETION_TYPES = frozenset({ACCESS_APPLICATION_RESOURCE_TYPE, ACCESS_POLICY_RESOURCE_TYPE})
+_CLOUDFLARE_DELETION_TYPES = _ACCESS_DELETION_TYPES | {
+    ACCESS_OTP_PROVIDER_RESOURCE_TYPE,
+    DNS_RESOURCE_TYPE,
+    TUNNEL_RESOURCE_TYPE,
+}
+_COMPOSE_RESOURCE_PREFIX = "dokploy-compose:"
 
 
 def _parse_access_scope(scope: str) -> tuple[str, str] | None:
@@ -97,9 +110,16 @@ class ShellUninstallBackend:
         self,
         raw_input: RawEnvInput,
         cloudflare_backend: Any | None = None,
+        compose_deleter: Callable[[str], None] | None = None,
+        coder_teardown: Callable[[], list[str]] | None = None,
     ) -> None:
         values = raw_input.values
         self._cloudflare_backend = cloudflare_backend
+        self._compose_deleter = compose_deleter
+        self._coder_teardown = coder_teardown
+        self._removed_composes: set[str] = set()
+        self._coder_torndown = False
+        self.teardown_notes: list[str] = []
         self._failing_types = {
             item.strip()
             for item in values.get("UNINSTALL_FAIL_RESOURCE_TYPES", "").split(",")
@@ -113,6 +133,28 @@ class ShellUninstallBackend:
 
     def delete(self, deletion: PlannedDeletion) -> None:
         resource = deletion.resource
+        compose_id = _compose_id_of(resource.resource_id)
+        if compose_id is not None:
+            if resource.resource_type == CODER_SERVICE_RESOURCE_TYPE and not self._coder_torndown:
+                self._coder_torndown = True
+                if self._coder_teardown is not None:
+                    try:
+                        self.teardown_notes.extend(self._coder_teardown())
+                    except Exception as exc:  # noqa: BLE001 - lane doctrine: notes, not noise
+                        self.teardown_notes.append(
+                            f"Coder workspace teardown lane failed: {exc}"
+                        )
+            if compose_id in self._removed_composes:
+                return
+            if self._compose_deleter is None:
+                self.teardown_notes.append(
+                    f"Ledger row '{resource.resource_id}' dropped without host "
+                    "confirmation: no Dokploy API lane was available."
+                )
+                return
+            self._compose_deleter(compose_id)
+            self._removed_composes.add(compose_id)
+            return
         if resource.resource_type == TAILSCALE_NODE_RESOURCE_TYPE:
             result = subprocess.run(
                 ["tailscale", "down"],
@@ -127,8 +169,8 @@ class ShellUninstallBackend:
                     msg = f"{msg}: {stderr}"
                 raise UninstallExecutionError(msg)
             return
-        if resource.resource_type in _ACCESS_DELETION_TYPES:
-            self._delete_access_resource(resource)
+        if resource.resource_type in _CLOUDFLARE_DELETION_TYPES:
+            self._delete_cloudflare_resource(resource)
             return
         if resource.resource_type == CODER_IDENTITY_TIMER_RESOURCE_TYPE:
             _remove_identity_timer_units(timer_unit=resource.resource_id)
@@ -143,24 +185,45 @@ class ShellUninstallBackend:
                 f"Simulated uninstall failure for resource id '{deletion.resource.resource_id}'."
             )
 
-    def _delete_access_resource(self, resource: OwnedResource) -> None:
+    def _delete_cloudflare_resource(self, resource: OwnedResource) -> None:
         # Disabling Access OTP must take the application and policy down with
         # it; otherwise the hostname stays gated even though the wizard no
-        # longer manages or intends the policy.
-        if self._cloudflare_backend is None:
+        # longer manages or intends the policy. ADR 0006 correction 15 widened
+        # this lane to the tunnel and its DNS records: a ledger row for a
+        # cloudflare resource is a promise the zone gets cleaned, too.
+        backend = self._cloudflare_backend
+        if backend is None:
+            return
+        if resource.resource_type == DNS_RESOURCE_TYPE:
+            zone_id = _zone_id_of_scope(resource.scope)
+            if zone_id is not None:
+                backend.delete_dns_record(zone_id, record_id=resource.resource_id)
+            return
+        account_id = _account_id_of_scope(resource.scope)
+        if account_id is None:
+            return
+        if resource.resource_type == TUNNEL_RESOURCE_TYPE:
+            delete_tunnel = getattr(backend, "delete_tunnel", None)
+            if callable(delete_tunnel):
+                delete_tunnel(account_id, resource.resource_id)
+            return
+        if resource.resource_type == ACCESS_OTP_PROVIDER_RESOURCE_TYPE:
+            delete_provider = getattr(backend, "delete_access_identity_provider", None)
+            if callable(delete_provider):
+                delete_provider(account_id, resource.resource_id)
             return
         parsed = _parse_access_scope(resource.scope)
         if parsed is None:
             return
         account_id, hostname = parsed
         if resource.resource_type == ACCESS_APPLICATION_RESOURCE_TYPE:
-            self._cloudflare_backend.delete_access_application(account_id, resource.resource_id)
+            backend.delete_access_application(account_id, resource.resource_id)
             return
-        app = self._cloudflare_backend.find_access_application_by_domain(account_id, hostname)
+        app = backend.find_access_application_by_domain(account_id, hostname)
         if app is None:
             # Cloudflare cascades policies with the application.
             return
-        self._cloudflare_backend.delete_access_policy(account_id, app.app_id, resource.resource_id)
+        backend.delete_access_policy(account_id, app.app_id, resource.resource_id)
 
 
 @dataclass(frozen=True)
@@ -169,6 +232,7 @@ class UninstallExecutionResult:
     remaining_completed_steps: tuple[str, ...]
     state_cleared: bool
     reclaimed_docker_state: dict[str, list[str]] | None = None
+    teardown_notes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -178,11 +242,73 @@ class UninstallExecutionResult:
         }
         if self.reclaimed_docker_state is not None:
             payload["reclaimed_docker_state"] = self.reclaimed_docker_state
+        if self.teardown_notes:
+            payload["teardown_notes"] = list(self.teardown_notes)
         return payload
 
 
 def _docker(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["docker", *args], check=False, capture_output=True, text=True)
+
+
+def _compose_id_of(resource_id: str) -> str | None:
+    """Return the Dokploy compose id behind a ledger row's resource id."""
+    if not resource_id.startswith(_COMPOSE_RESOURCE_PREFIX):
+        return None
+    remainder = resource_id[len(_COMPOSE_RESOURCE_PREFIX) :]
+    compose_id = remainder.split(":", 1)[0]
+    return compose_id or None
+
+
+def _account_id_of_scope(scope: str) -> str | None:
+    if not scope.startswith("account:"):
+        return None
+    parts = scope.split(":")
+    return parts[1] if len(parts) > 1 and parts[1] else None
+
+
+def _zone_id_of_scope(scope: str) -> str | None:
+    if not scope.startswith("zone:"):
+        return None
+    parts = scope.split(":")
+    return parts[1] if len(parts) > 1 and parts[1] else None
+
+
+def _await_stack_quiescence(
+    *,
+    stack_name: str,
+    timeout_seconds: float = 240.0,
+    poll_seconds: float = 4.0,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> None:
+    """Block until the daemon reports zero stack-prefixed containers running."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        names = _running_stack_container_names(stack_name)
+        if names is None or not names:
+            # None: no usable daemon to ask (the reclaim lane already treats a
+            # missing docker CLI as 'nothing to do'); empty: genuinely drained.
+            return
+        if time.monotonic() >= deadline:
+            raise UninstallExecutionError(
+                "Dokploy's teardown left stack containers running after "
+                f"{int(timeout_seconds)}s: {', '.join(sorted(names))}. The ownership "
+                "ledger is already cleared; remove the leftovers (docker rm -f) "
+                "before the next install."
+            )
+        sleeper(poll_seconds)
+
+
+def _running_stack_container_names(stack_name: str) -> list[str] | None:
+    try:
+        result = _docker(
+            ["ps", "--format", "{{.Names}}", "--filter", f"name=^{stack_name}-"]
+        )
+    except FileNotFoundError:
+        return None
+    if result.returncode != 0:
+        return None
+    return [line for line in result.stdout.splitlines() if line]
 
 
 def _reclaim_docker_state(*, stack_name: str, destroy_volumes: bool) -> dict[str, list[str]]:
@@ -290,6 +416,18 @@ def execute_uninstall_plan(
             ),
         )
 
+    if any(
+        _compose_id_of(deletion.resource.resource_id) is not None
+        for deletion in plan.deletions
+    ):
+        # compose.remove answers before the daemon lets go: Dokploy stops the
+        # containers through its own queue. Wait the stack out BEFORE the
+        # reclaim sweep below (networks and volumes are still in use while
+        # tasks drain) and fail loudly on survivors — the ledger is already
+        # gone, so a stranded container must be this run's loud problem, not
+        # the next install's puzzling drift-gate rejection.
+        _await_stack_quiescence(stack_name=plan.environment)
+
     # The Traefik HTTPS-edge drop-in is wizard-owned file state on the box.
     # Dokploy's own teardown usually removes the whole dynamic directory, but
     # a stale redirect router must never outlive the wizard, so remove ours.
@@ -325,6 +463,7 @@ def execute_uninstall_plan(
         remaining_completed_steps=remaining_completed_steps,
         state_cleared=state_cleared,
         reclaimed_docker_state=reclaimed,
+        teardown_notes=tuple(str(note) for note in (getattr(backend, "teardown_notes", ()) or ())),
     )
 
 

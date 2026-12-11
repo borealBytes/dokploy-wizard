@@ -108,6 +108,10 @@ class FakeCloudflareBackend:
     def create_tunnel(self, account_id: str, tunnel_name: str) -> CloudflareTunnel:
         return CloudflareTunnel(tunnel_id="created-tunnel", name=tunnel_name)
 
+    def delete_tunnel(self, account_id: str, tunnel_id: str) -> None:
+        del account_id, tunnel_id
+        return None
+
     def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str:
         return f"token-{tunnel_id}"
 

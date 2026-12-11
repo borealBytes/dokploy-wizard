@@ -692,3 +692,32 @@ def test_bootstrap_auth_ai_provider_test_connection_redacts_failed_secret() -> N
     rendered = str(exc.value)
     assert "sk-dokploy-ai" not in rendered
     assert "sk-<REDACTED>" in rendered
+
+
+def test_bootstrap_auth_delete_compose_posts_expected_payload() -> None:
+    requests_seen: list[tuple[str, object]] = []
+
+    def fake_request(req: request.Request, jar: http.cookiejar.CookieJar) -> object:
+        del jar
+        if req.full_url.endswith("/api/auth/sign-in/email"):
+            return {"ok": True}
+        if req.full_url.endswith("/api/user.session"):
+            return {"session": {"activeOrganizationId": "org-1"}}
+        if req.full_url.endswith("/api/compose.remove"):
+            body = req.data
+            assert isinstance(body, bytes)
+            requests_seen.append((req.full_url, json.loads(body.decode("utf-8"))))
+            return {"composeId": "cmp-1"}
+        raise AssertionError(req.full_url)
+
+    payload = DokployBootstrapAuthClient(
+        base_url="http://127.0.0.1:3000",
+        request_fn=fake_request,
+    ).delete_compose(
+        admin_email="admin@example.com",
+        admin_password="secret-123",
+        compose_id="cmp-1",
+    )
+
+    assert payload == {"composeId": "cmp-1"}
+    assert requests_seen == [("http://127.0.0.1:3000/api/compose.remove", {"composeId": "cmp-1"})]

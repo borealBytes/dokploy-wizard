@@ -4623,6 +4623,101 @@ def _delete_workspace(
         )
 
 
+def teardown_workspaces_for_uninstall(
+    *,
+    state_dir: Path,
+    stack_name: str,
+    hostname: str,
+    email: str,
+    password: str,
+) -> list[str]:
+    """Delete every Coder workspace before the coder compose goes away.
+
+    Dokploy's compose.remove only knows its own project: provider-created
+    workspace containers are Coder's children, and an orphan keeps the
+    workspace NAME — the next install would adopt a corpse and a brand-new
+    first login would meet a stale machine. The wizard PAT document rides
+    first (after the front-door flip the password lane can be welded shut);
+    the daemon sweep is the belt when the API door is unreachable, because
+    uninstall doctrine says the box must end empty, not tidy (ADR 0006
+    correction 15).
+    """
+    notes: list[str] = []
+    from dokploy_wizard.state.store import load_coder_wizard_token
+
+    document = load_coder_wizard_token(state_dir)
+    session = document.token if document is not None else None
+    if session is None and email and password:
+        try:
+            session = _coder_login(hostname=hostname, email=email, password=password)
+        except (_CoderHTTPError, urlerror.URLError, OSError) as exc:
+            notes.append(f"Coder login refused during uninstall ({exc}); daemon sweep only.")
+    if session is not None:
+        container = _coder_container_name(_service_name(stack_name))
+        if container is None:
+            notes.append("Coder container already gone; daemon sweep only.")
+        else:
+            try:
+                listing = _coder_request(
+                    hostname=hostname,
+                    method="GET",
+                    path="/api/v2/workspaces?limit=100",
+                    session_token=session,
+                )
+                rows = listing.get("workspaces")
+                for row in rows if isinstance(rows, list) else []:
+                    name = str(row.get("name") or "") if isinstance(row, dict) else ""
+                    if not name:
+                        continue
+                    subprocess.run(
+                        [
+                            "docker",
+                            "exec",
+                            "-e",
+                            f"CODER_URL={_coder_cli_url()}",
+                            "-e",
+                            f"CODER_SESSION_TOKEN={session}",
+                            container,
+                            "/opt/coder",
+                            "stop",
+                            name,
+                            "--yes",
+                        ],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    try:
+                        _delete_workspace(
+                            container_name=container,
+                            hostname=hostname,
+                            session_token=session,
+                            workspace_name=name,
+                        )
+                        notes.append(f"Deleted Coder workspace '{name}'.")
+                    except CoderError as exc:
+                        notes.append(
+                            f"Coder workspace '{name}' delete refused ({exc}); daemon sweep."
+                        )
+            except (CoderError, _CoderHTTPError, urlerror.URLError, OSError) as exc:
+                notes.append(f"Coder workspace enumeration failed ({exc}); daemon sweep.")
+    swept = subprocess.run(
+        ["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", "name=^coder-"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    for container_name in swept.stdout.split():
+        subprocess.run(
+            ["docker", "rm", "-f", container_name],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        notes.append(f"Removed orphan Coder workspace container '{container_name}'.")
+    return notes
+
+
 def _ensure_default_workspace(
     *,
     container_name: str,

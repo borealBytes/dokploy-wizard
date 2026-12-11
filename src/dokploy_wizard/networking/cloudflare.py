@@ -89,6 +89,8 @@ class CloudflareBackend(Protocol):
         self, account_id: str, tunnel_id: str, ingress: tuple[dict[str, object], ...]
     ) -> None: ...
 
+    def delete_tunnel(self, account_id: str, tunnel_id: str) -> None: ...
+
     def list_dns_records(
         self,
         zone_id: str,
@@ -745,6 +747,20 @@ class CloudflareApiBackend:
             },
         )
         return _parse_access_policy(payload, app_id=app_id)
+
+    def delete_tunnel(self, account_id: str, tunnel_id: str) -> None:
+        if self._mock_account_ok is not None:
+            return
+        try:
+            self._request_json(
+                method="DELETE",
+                path=f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}",
+            )
+        except CloudflareError as error_value:
+            if "HTTP 404" in str(error_value):
+                # Already gone upstream; an uninstall pass must converge, not fail.
+                return
+            raise
 
     def delete_access_application(self, account_id: str, app_id: str) -> None:
         if self._mock_account_ok is not None:

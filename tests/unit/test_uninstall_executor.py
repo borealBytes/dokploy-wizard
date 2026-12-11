@@ -279,3 +279,196 @@ def test_reclaim_survives_a_box_without_docker(
     result = _run_uninstall(tmp_path, mode="destroy")
 
     assert result.reclaimed_docker_state == {"networks": [], "volumes": [], "skipped": []}
+
+
+def _shell_backend(values: dict[str, str] | None = None, **kwargs: Any) -> Any:
+    return executor.ShellUninstallBackend(
+        RawEnvInput(
+            format_version=1, values={"ROOT_DOMAIN": "example.com", **(values or {})}
+        ),
+        **kwargs,
+    )
+
+
+def _planned(
+    resource_type: str, resource_id: str, scope: str = "stack:demo:lane"
+) -> PlannedDeletion:
+    from dokploy_wizard.state import OwnedResource
+
+    return PlannedDeletion(
+        resource=OwnedResource(resource_type, resource_id, scope),
+        phase="shared_core",
+        policy="destroy_only",
+    )
+
+
+def test_shell_backend_removes_each_compose_once_across_rows() -> None:
+    removed: list[str] = []
+    backend = _shell_backend(compose_deleter=lambda cid: removed.append(cid))
+    backend.delete(_planned("gitea_service", "dokploy-compose:cmp-9:service"))
+    backend.delete(_planned("gitea_data", "dokploy-compose:cmp-9:data"))
+    backend.delete(_planned("filex_service", "dokploy-compose:cmp-10:service"))
+    assert removed == ["cmp-9", "cmp-10"]
+
+
+def test_shell_backend_without_a_lane_warns_instead_of_claiming_success() -> None:
+    backend = _shell_backend()
+    backend.delete(_planned("gitea_service", "dokploy-compose:cmp-9:service"))
+    assert backend.teardown_notes == [
+        "Ledger row 'dokploy-compose:cmp-9:service' dropped without host "
+        "confirmation: no Dokploy API lane was available."
+    ]
+
+
+def test_shell_backend_coder_lane_runs_before_the_coder_compose_delete() -> None:
+    events: list[str] = []
+
+    def coder_lane() -> list[str]:
+        events.append("workspaces")
+        return ["torn down"]
+
+    backend = _shell_backend(
+        compose_deleter=lambda compose_id: events.append(f"compose:{compose_id}"),
+        coder_teardown=coder_lane,
+    )
+    backend.delete(_planned("coder_service", "dokploy-compose:cmp-3:service"))
+    backend.delete(_planned("coder_data", "dokploy-compose:cmp-3:data"))
+    assert events == ["workspaces", "compose:cmp-3"]  # deduped, hook ran once
+    assert backend.teardown_notes == ["torn down"]
+
+
+def test_shell_backend_dns_and_tunnel_rows_hit_the_cloudflare_lane() -> None:
+    class FakeCf:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def delete_dns_record(self, zone_id: str, *, record_id: str) -> None:
+            self.calls.append(("dns", f"{zone_id}/{record_id}"))
+
+        def delete_tunnel(self, account_id: str, tunnel_id: str) -> None:
+            self.calls.append(("tunnel", f"{account_id}/{tunnel_id}"))
+
+    cf = FakeCf()
+    backend = _shell_backend(cloudflare_backend=cf)
+    backend.delete(_planned("cloudflare_dns_record", "rec-1", "zone:zone-9:gitea.example.com"))
+    backend.delete(_planned("cloudflare_tunnel", "tun-1", "account:acct-4"))
+    assert cf.calls == [("dns", "zone-9/rec-1"), ("tunnel", "acct-4/tun-1")]
+
+
+def test_quiescence_waits_for_the_daemon_to_let_go(monkeypatch: pytest.MonkeyPatch) -> None:
+    polls = {"n": 0}
+
+    def fake_docker(args: list[str]) -> subprocess.CompletedProcess[str]:
+        polls["n"] += 1
+        stdout = "stack-a-1\n" if polls["n"] == 1 else ""
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(executor, "_docker", fake_docker)
+    executor._await_stack_quiescence(stack_name="stack", sleeper=lambda _s: None)
+    assert polls["n"] == 2
+
+
+def test_quiescence_fails_loudly_with_the_survivors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_docker(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout="stack-a-1\nstack-b-1\n", stderr="")
+
+    monkeypatch.setattr(executor, "_docker", fake_docker)
+    with pytest.raises(executor.UninstallExecutionError, match="stack-a-1, stack-b-1"):
+        executor._await_stack_quiescence(
+            stack_name="stack", timeout_seconds=0.0, sleeper=lambda _s: None
+        )
+
+
+def test_quiescence_skips_a_machine_without_the_docker_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing_docker(_args: list[str]) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(executor, "_docker", missing_docker)
+    executor._await_stack_quiescence(stack_name="stack", timeout_seconds=0.0)
+
+
+def test_compose_plans_wait_for_quiescence_before_reclaim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    desired_state = resolve_desired_state(
+        RawEnvInput(format_version=1, values={"STACK_NAME": "s", "ROOT_DOMAIN": "example.com"})
+    )
+    plan = UninstallPlan(
+        mode="destroy-data",
+        environment="stack",
+        deletions=(_planned("gitea_service", "dokploy-compose:cmp-9:service"),),
+        retained_resources=(),
+        warnings=(),
+    )
+
+    def fake_reclaim(*, stack_name: str, destroy_volumes: bool) -> dict[str, list[str]]:
+        del stack_name, destroy_volumes
+        order.append("reclaim")
+        return {"networks": [], "volumes": [], "skipped": []}
+
+    monkeypatch.setattr(executor, "_reclaim_docker_state", fake_reclaim)
+    monkeypatch.setattr(
+        executor,
+        "_await_stack_quiescence",
+        lambda **kwargs: order.append(f"quiesce:{kwargs['stack_name']}"),
+    )
+    backend = _shell_backend(compose_deleter=lambda _id: None)
+    result = execute_uninstall_plan(
+        state_dir=state_dir,
+        raw_input=RawEnvInput(format_version=1, values={"STACK_NAME": "s"}),
+        desired_state=desired_state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        plan=plan,
+        backend=backend,
+        dry_run=False,
+        traefik_dynamic_dir=tmp_path / "missing-traefik-dir",
+    )
+    assert order == ["quiesce:stack", "reclaim"]
+    assert result.state_cleared
+
+
+def test_teardown_notes_reach_the_result_payload() -> None:
+    class NoteBackend:
+        teardown_notes = ["kept honest"]
+
+        def __init__(self) -> None:
+            self.deleted: list[PlannedDeletion] = []
+
+        def delete(self, deletion: PlannedDeletion) -> None:
+            self.deleted.append(deletion)
+
+    backend = NoteBackend()
+    state_dir = Path("/tmp") / "notes-state"  # dry-run touches nothing
+    desired_state = resolve_desired_state(
+        RawEnvInput(format_version=1, values={"STACK_NAME": "s", "ROOT_DOMAIN": "example.com"})
+    )
+    plan = UninstallPlan(
+        mode="destroy",
+        environment="stack",
+        deletions=(),
+        retained_resources=(),
+        warnings=(),
+    )
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        state_dir = Path(tmp)
+        result = execute_uninstall_plan(
+            state_dir=state_dir,
+            raw_input=RawEnvInput(format_version=1, values={"STACK_NAME": "s"}),
+            desired_state=desired_state,
+            ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+            plan=plan,
+            backend=backend,
+            dry_run=False,
+            traefik_dynamic_dir=Path(tmp) / "traefik",
+        )
+    assert result.teardown_notes == ("kept honest",)
+    assert result.to_dict()["teardown_notes"] == ["kept honest"]

@@ -224,6 +224,26 @@ class DokployBootstrapAuthClient:
             )
         return payload
 
+    def delete_compose(
+        self,
+        *,
+        admin_email: str,
+        admin_password: str,
+        compose_id: str,
+    ) -> dict[str, Any]:
+        self._authenticate(admin_email=admin_email, admin_password=admin_password)
+        self._resolve_session()
+        payload = self._request_json(
+            "POST",
+            "/api/compose.remove",
+            {"composeId": compose_id},
+        )
+        if not isinstance(payload, dict):
+            raise DokployBootstrapAuthError(
+                "Dokploy session compose.remove response must decode to a JSON object."
+            )
+        return payload
+
     def create_compose(
         self,
         *,
