@@ -191,8 +191,13 @@ def build_litellm_config(
         # claim string ("<org>/litellm", shared-core identity lane) and the
         # groups claim does the joining on every authenticated pass. sk- keys
         # are untouched: the JWT lane only claims bearer tokens it can parse.
+        # Box-measured at v1.83.14 (from-zero pass 4): the block has NO
+        # `enabled` member — LiteLLM_JWTAuth(**block) raises ValueError on
+        # unknown args and KILLS proxy startup, so the flag is the sibling
+        # `enable_jwt_auth` (the shape the pin's docs carry), and the mere
+        # presence of the dict is what initializes the lane at startup.
+        general_settings["enable_jwt_auth"] = True
         general_settings["litellm_jwtauth"] = {
-            "enabled": True,
             "team_ids_jwt_field": "groups",
         }
     config: dict[str, object] = {

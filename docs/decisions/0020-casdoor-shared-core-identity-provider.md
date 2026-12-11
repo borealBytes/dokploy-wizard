@@ -774,3 +774,19 @@ claims bearer tokens it can parse. Two verdicts ride the next box deploy and
 land in the workspec's §K table: the exact claim strings on a first live
 login, and whether jwtauth team-binding fires on browser SSO sessions or only
 API-JWT calls at this pin.
+
+### Correction 16: the jwtauth block has no `enabled` member — the docs-era shape crash-looped the proxy at the pin
+
+From-zero pass 4 (the first cold install with rung K aboard) died in
+`shared_core` readiness: LiteLLM restart-looped on
+`ValueError: Invalid arguments provided: enabled` — at v1.83.14 the block is
+splatted into `LiteLLM_JWTAuth(**general_settings["litellm_jwtauth"])`, whose
+constructor rejects unknown members, so any extra key inside the dict is a
+**startup** failure, not an ignored field. The pin's canonical shape is the
+sibling flag `general_settings.enable_jwt_auth: true` plus a parameter-only
+`litellm_jwtauth` dict; pass 4's traceback also proved the startup initializer
+fires on the dict's mere presence. The renderer now emits exactly that pair
+(correction 15's prose survives; this fixes the member inside the block). The
+lesson generalizes: for any pin whose config lands as `**kwargs` into a
+validating constructor, "documented example" is a hypothesis and the first
+cold boot is the verdict — which is precisely what the from-zero loop is for.

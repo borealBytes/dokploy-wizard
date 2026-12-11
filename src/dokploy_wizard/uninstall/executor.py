@@ -113,12 +113,15 @@ class ShellUninstallBackend:
         compose_deleter: Callable[[str], None] | None = None,
         coder_teardown: Callable[[], list[str]] | None = None,
         destroy_data: bool = False,
+        probe_cleaner: Callable[[], int] | None = None,
     ) -> None:
         values = raw_input.values
         self._cloudflare_backend = cloudflare_backend
         self._compose_deleter = compose_deleter
         self._coder_teardown = coder_teardown
         self._destroy_data = destroy_data
+        self._probe_cleaner = probe_cleaner
+        self._probe_cleaned = False
         self._removed_composes: set[str] = set()
         self._coder_torndown = False
         self.teardown_notes: list[str] = []
@@ -135,6 +138,23 @@ class ShellUninstallBackend:
 
     def delete(self, deletion: PlannedDeletion) -> None:
         resource = deletion.resource
+        if self._probe_cleaner is not None and not self._probe_cleaned:
+            # Once, before the first row: the qualification lane's transient
+            # auth-probe project is not ledger-owned (the next INSTALL gc's
+            # it), and pass 4 measured the hole — its container survived an
+            # uninstall, tripped the quiescence wait, and polluted the
+            # leftover gate. Running inside the lane means a box without a
+            # Dokploy client (fixtures) is untouched, as ever.
+            self._probe_cleaned = True
+            try:
+                removed = self._probe_cleaner()
+            except Exception as exc:  # noqa: BLE001 - lane doctrine: notes, not noise
+                self.teardown_notes.append(f"Auth-probe cleanup lane failed: {exc}")
+            else:
+                if removed:
+                    self.teardown_notes.append(
+                        f"Removed {removed} auth-probe project(s) left by the qualification lane."
+                    )
         compose_id = _compose_id_of(resource.resource_id)
         if compose_id is not None:
             if resource.resource_type == CODER_SERVICE_RESOURCE_TYPE and not self._coder_torndown:
@@ -318,7 +338,7 @@ def _await_stack_quiescence(
             raise UninstallExecutionError(
                 "Dokploy's teardown left stack containers running after "
                 f"{int(timeout_seconds)}s: {', '.join(sorted(names))}. The ownership "
-                "ledger is already cleared; remove the leftovers (docker rm -f) "
+                "ledger no longer tracks the survivors; remove them (docker rm -f) "
                 "before the next install."
             )
         sleeper(poll_seconds)

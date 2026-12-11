@@ -681,10 +681,10 @@ def _general_settings(flat_env: dict[str, str]) -> dict[str, Any]:
 
 def test_litellm_jwtauth_enabled_once_the_generic_client_exists() -> None:
     settings = _general_settings({"GENERIC_CLIENT_ID": "casdoor-litellm-client"})
-    assert settings["litellm_jwtauth"] == {
-        "enabled": True,
-        "team_ids_jwt_field": "groups",
-    }
+    # Box-measured at v1.83.14: `enabled` is NOT a LiteLLM_JWTAuth member —
+    # it must ride as the sibling flag or the proxy refuses to start.
+    assert settings["enable_jwt_auth"] is True
+    assert settings["litellm_jwtauth"] == {"team_ids_jwt_field": "groups"}
 
 
 def test_litellm_jwtauth_absent_without_the_generic_client() -> None:

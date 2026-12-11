@@ -604,8 +604,9 @@ ships):**
 
 | verdict | question | state |
 |---|---|---|
-| claim strings | does a live id_token carry `groups: ["<org>/gitea", "<org>/litellm", "<org>/team"]` verbatim | PENDING |
-| Gitea sync | first group member login lands in `<stack>-shared.Members`; leaving the group + re-login removes (removal flag) | PENDING |
-| jwtauth scope | does team-binding fire on browser SSO sessions at v1.83.14, or API-JWT calls only | PENDING |
-| group API | `/api/update-group?id=<org>/<name>` accepts the live-row-echoed body like org/app updates (columns trap) | PENDING |
-| LiteLLM team | `<org>/litellm` row present after shared-core pass; models = live roster; alias drift converges | PENDING |
+| claim strings | does a live id_token carry `groups: ["<org>/gitea", "<org>/litellm", "<org>/team"]` verbatim | PENDING (pass 5) |
+| Gitea sync | first group member login lands in `<stack>-shared.Members`; leaving the group + re-login removes (removal flag) | PENDING (pass 5) |
+| config shape | does the rendered `litellm_jwtauth` survive proxy startup at v1.83.14 | **RESOLVED NO→FIXED** — pass 4 crash-looped on `enabled` (constructor splat, ADR 0020 correction 16); now `enable_jwt_auth` sibling + parameter-only dict, re-verifying pass 5 |
+| jwtauth scope | does team-binding fire on browser SSO sessions at v1.83.14, or API-JWT calls only | PENDING (pass 5) |
+| group API | `/api/update-group?id=<org>/<name>` accepts the live-row-echoed body like org/app updates (columns trap) | PENDING (pass 5 — shared_core FINISHED in pass 4, so the update lane ran clean once; displayName convergence to confirm on the box) |
+| LiteLLM team | `<org>/litellm` row present after shared-core pass; models = live roster; alias drift converges | PENDING (pass 5 — pass 4 died before the identity lane ran) |

@@ -122,3 +122,32 @@ exactly where doctrine should learn, and the ledger's resumability held:
 Five more unit tests cover the lesson: one failing compose lane still
 attempts every sibling and retains exactly its own row in the written
 ledger; destroy-data logs out (down+logout, receipted); retain does not.
+
+## Addendum 3 (2026-12-11, from-zero pass 4): the tunnel delete races the
+drain, and the probe project must not outlive the stack
+
+Pass 4 ran the addendum-2 loop end to end and came back with two residuals,
+both now fixed in the same lane class:
+
+- **Cloudflare answers the tunnel DELETE with 400 + code 1022 ("active
+  connections") when the cloudflared replica is still draining** — which the
+  compose lane just guaranteed. The delete side now retries on 1022 with a
+  bounded linear backoff (6 attempts) and only surfaces the error when the
+  connections refuse to die; 404 still converges, other codes still fail
+  fast.
+- **The qualification lane's `*-dokploy-wizard-auth-probe` project is
+  install-GC'd, not ledger-owned** — by design every install removes prior
+  probe projects before creating its own, so an uninstall silently left the
+  probe container running, tripped the quiescence wait, and polluted the
+  leftover gate (and the next networking pass stacked yet another probe on
+  top). Uninstall now drives the same delete lane — compose children first,
+  then the project row, token client falling back to the session client —
+  once before the first ledger row, receipted in `teardown_notes` when it
+  removes anything.
+- The aggregate-failure path proved itself: pass 4's uninstall reported both
+  residuals with receipts (tailnet logout, coder workspace teardown) and
+  retained the tunnel row for the retry pass — no pass-3-style stranding.
+
+Four more unit tests: retry-then-converge, bounded-and-loud, no-retry-on-403,
+and the probe cleaner (once-per-uninstall, note-not-strand on failure, and the
+session-lane row parse + compose-then-project order).

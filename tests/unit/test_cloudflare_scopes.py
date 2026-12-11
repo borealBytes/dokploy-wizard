@@ -1405,3 +1405,79 @@ def test_resolve_desired_state_keeps_access_opt_in_without_explicit_emails() -> 
     )
 
     assert opted_in.cloudflare_access_otp_emails == ("admin@example.com",)
+
+
+# --- Pass-4 field lesson: the tunnel delete races the cloudflared drain -----
+
+
+def test_delete_tunnel_retries_active_connections_then_converges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dokploy_wizard.networking import cloudflare as cloudflare_module
+
+    backend = CloudflareApiBackend(_raw_env())
+    attempts: list[str] = []
+    sleeps: list[float] = []
+
+    def _fake_request_json(**kwargs: object) -> dict[str, object]:
+        attempts.append(str(kwargs["path"]))
+        if len(attempts) < 3:
+            raise CloudflareError(
+                'Cloudflare API request failed with HTTP 400. {"success":false,'
+                '"errors":[{"code":1022,"message":"This tunnel has active connections.'
+                ' Please stop all cloudflared replicas, or wait a few minutes for'
+                ' connections to close, then try again."}],"messages":[],"result":null}'
+            )
+        return {"success": True, "result": {}}
+
+    monkeypatch.setattr(backend, "_request_json", _fake_request_json)
+    monkeypatch.setattr(cloudflare_module, "_sleep", sleeps.append)
+
+    backend.delete_tunnel("account-123", "tunnel-123")
+
+    assert attempts == ["/accounts/account-123/cfd_tunnel/tunnel-123"] * 3
+    # Backoff grows per attempt; the sleeper is data, not wall-clock.
+    assert len(sleeps) == 2 and sleeps[1] > sleeps[0]
+
+
+def test_delete_tunnel_retries_are_bounded_and_still_loud(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dokploy_wizard.networking import cloudflare as cloudflare_module
+
+    backend = CloudflareApiBackend(_raw_env())
+    attempts: list[int] = []
+
+    def _always_busy(**kwargs: object) -> dict[str, object]:
+        attempts.append(1)
+        raise CloudflareError(
+            'Cloudflare API request failed with HTTP 400. {"errors":[{"code":1022,'
+            '"message":"This tunnel has active connections."}]}'
+        )
+
+    monkeypatch.setattr(backend, "_request_json", _always_busy)
+    monkeypatch.setattr(cloudflare_module, "_sleep", lambda seconds: None)
+
+    with pytest.raises(CloudflareError, match="1022"):
+        backend.delete_tunnel("account-123", "tunnel-123")
+    assert len(attempts) == cloudflare_module._TUNNEL_DELETE_ATTEMPTS
+
+
+def test_delete_tunnel_does_not_retry_other_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dokploy_wizard.networking import cloudflare as cloudflare_module
+
+    backend = CloudflareApiBackend(_raw_env())
+    attempts: list[int] = []
+
+    def _forbidden(**kwargs: object) -> dict[str, object]:
+        attempts.append(1)
+        raise CloudflareError("Cloudflare API request failed with HTTP 403.")
+
+    monkeypatch.setattr(backend, "_request_json", _forbidden)
+    monkeypatch.setattr(cloudflare_module, "_sleep", lambda seconds: None)
+
+    with pytest.raises(CloudflareError, match="HTTP 403"):
+        backend.delete_tunnel("account-123", "tunnel-123")
+    assert len(attempts) == 1

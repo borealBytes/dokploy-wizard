@@ -1374,11 +1374,12 @@ def _build_uninstall_backend(
     values = raw_input.values
     api_url = desired_state.dokploy_api_url or values.get("DOKPLOY_API_URL") or LOCAL_HEALTH_URL
     admin_email, admin_password = _resolve_dokploy_admin_auth(values)
-    compose_deleter = _build_uninstall_compose_deleter(
+    compose_deleter, probe_cleaner = _build_uninstall_dokploy_lanes(
         api_url=api_url,
         api_key=values.get("DOKPLOY_API_KEY"),
         admin_email=admin_email,
         admin_password=admin_password,
+        stack_name=desired_state.stack_name,
     )
     coder_teardown: Callable[[], list[str]] | None = None
     coder_hostname = desired_state.hostnames.get("coder")
@@ -1406,16 +1407,27 @@ def _build_uninstall_backend(
         compose_deleter=compose_deleter,
         coder_teardown=coder_teardown,
         destroy_data=destroy_data,
+        probe_cleaner=probe_cleaner,
     )
 
 
-def _build_uninstall_compose_deleter(
+def _build_uninstall_dokploy_lanes(
     *,
     api_url: str,
     api_key: str | None,
     admin_email: str | None,
     admin_password: str | None,
-) -> Callable[[str], None] | None:
+    stack_name: str,
+) -> tuple[Callable[[str], None] | None, Callable[[], int] | None]:
+    """(compose deleter, auth-probe cleaner) over the token+session lanes.
+
+    Pass 4 measured the second lane's necessity: the qualification lane's
+    `*-dokploy-wizard-auth-probe` project is deliberately transient — every
+    INSTALL gc's prior generations before creating its own — so an uninstall
+    left the probe container running, tripped the quiescence wait, and
+    polluted the next proof's leftover gate. The same lane class that deletes
+    ledger composes deletes the probe's, then the project row.
+    """
     token_client = DokployApiClient(api_url=api_url, api_key=str(api_key)) if api_key else None
     session_client = (
         DokployBootstrapAuthClient(base_url=api_url)
@@ -1423,7 +1435,7 @@ def _build_uninstall_compose_deleter(
         else None
     )
     if token_client is None and session_client is None:
-        return None
+        return None, None
 
     def _delete(compose_id: str) -> None:
         last_error: Exception | None = None
@@ -1431,27 +1443,10 @@ def _build_uninstall_compose_deleter(
             if lane is None:
                 continue
             try:
-                if isinstance(lane, DokployApiClient):
-                    lane.delete_compose(compose_id=compose_id)
-                else:
-                    lane.delete_compose(
-                        admin_email=str(admin_email),
-                        admin_password=str(admin_password),
-                        compose_id=compose_id,
-                    )
+                _lane_delete_compose(lane, compose_id, admin_email, admin_password)
                 return
             except (DokployApiError, DokployBootstrapAuthError, OSError) as exc:
-                text = str(exc).lower()
-                if any(
-                    needle in text
-                    for needle in (
-                        "status 404",
-                        "not found",
-                        "no such",
-                        "does not exist",
-                        "endpoint-unavailable",
-                    )
-                ):
+                if _dokploy_already_gone(str(exc)):
                     # Already gone upstream: an uninstall pass converges. A
                     # 404 cannot distinguish a missing compose from a missing
                     # route, so this is only safe because the route string is
@@ -1461,7 +1456,121 @@ def _build_uninstall_compose_deleter(
                 last_error = exc
         raise DokployApiError(f"Unable to remove Dokploy compose '{compose_id}': {last_error}")
 
-    return _delete
+    def _clean_probes() -> int:
+        project_name = f"{stack_name}-dokploy-wizard-auth-probe"
+        removed = 0
+        for lane in (token_client, session_client):
+            if lane is None:
+                continue
+            for project_id, compose_ids in _lane_probe_projects(
+                lane, project_name, admin_email, admin_password
+            ):
+                for compose_id in compose_ids:
+                    try:
+                        _lane_delete_compose(lane, compose_id, admin_email, admin_password)
+                    except (DokployApiError, DokployBootstrapAuthError, OSError):
+                        pass  # best effort: the project row and quiescence lanes still catch it
+                try:
+                    _lane_delete_project(lane, project_id, admin_email, admin_password)
+                    removed += 1
+                except (DokployApiError, DokployBootstrapAuthError, OSError):
+                    pass
+        return removed
+
+    return _delete, _clean_probes
+
+
+def _dokploy_already_gone(text: str) -> bool:
+    lowered = text.lower()
+    return any(
+        needle in lowered
+        for needle in (
+            "status 404",
+            "not found",
+            "no such",
+            "does not exist",
+            "endpoint-unavailable",
+        )
+    )
+
+
+def _lane_delete_compose(
+    lane: object, compose_id: str, admin_email: str | None, admin_password: str | None
+) -> None:
+    if isinstance(lane, DokployApiClient):
+        lane.delete_compose(compose_id=compose_id)
+        return
+    # Narrowing cast, not a class-qualified call: the session client's real
+    # method must run through the instance (fakes and wrappers override it).
+    session_lane = cast(DokployBootstrapAuthClient, lane)
+    session_lane.delete_compose(
+        admin_email=str(admin_email),
+        admin_password=str(admin_password),
+        compose_id=compose_id,
+    )
+
+
+def _lane_delete_project(
+    lane: object, project_id: str, admin_email: str | None, admin_password: str | None
+) -> None:
+    if isinstance(lane, DokployApiClient):
+        lane.delete_project(project_id=project_id)
+        return
+    session_lane = cast(DokployBootstrapAuthClient, lane)
+    session_lane.delete_project(
+        admin_email=str(admin_email),
+        admin_password=str(admin_password),
+        project_id=project_id,
+    )
+
+
+def _lane_probe_projects(
+    lane: object, project_name: str, admin_email: str | None, admin_password: str | None
+) -> list[tuple[str, list[str]]]:
+    """(project_id, compose_ids) for every probe-named project visible to `lane`."""
+    if isinstance(lane, DokployApiClient):
+        rows: list[tuple[str, list[str]]] = []
+        for project in lane.list_projects():
+            if project.name != project_name:
+                continue
+            rows.append(
+                (
+                    project.project_id,
+                    [
+                        compose.compose_id
+                        for environment in project.environments
+                        for compose in environment.composes
+                    ],
+                )
+            )
+        return rows
+    raw_rows = cast(DokployBootstrapAuthClient, lane).list_projects(
+        admin_email=str(admin_email), admin_password=str(admin_password)
+    )
+    rows = []
+    for row in raw_rows:
+        if not isinstance(row, dict) or row.get("name") != project_name:
+            continue
+        project_id = row.get("projectId")
+        if not isinstance(project_id, str) or project_id == "":
+            continue
+        compose_ids: list[str] = []
+        environments = row.get("environments")
+        if isinstance(environments, list):
+            for environment in environments:
+                composes = environment.get("composes") if isinstance(environment, dict) else None
+                if not isinstance(composes, list):
+                    continue
+                compose_ids.extend(
+                    str(compose["composeId"])
+                    for compose in composes
+                    if isinstance(compose, dict) and compose.get("composeId")
+                )
+        # A row without nested composes still gets the project.remove call:
+        # Dokploy's own cascade takes the children, and the probe lane's
+        # install-side GC proves the same shape for this API at the pin.
+        rows.append((project_id, compose_ids))
+    return rows
 
 
 def _run_lifecycle_flow(

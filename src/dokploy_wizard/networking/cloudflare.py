@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import secrets
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib import error, parse, request
@@ -16,6 +17,21 @@ API_BASE_URL = "https://api.cloudflare.com/client/v4"
 
 class CloudflareError(RuntimeError):
     """Raised when Cloudflare credential validation or reconciliation fails."""
+
+
+# Tunnel-delete retry posture (see delete_tunnel): bounded, linear backoff.
+_TUNNEL_DELETE_ATTEMPTS = 6
+_TUNNEL_DELETE_BACKOFF_SECONDS = 15.0
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _is_active_connections_error(text: str) -> bool:
+    """Cloudflare's 1022: the tunnel still reports live cloudflared connections."""
+    normalized = text.replace(" ", "")
+    return '"code":1022' in normalized or "activeconnections" in normalized.lower()
 
 
 @dataclass(frozen=True)
@@ -751,16 +767,30 @@ class CloudflareApiBackend:
     def delete_tunnel(self, account_id: str, tunnel_id: str) -> None:
         if self._mock_account_ok is not None:
             return
-        try:
-            self._request_json(
-                method="DELETE",
-                path=f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}",
-            )
-        except CloudflareError as error_value:
-            if "HTTP 404" in str(error_value):
-                # Already gone upstream; an uninstall pass must converge, not fail.
+        # Pass 4 of the from-zero loop measured the race: the uninstall lane
+        # deletes the tunnel while the cloudflared container it just removed
+        # is still draining its connections, and Cloudflare answers DELETE
+        # with 400 + code 1022 ("This tunnel has active connections"). The
+        # connections die on their own seconds after the replica stops —
+        # which the compose lane already caused — so the delever retries
+        # with backoff and only surfaces the error when the connections
+        # genuinely refuse to leave.
+        for attempt in range(1, _TUNNEL_DELETE_ATTEMPTS + 1):
+            try:
+                self._request_json(
+                    method="DELETE",
+                    path=f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}",
+                )
                 return
-            raise
+            except CloudflareError as error_value:
+                text = str(error_value)
+                if "HTTP 404" in text:
+                    # Already gone upstream; an uninstall pass must converge, not fail.
+                    return
+                if attempt < _TUNNEL_DELETE_ATTEMPTS and _is_active_connections_error(text):
+                    _sleep(_TUNNEL_DELETE_BACKOFF_SECONDS * attempt)
+                    continue
+                raise
 
     def delete_access_application(self, account_id: str, app_id: str) -> None:
         if self._mock_account_ok is not None:
