@@ -99,7 +99,7 @@ def _edge(client: paramiko.SSHClient, host: str, method: str, path: str,
     hdrs = " ".join(f"-H {shlex.quote(f'{k}: {v}')}" for k, v in headers.items())
     data = f" --data {shlex.quote(body)}" if body is not None else ""
     raw = _run(client, f"curl -sk -m 30 -X {method} -w '\\nHTTP%{{http_code}}' "
-                       f"{hdrs}{data} https://127.0.0.1{path}")
+                       f"{hdrs}{data} 'https://127.0.0.1{path}'")
     body_part, _, code_part = raw.rpartition("HTTP")
     return int(code_part.strip() or 0), body_part.strip()
 
@@ -248,7 +248,12 @@ class DemoProp:
                    f"-H 'Host: {HOSTS['casdoor'].format(root=self.root)}' "
                    f"-H 'Content-Type: application/json' "
                    f"-H 'Cookie: {cookie}'{data} "
-                   f"https://127.0.0.1{path}")
+                   # The URL MUST be quoted: multi-param query strings
+                   # ('?id=…&columns=Groups') otherwise split at the '&' and
+                   # the shell silently runs a TRUNCATED url (columns lost —
+                   # the update-user no-op-that-answers-ok trap, receipted on
+                   # the prop's own first join attempt).
+                   f"'https://127.0.0.1{path}'")
         code_text, _, payload = raw.rpartition("\nHTTP")
         # rpartition returns (before, sep, after): the body is the BEFORE and
         # the status digits the AFTER — the first seed pass on the box caught
@@ -291,14 +296,53 @@ class DemoProp:
         the workspace shot has a running box to photograph.
         """
         cookie = self._casdoor_cookie()
-        if self.casdoor_user(cookie):
+        existing = self.casdoor_user(cookie)
+        expected_id = f"{self.stack}/{DEMO_USER}"
+        if existing:
             print(f"casdoor: '{DEMO_USER}' row already exists")
+            # Pass-6 lesson (ADR 0020 correction 20): Casdoor signs the OIDC
+            # `sub` claim from the user row's stored id, and add-user mints a
+            # UUID when the body omits it — so the first prop rows arrived
+            # with a UUID subject and bounced the Gitea weld. The id cannot
+            # be renamed afterwards (measured: update-user with
+            # columns=Id answers "The ID is immutable."), so the repair only
+            # lifts emailVerified (the shape the seed pins) and the DURABLE
+            # fix rides the weld lane: it keys on the stored id column, so a
+            # UUID-subject person links on the next timer tick regardless.
+            if not existing.get("emailVerified"):
+                repaired = {
+                    "owner": self.stack,
+                    "name": DEMO_USER,
+                    "email": DEMO_EMAIL,
+                    "emailVerified": True,
+                }
+                code, payload = self.casdoor(
+                    "POST",
+                    f"/api/update-user?id={self.stack}/{DEMO_USER}"
+                    "&columns=EmailVerified",
+                    cookie,
+                    json.dumps(repaired),
+                )
+                ok = code == 200 and '"status":"ok"' in payload.replace(" ", "")
+                print(
+                    f"casdoor: repaired emailVerified ({'ok' if ok else payload[:160]})"
+                )
+            if existing.get("id") != expected_id:
+                print(
+                    "casdoor: row carries a non-formula id "
+                    f"({existing.get('id')!r}); weld keys on the stored id"
+                )
         else:
             body = json.dumps({
                 "owner": self.stack,
                 "name": DEMO_USER,
+                # The id pin (correction 20): the sub claim rides this
+                # column, and the Gitea weld's "<org>/<login>" key resolves
+                # only when the row carries it (else AddUser UUIDs it).
+                "id": expected_id,
                 "displayName": DEMO_USER,
                 "email": DEMO_EMAIL,
+                "emailVerified": True,
                 "password": DEMO_PASSWORD,
                 "type": "normal-user",
                 # Group-less on purpose: a NEW joiner starts with no
@@ -337,17 +381,20 @@ class DemoProp:
         env = ("-e CODER_URL=http://127.0.0.1:3000 "
                f"-e CODER_SESSION_TOKEN={token}")
         door = bool(_state_json(self.client, "coder-wizard-token.json").get("token"))
-        existing = {str(u.get("username")) for u in self.coder_users(token)}
-        if DEMO_USER not in existing:
+        coder_logins = {str(u.get("username")) for u in self.coder_users(token)}
+        if DEMO_USER not in coder_logins:
             # Door era: the row must answer the OIDC callback, so it is born
-            # oidc-typed (box-verifies on the shoot pass that `users create`
-            # takes --login-type oidc at the pin; `users update` after a
-            # password-type create is the documented fallback).
+            # oidc-typed. Box-verified at the pin (v2.40.1): `users create`
+            # with --login-type oidc REJECTS -p outright ("Password cannot be
+            # set for non-password (\"oidc\") authentication.") — the door row
+            # is born credential-less, which is the point (the IdP holds the
+            # password). The -p flag rides only on the password-door shape.
             login_type = "oidc" if door else "password"
+            password_flag = "" if door else f"-p {DEMO_PASSWORD} "
             out = _run(self.client,
                        f"docker exec {env} {container} /opt/coder users create "
                        f"-u {DEMO_USER} -e {DEMO_EMAIL} --login-type {login_type} "
-                       f"-p {DEMO_PASSWORD} 2>&1; echo EXIT=$?")
+                       f"{password_flag}2>&1; echo EXIT=$?")
             print(f"coder user '{DEMO_USER}' (login-type {login_type}):\n{out}")
         else:
             print(f"coder: '{DEMO_USER}' already exists")
@@ -361,7 +408,11 @@ class DemoProp:
                    f"echo yes | docker exec -i {env} {container} /opt/coder users activate "
                    f"{DEMO_USER} 2>&1; echo EXIT=$?")
         print(f"coder activate '{DEMO_USER}':\n{out[-300:]}")
-        ws = f"{DEMO_USER}/showmeseewhycom-workspace"
+        # The wizard's own default-workspace rule (coder.py
+        # `_default_workspace_name`): the root domain with dots stripped plus
+        # '-workspace' — a hardcoded name from another box's root silently
+        # creates a second workspace the shots never show.
+        ws = f"{DEMO_USER}/{self.root.replace('.', '')}-workspace"
         if not self.coder_workspace_names(token, DEMO_USER):
             out = _run(self.client,
                        f"docker exec {env} {container} /opt/coder create {ws} "
@@ -370,6 +421,59 @@ class DemoProp:
             print(f"coder workspace '{ws}':\n{out[-500:]}")
         else:
             print("coder: demo workspace already listed")
+
+        # Entitlement comes LAST on purpose: the casdoor-user shot proves a
+        # creation-only row (rung K), and only then does the prop put the
+        # person in the `team` gate group — the FileX editor grant on Shared
+        # rides that membership (measured: without it the workspace mount's
+        # S3 key 403s on upload with 'buckets map to filex storages and are
+        # created by an administrator', because FileX reads a missing grant
+        # as a missing bucket). The identity pass syncs the casdoor group
+        # into FileX on its next tick; the two-person file story needs it.
+        self.join_gate_group(cookie)
+
+    def join_gate_group(self, cookie: str) -> None:
+        # ADR 0020 correction 20 (second bullet): casdoor keeps membership
+        # on the USER row's `groups` column — that is what the OIDC claim
+        # and the wizard's FileX mirror read — and update-group never touches
+        # it (object/group.go at v4.35.0: Add/UpdateGroup write only the
+        # group row). The write that counts is update-user with
+        # columns=Groups, the exact lane the seed's rung-K initial membership
+        # uses (seed.py `_ensure_entitlement_groups`). The group row's own
+        # `users` list is mirrored afterwards for console display.
+        member = f"{self.stack}/team"
+        code, payload = self.casdoor("GET", f"/api/get-user?id={self.stack}/{DEMO_USER}", cookie)
+        row = json.loads(payload).get("data") if code == 200 else None
+        if not isinstance(row, dict):
+            raise RuntimeError(f"casdoor user unreadable ({code}): {payload[:200]}")
+        groups = [str(entry) for entry in (row.get("groups") or [])]
+        if member not in groups:
+            code, payload = self.casdoor(
+                "POST",
+                f"/api/update-user?id={self.stack}/{DEMO_USER}&columns=Groups",
+                cookie,
+                json.dumps({"owner": self.stack, "name": DEMO_USER,
+                            "groups": groups + [member]}),
+            )
+            ok = code == 200 and '"status":"ok"' in payload.replace(" ", "")
+            print(f"casdoor: 'demo' groups += team ({'ok' if ok else payload[:160]})")
+        else:
+            print("casdoor: 'demo' already carries the team group")
+        code, payload = self.casdoor(
+            "GET", f"/api/get-group?id={self.stack}/team", cookie)
+        group = json.loads(payload).get("data") if code == 200 else None
+        if isinstance(group, dict):
+            users = list(group.get("users") or [])
+            want = f"{self.stack}/{DEMO_USER}"
+            if want not in users:
+                users.append(want)
+                group["users"] = users
+                self.casdoor(
+                    "POST",
+                    f"/api/update-group?id={self.stack}/team",
+                    cookie,
+                    json.dumps(group),
+                )
 
     def status(self) -> dict[str, list[str]]:
         token = self._coder_token()

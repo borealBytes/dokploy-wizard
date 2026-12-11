@@ -44,6 +44,32 @@ After login, on the dashboard: every wizard service is a Dokploy project — ins
 
 ![Dokploy projects](screenshots/dokploy/dokploy-projects.png)
 
+### One password prompt for the whole box
+
+Under `CASDOOR_FRONT_DOOR=1` (the door doctrine is §The unified door, below)
+every surface except Dokploy bounces unauthenticated visitors to
+`auth.<root-domain>` — one username (plain: the page already knows the org
+and Casdoor prefixes it for you), one password, and the whole stack opens.
+
+![Door login](screenshots/door/door-login.png)
+
+After sign-in, Casdoor's portal: deep-link tiles per surface, minted from the
+application rows the wizard seeds — one launcher, nothing behind it but the
+org.
+
+![Door portal](screenshots/door/door-portal.png)
+
+Three purpose groups, and the member list IS the access list: add yourself to
+enable a surface, remove yourself to disable it — one org chart, no per-app
+checkboxes.
+
+![Door groups](screenshots/door/door-groups.png)
+
+One human, all memberships visible in one column — the same three strings an
+OIDC callback will carry as the `groups` claim.
+
+![Door user groups](screenshots/door/door-user-groups.png)
+
 ### Coder — one template, one workspace per person
 
 Login at `https://coder.<root-domain>/login` — the same email and password as
@@ -76,22 +102,37 @@ controls sit alongside.
 
 ![Coder schedule settings](screenshots/coder/coder-schedule.png)
 
-### A second person joins — the identity lane, end to end
+### A second person joins — one row, everything else converges
 
-The deployer adds a user on the Coder users page; the on-host identity timer
-reconciles that person into Gitea, FileX, and the gateway within minutes —
-before the first login, not at it. The demo account here signs in on a box
-where that pass already ran.
+Under the door a person IS a Casdoor org row: the deployer adds one line on
+the door's users page — login, email, password. The seed's own users pin the
+row's `id` to `<org>/<login>` (ADR 0020 correction 20) so every consumer's
+identity key resolves from the first token.
+
+![Walkthrough Casdoor user](screenshots/walkthrough/walkthrough-casdoor-user.png)
+
+Everything downstream is the timer's job: the on-host identity pass, on a
+five-minute cadence, springs the Gitea account (welded to the OIDC identity —
+the person never meets a link screen), the FileX account and private storage,
+and the LiteLLM user. Minutes after the row was typed, the door offers one
+sign-in option and the person is inside.
 
 ![Walkthrough login](screenshots/walkthrough/walkthrough-login.png)
 
-One workspace per person, from the one seeded template.
+One workspace per person, from the one seeded template; the workspace lane is
+the human's own click.
 
 ![Walkthrough workspace](screenshots/walkthrough/walkthrough-workspace.png)
 
-The Gitea account was pre-stood by the timer, not sprung at first boot: the
-new account already carries its real email as the verified primary, and the
-workspace boot only claims and adopts — it never resets a personal password.
+The Gitea landing proves the weld: first federated login goes straight to the
+dashboard — the external-identity row exists before the click, not after a
+linking hoop.
+
+![Walkthrough Gitea dashboard](screenshots/walkthrough/walkthrough-gitea-dashboard.png)
+
+And the sprung account is fully the person's: real email as the verified
+primary, own login name. The workspace boot only claims and adopts — it never
+resets a personal password.
 
 ![Walkthrough Gitea profile](screenshots/walkthrough/walkthrough-gitea-profile.png)
 
@@ -122,6 +163,13 @@ key.
 
 ![Gitea repo commits](screenshots/gitea/gitea-repo-commits.png)
 
+Access is a group map, and the teams page is the receipt: the org carries one
+write-team for the `gitea` group's members, and the OIDC source's
+GroupTeamMap — with the removal flag on — re-asserts it every login, adding
+AND taking away.
+
+![Gitea access team](screenshots/gitea/gitea-access-team.png)
+
 Team Git, self-hosted — the pack provisions itself and the wizard keeps its
 admin hat in a state file.
 
@@ -144,8 +192,9 @@ no sync daemon.
 
 ![Shared seen from B](screenshots/shared/shared-seen-b.png)
 
-FileX login at `https://filex.<root-domain>/admin/login` — the deployer signs
-in as the account the pack bootstrapped; nothing else to remember.
+FileX login at `https://filex.<root-domain>/admin/login` — under the door
+there is no local form at all: the page bounces straight to the one
+password prompt, and the bounce is the screenshot.
 
 ![FileX login](screenshots/filex/filex-login.png)
 
@@ -223,6 +272,12 @@ One identity per person across the box: every joined human is an
 `internal_user` here and everywhere; the deployer is the only `proxy_admin`.
 
 ![LiteLLM internal user](screenshots/litellm/litellm-internal-user.png)
+
+The claim-named team, pre-created by the wizard: a row whose id IS the group
+claim string (`<org>/litellm`), so the `groups` claim joins to it on every
+authenticated pass and the group's member list stays the single access truth.
+
+![LiteLLM group team](screenshots/litellm/litellm-group-team.png)
 
 ### DocuSeal
 
@@ -516,12 +571,12 @@ diagrams above are the source of truth, not mocks:
 | `coder/` | the single-option login, dashboard, per-person app tiles, template source, users, schedule, and a `tea`-pre-authorized workspace |
 | `gitea/` | anonymous 404 privacy, home, sprung profile, managed identities, deploy keys, the people list, commits by the person, the group-mapped org team |
 | `litellm/` | login, synced models, per-(user, workspace) keys, key detail with the model allow-list, spend, logs, users, the claim-named team |
-| `filex/` | the door-bounced login, My files, per-version Activity, connect clients, per-(user, workspace) S3 keys, people, the ONLYOFFICE frame |
+| `filex/` | the door-bounced login, the Shared storage panel, per-version Activity, connect clients, per-(user, workspace) S3 keys, people, the ONLYOFFICE frame |
 | `docuseal/` | login, the builder dashboard |
 | `shared/` | the two-person act: a write from workspace A, the same bytes (and versions) in workspace B |
 | `tailnet/` | `tailscale status`, a tailnet vLLM box registered as `sync/*` models |
 | `day2/` | `modify` answering `noop`, `upgrade --check`, ledger-scoped uninstall |
-| `walkthrough/` | the new-human strip: one Casdoor row, Coder's single option, the JIT workspace, the welded Gitea landing, the sprung profile |
+| `walkthrough/` | the new-human strip: one Casdoor row, Coder's single option, the waiting workspace, the welded Gitea landing, the sprung profile |
 
 ## Current reality
 

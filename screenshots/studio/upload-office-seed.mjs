@@ -46,14 +46,31 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 try {
-  // Mirror capture.mjs's filex login lane exactly (box-measured: the console
-  // lives under /admin/; /login 404s).
+  // Door-era login (CASDOOR_FRONT_DOOR): /admin/login bounces to the Casdoor
+  // form CLIENT-SIDE (FILEX_OIDC_AUTO_REDIRECT is a JS redirect — measured:
+  // the visible-DOM check at domcontentloaded still sees the filex page, so
+  // the lane must RACE both forms instead of sampling once). Fall back to
+  // the local form when the door flag is off (box-measured pre-door: the
+  // console lives under /admin/, /login 404s; the local inputs are
+  // input[name=email], which the door-era login page does not have).
   await page.goto(base + '/admin/login', { waitUntil: 'domcontentloaded' });
-  await page.locator('input[name="email"]').waitFor({ timeout: 20000 });
-  await page.locator('input[name="email"]').fill(values.DOKPLOY_ADMIN_EMAIL);
-  await page.locator('input[name="password"]').fill(values.DOKPLOY_ADMIN_PASSWORD);
-  await page.locator('button').filter({ hasText: /sign in|log ?in/i }).first().click();
-  await page.waitForURL((url) => !url.pathname.startsWith('/admin/login'), { timeout: 20000 });
+  const which = await Promise.race([
+    page.getByRole('textbox', { name: /username/i }).first()
+      .waitFor({ timeout: 20000 }).then(() => 'door'),
+    page.locator('input[name="email"]').first()
+      .waitFor({ timeout: 20000 }).then(() => 'local'),
+  ]);
+  if (which === 'door') {
+    await page.getByRole('textbox', { name: /username/i }).first()
+      .fill(String(values.DOKPLOY_ADMIN_EMAIL).split('@')[0]);
+    await page.getByRole('textbox', { name: /password/i }).first().fill(values.DOKPLOY_ADMIN_PASSWORD);
+    await page.locator('button:has-text("Sign In")').first().click();
+  } else {
+    await page.locator('input[name="email"]').fill(values.DOKPLOY_ADMIN_EMAIL);
+    await page.locator('input[name="password"]').fill(values.DOKPLOY_ADMIN_PASSWORD);
+    await page.locator('button').filter({ hasText: /sign in|log ?in/i }).first().click();
+  }
+  await page.waitForURL((url) => url.hostname.startsWith('filex.'), { timeout: 30000 });
 
   await page.goto(base + '/admin/home', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(2500);
@@ -79,7 +96,10 @@ try {
     await page.waitForTimeout(600);
   }
   await page.waitForTimeout(800);
-  await page.click('text="My files"');
+  // Door-era UI re-shape (verified live): the shared drive is the sidebar's
+  // Shared storage row (hash route /admin/home#Shared); the old 'My files'
+  // item no longer exists.
+  await page.click('text="Shared" >> nth=0');
   await page.waitForTimeout(2000);
 
   // Row removal lane (box-measured with probe-delete): the toolbar buttons

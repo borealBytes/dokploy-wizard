@@ -1142,19 +1142,29 @@ def weld_casdoor_login_links(*, stack_name: str) -> list[str]:
     ADR 0020 correction 14, box-proven at Gitea 28.4: an OIDC login matches a
     person by the ``external_login_user`` row keyed
     ``(external_id, login_source_id)`` where ``external_id`` is the Casdoor
-    ``sub`` claim — ``"<org>/<login>"``. Without the row, an already-existing
-    account (every person the provisioner or the spring lane created first)
-    bounces to ``/user/link_account``, whose only affordance at this pin is a
-    button that re-runs the same unlinked flow — a dead loop, and the mobile
-    template hides even the desktop password form. The CLI offers no link
-    verb (``admin auth`` only adds/updates/deletes sources), so the weld is a
-    direct DB write against the shared-core Postgres, the same lane class
-    ``shared_core._run_psql`` rides. The INSERT is guarded twice (a NOT EXISTS
-    subquery plus the composite PK) so reruns are silent no-ops, and it is
-    SELECT-driven so a missing Gitea account or a missing 'casdoor' source
-    simply inserts nothing — the spring lane and the source lane own those
-    rows, and the next pass picks the weld up once they exist. Roster truth
-    is the Casdoor organization itself: every new human the IdP gains is
+    ``sub`` claim. Correction 20 (pass-6 box) sharpens what that claim IS:
+    Casdoor signs ``sub`` from the user row's stored ``id`` column, and
+    ``AddUser`` mints a random UUID for any row created without an explicit
+    id (object/user.go ``GenerateIdForNewUser`` at v4.35.0) — so console- and
+    API-added people, the exact flow the front-door walkthrough tells, carry
+    a UUID subject, not ``"<org>/<login>"``. The wizard's own seed pins the
+    formula (``_desired_person`` sets ``id``), which is why formula-only
+    welding looked green on the deployer roster and bounced the walkthrough
+    user straight to ``/user/link_account``. The lane therefore welds BOTH
+    shapes for every roster row (the stored id and the formula), and counts
+    a person linked only when every candidate row exists. Without a row, an
+    already-existing account (every person the provisioner or the spring lane
+    created first) bounces to ``/user/link_account``, whose only affordance at
+    this pin is a button that re-runs the same unlinked flow — a dead loop,
+    and the mobile template hides even the desktop password form. The CLI
+    offers no link verb (``admin auth`` only adds/updates/deletes sources), so
+    the weld is a direct DB write against the shared-core Postgres, the same
+    lane class ``shared_core._run_psql`` rides. The INSERT is guarded twice (a
+    NOT EXISTS subquery plus the composite PK) so reruns are silent no-ops,
+    and it is SELECT-driven so a missing Gitea account or a missing 'casdoor'
+    source simply inserts nothing — the spring lane and the source lane own
+    those rows, and the next pass picks the weld up once they exist. Roster
+    truth is the Casdoor organization itself: every new human the IdP gains is
     welded by the identity timer within its cadence, no browser hoop.
     """
     organization = stack_name  # the wizard's org name IS the stack name (ADR 0020)
@@ -1180,43 +1190,54 @@ def weld_casdoor_login_links(*, stack_name: str) -> list[str]:
     roster_rows = _weld_psql(
         container_id,
         f"{underscored}_casdoor",
-        "select name||chr(9)||coalesce(email, '') from \"user\" where owner='"
-        + organization.replace("'", "''")
-        + "'",
+        "select coalesce(id, '')||chr(9)||name||chr(9)||coalesce(email, '')"
+        " from \"user\" where owner='" + organization.replace("'", "''") + "'",
     )
     gitea_db = f"{underscored}_gitea"
     welded: list[str] = []
     linked: list[str] = []
     deferred: list[str] = []
     for line in roster_rows.splitlines():
-        if "\t" not in line:
+        if line.count("\t") < 2:
             continue
-        login, _, email = line.partition("\t")
+        user_id, _, rest = line.partition("\t")
+        login, _, email = rest.partition("\t")
+        user_id = user_id.strip()
         login = login.strip()
         if not login or login == "admin":
             continue
         safe_login = login.replace("'", "''")
-        external_id = f"{organization}/{safe_login}"
-        quoted_id = external_id.replace("'", "''")
-        if _weld_link_exists(container_id, gitea_db, quoted_id):
+        formula_id = f"{organization}/{safe_login}"
+        # Weld the stored id (the actual sub claim at the pin) AND the
+        # formula shape the seed pins — EVERY candidate row independently,
+        # so a stale formula-only row (the pre-fix era) can never mask the
+        # uuid row a console-born person signs in on (correction 20). A
+        # person counts as linked only when all candidate rows exist.
+        candidates = list(dict.fromkeys([user_id or formula_id, formula_id]))
+        quoted_candidates = [c.replace("'", "''") for c in candidates]
+        missing = [
+            q for q in quoted_candidates if not _weld_link_exists(container_id, gitea_db, q)
+        ]
+        if not missing:
             linked.append(login)
             continue
-        _weld_psql(
-            container_id,
-            gitea_db,
-            "insert into external_login_user (external_id, user_id, login_source_id,"
-            " provider, raw_data, email)"
-            f" select '{quoted_id}', u.id, ls.id, 'casdoor', '{{}}',"
-            f" '{email.strip().replace("'", "''")}'"
-            " from \"user\" u, login_source ls"
-            f" where u.name='{safe_login}' and ls.name='casdoor'"
-            " and not exists (select 1 from external_login_user e"
-            f"  where e.external_id='{quoted_id}' and e.login_source_id=ls.id)",
-        )
+        for quoted_id in missing:
+            _weld_psql(
+                container_id,
+                gitea_db,
+                "insert into external_login_user (external_id, user_id, login_source_id,"
+                " provider, raw_data, email)"
+                f" select '{quoted_id}', u.id, ls.id, 'casdoor', '{{}}',"
+                f" '{email.strip().replace("'", "''")}'"
+                " from \"user\" u, login_source ls"
+                f" where u.name='{safe_login}' and ls.name='casdoor'"
+                " and not exists (select 1 from external_login_user e"
+                f"  where e.external_id='{quoted_id}' and e.login_source_id=ls.id)",
+            )
         # Re-read rather than trust the command tag: `INSERT 0 0` cannot tell a
         # concurrent weld from a Gitea account (or the source row) that is not
         # there yet, and those two answers want different notes.
-        if _weld_link_exists(container_id, gitea_db, quoted_id):
+        if any(_weld_link_exists(container_id, gitea_db, q) for q in quoted_candidates):
             welded.append(login)
         else:
             deferred.append(login)

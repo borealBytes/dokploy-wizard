@@ -852,3 +852,57 @@ login — the sync is the claim proof); group rows, display names, and member
 rosters all read back ok; the LiteLLM claim-named team row exists with the
 dict-only render booting clean (enforcement row stays DEFERRED with the
 license, correction 17).
+
+### Correction 20 (2026-12-11, walkthrough shoot): Casdoor signs `sub` from the stored user id — weld on the column, not the formula
+
+The §K close's weld claim was too broad as written: the formula-keyed weld
+looked green because every row it ever welded had arrived through the
+wizard's seed, which pins the person row's `id` to `"<org>/<login>"`
+(`_desired_person`). Casdoor at v4.35.0 signs the OIDC `sub` claim from
+exactly that stored `id` column, and `AddUser` — the console's Add-user
+path, and any raw `/api/add-user` POST whose body omits `id`, which is what
+the capture prop (and any human operator) does — mints a random UUID for the
+row (`GenerateIdForNewUser` in object/user.go). A console-created person
+therefore carries a UUID subject, the formula-keyed weld misses them, and
+their first Gitea login lands in the `/user/link_account` dead loop. Box
+receipts from the walkthrough fix: the prop row's stored id read
+`30e1fee7-…` while weld rows inserted under both `<org>/<login>` and
+`<login>` missed the callback lookup the whole time — `sub` was the UUID.
+
+Two rules come out of it —
+
+- **Weld on the stored id.** `weld_casdoor_login_links` now reads
+  `coalesce(id,'')||name||email` from the casdoor `"user"` table and inserts
+  a weld row for EVERY candidate shape (stored id and the formula, deduped):
+  seeded users see one row, console users get the row that resolves their
+  first login.
+- **The id is born fixed.** `update-user` with `columns=Id` answers
+  `"The ID is immutable."` (receipted; the localized `The %s is immutable.`
+  template), so no rename lane exists — re-welding the actual subject is the
+  repair, which is exactly what the rule above provides. Creators that want
+  the formula shape (wizard seed, capture prop) must send `id` plus
+  `emailVerified: true` at add-user time; the prop's repair lane now only
+  lifts `emailVerified`.
+
+Adjacent door-fill fact from the same shoot (it belongs here, nowhere
+else): Casdoor auto-prefixes the entered username on EVERY page that already
+knows the org — the OIDC `/login/oauth/authorize` page and
+`/login/<organization>` alike — so a qualified `<org>/<user>` there submits
+`<org>/<org>/<user>` and answers `user-not-found`. Only the bare `/login`
+portal needs the qualification. Studio rule: always fill the PLAIN login
+name and never sign in at the bare portal (the casdoor lane goes to
+`/login/<org>` for the same reason).
+
+Same-shoot addendum, the entitlement half of the walkthrough: the prop row
+starts creation-only (rung K), and the two-person FileX act proves what
+happens when the gate group arrives LATE. Without `team` membership the
+person's workspace S3 key cannot write `Shared` — and the error envelope
+misleads: rclone reads the missing grant as a missing bucket, and FileX
+answers the auto-CreatedBucket with `403 AccessDenied: buckets map to filex
+storages and are created by an administrator, not over S3` (v4-pin, box
+receipted 09:42/47/52 retries every 5 min). Joining `<org>/team` in Casdoor
+is the one checkbox: the identity pass syncs the group membership on its
+next tick and the same uploads land as versions. The capture prop therefore
+joins the gate group as the FINAL seed step (after the creation-only row
+shot), and the studio's fixture lane documents the retry-wait: the vfs cache
+heals by itself, the mount needs no restart.

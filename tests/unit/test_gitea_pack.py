@@ -1264,7 +1264,10 @@ class _WeldFakes:
         *,
         container: str | None = "pg-container",
         databases: str = "openmerge_me_gitea\nopenmerge_me_casdoor",
-        roster: str = "clayton\tclayton@example.com\nnina\tnina@example.com",
+        roster: str = (
+            "openmerge-me/clayton\tclayton\tclayton@example.com\n"
+            "openmerge-me/nina\tnina\tnina@example.com"
+        ),
         linked: set[str] | None = None,
         insert_creates: bool = True,
     ) -> None:
@@ -1283,7 +1286,7 @@ class _WeldFakes:
         self.calls.append((database, sql, container_id))
         if sql.startswith("select datname"):
             return self.databases
-        if sql.startswith("select name||chr(9)"):
+        if sql.startswith("select coalesce(id, '')"):
             return self.roster
         if sql.startswith("select 1 from external_login_user"):
             external = sql.split("e.external_id='", 1)[1].split("'", 1)[0]
@@ -1313,6 +1316,56 @@ def test_weld_links_missing_identities_and_reports(monkeypatch: Any) -> None:
 
 def test_weld_all_linked_is_a_single_quiet_note(monkeypatch: Any) -> None:
     fakes = _WeldFakes(linked={"openmerge-me/clayton", "openmerge-me/nina"})
+    notes = _weld(monkeypatch, fakes)
+    assert notes == ["Casdoor identity weld: every roster identity already linked."]
+    assert not [c for c in fakes.calls if c[1].startswith("insert")]
+
+
+def test_weld_console_user_with_uuid_id_welds_both_shapes(monkeypatch: Any) -> None:
+    # ADR 0020 correction 20: Casdoor signs sub from the user row's stored
+    # id, and AddUser mints a UUID for rows created without an explicit id
+    # (the console flow the walkthrough tells). A formula-only key left
+    # such a person bouncing at /user/link_account.
+    fakes = _WeldFakes(
+        roster=(
+            "30e1fee7-ebef-4636-b2fd-f6b2e8adfd12\tdemo\tdemo@wizard.local.test\n"
+            "openmerge-me/nina\tnina\tnina@example.com"
+        ),
+        linked={"openmerge-me/nina"},
+    )
+    notes = _weld(monkeypatch, fakes)
+    assert notes == ["Welded Casdoor identities to Gitea accounts: demo."]
+    demo_inserts = [c[1] for c in fakes.calls if c[1].startswith("insert") and "demo" in c[1]]
+    assert len(demo_inserts) == 2  # uuid AND the owner/name intent row
+    assert any("30e1fee7-ebef-4636-b2fd-f6b2e8adfd12" in s for s in demo_inserts)
+    assert any("openmerge-me/demo" in s for s in demo_inserts)
+
+
+def test_weld_stale_formula_row_never_masks_the_uuid_row(monkeypatch: Any) -> None:
+    # The box state after correction 20 shipped: the pre-fix era left the
+    # formula row welded but the real (uuid) subject unlinked. `any`-style
+    # linked checks kept the person bouncing; every candidate must exist.
+    fakes = _WeldFakes(
+        roster=(
+            "30e1fee7-ebef-4636-b2fd-f6b2e8adfd12\tdemo\tdemo@wizard.local.test\n"
+            "openmerge-me/nina\tnina\tnina@example.com"
+        ),
+        linked={"openmerge-me/demo", "openmerge-me/nina"},
+    )
+    notes = _weld(monkeypatch, fakes)
+    assert notes == ["Welded Casdoor identities to Gitea accounts: demo."]
+    inserts = [c[1] for c in fakes.calls if c[1].startswith("insert")]
+    assert len(inserts) == 1 and "30e1fee7-ebef-4636-b2fd-f6b2e8adfd12" in inserts[0]
+
+
+def test_weld_console_user_linked_by_uuid_counts_as_linked(monkeypatch: Any) -> None:
+    fakes = _WeldFakes(
+        roster=(
+            "30e1fee7-ebef-4636-b2fd-f6b2e8adfd12\tdemo\tdemo@wizard.local.test\n"
+            "openmerge-me/nina\tnina\tnina@example.com"
+        ),
+        linked={"30e1fee7-ebef-4636-b2fd-f6b2e8adfd12", "openmerge-me/demo", "openmerge-me/nina"},
+    )
     notes = _weld(monkeypatch, fakes)
     assert notes == ["Casdoor identity weld: every roster identity already linked."]
     assert not [c for c in fakes.calls if c[1].startswith("insert")]

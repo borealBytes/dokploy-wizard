@@ -109,12 +109,14 @@ const stackName = String(installEnv.STACK_NAME ?? rootDomain.replace(/\./g, '-')
 async function signInAtDoor(page, actor) {
   const user = page.getByRole('textbox', { name: /username/i }).first();
   await user.waitFor({ timeout: 20000 });
-  // Org-QUALIFIED login name: on any /login surface that lacks the org
-  // context (bare /login is the built-in portal) a plain username answers
-  // user-not-found (built-in/<name>) — Casdoor's own error points at the
-  // `<organization>/<username>` form (box-measured 2026-12-11). The
-  // qualified spelling works everywhere, bounce or no bounce.
-  await user.fill(`${stackName}/${actor.login ?? String(actor.email ?? '').split('@')[0]}`);
+  // PLAIN login name, always (box matrix, 2026-12-11): Casdoor auto-prefixes
+  // the entered username on every page that already knows the org — the OIDC
+  // /login/oauth/authorize page and /login/<organization> — so a qualified
+  // "<org>/<user>" there submits "<org>/<org>/<user>" and answers
+  // user-not-found (measured on the door shots' clayton/demo matrix). Only
+  // the bare /login (built-in portal) needs qualification, and studio never
+  // signs in there: the casdoor lane goes to /login/<org> too.
+  await user.fill(actor.login ?? String(actor.email ?? '').split('@')[0]);
   await page.getByRole('textbox', { name: /password/i }).first().fill(actor.password);
   await page.locator('button:has-text("Sign In")').first().click();
 }
@@ -128,6 +130,12 @@ async function loginViaDoor(page, actor, service, seedPath, ssoButton) {
   await page.goto(serviceUrl + seedPath, { waitUntil: 'domcontentloaded' });
   if (!page.url().startsWith(baseUrl('casdoor'))) {
     if (ssoButton) {
+      // Box-measured (v2.40.1 /login): the SSO affordance can render as a
+      // plain anchor ('Sign in with Casdoor') and the SPA mounts its click
+      // handler after domcontentloaded — wait for the element before the
+      // best-effort click, or the click fires into an unhydrated link and
+      // the swallow below hides the miss (the coder-area failures).
+      await page.locator(ssoButton).first().waitFor({ timeout: 15000 }).catch(() => {});
       await page.locator(ssoButton).first().click().catch(() => {});
     }
     await page
@@ -136,27 +144,94 @@ async function loginViaDoor(page, actor, service, seedPath, ssoButton) {
   }
   if (!page.url().startsWith(baseUrl('casdoor'))) return false;
   await signInAtDoor(page, actor);
-  await page.waitForURL((url) => url.hostname === new URL(serviceUrl).hostname, { timeout: 30000 });
+  // Consent leg: an application row with a per-app consent screen holds the
+  // browser on the casdoor origin after the password step. Click ONLY when a
+  // consent button is actually visible — an unguarded click on generic form
+  // text ("Submit") re-submits the authorize form and deadlocks the bounce
+  // (measured: coder-area waitForURL timeouts when the race loses).
+  const consent = page
+    .locator('button:has-text("Allow"), button:has-text("Authorize")')
+    .first();
+  if (await consent.isVisible().catch(() => false)) {
+    await consent.click({ timeout: 3000 }).catch(() => {});
+  }
+  const svcHost = new URL(serviceUrl).hostname;
+  await page.waitForURL((url) => url.hostname === svcHost, { timeout: 30000 });
+  if (page.url().includes('callback')) {
+    // Box-measured (v2.40.1, ADR 0020's conversion trap): a password-born
+    // coder row answers the OIDC callback with 403 'Incorrect login type'
+    // and the browser PARKS on /api/v2/users/oidc/callback — hostname true,
+    // session absent. The callback page never navigates on its own, so the
+    // lane must read the body: the conversion notice is a clean FALSE (the
+    // local form lane picks the shot up — password auth still ships until
+    // the flag's two preconditions hold), and only a real redirect counts.
+    if (/login type/i.test(await page.locator('body').innerText().catch(() => ''))) {
+      return false;
+    }
+    await page
+      .waitForURL((url) => !url.pathname.includes('callback'), { timeout: 20000 })
+      .catch(() => {});
+  }
   return true;
 }
 
+// Box-measured (upload-office-seed.mjs, the same box): a fresh FileX account
+// gets a first-run tour (.fe-tour, aria-modal) that intercepts every pointer
+// event until dismissed — with the studio's per-shot clean context that would
+// block EVERY filex shot. Walk it away through its own controls (Escape last).
+async function dismissFirstRunTour(page) {
+  for (let i = 0; i < 8; i++) {
+    const tour = page.locator('.fe-tour');
+    if ((await tour.count()) === 0 || !(await tour.first().isVisible().catch(() => false))) return;
+    const btn = tour
+      .first()
+      .locator('button')
+      .filter({ hasText: /skip|finish|got it|done|next|close|跳过|完成|下一步/i })
+      .first();
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click().catch(() => {});
+    } else {
+      await page.keyboard.press('Escape').catch(() => {});
+    }
+    await page.waitForTimeout(600);
+  }
+}
+
 const loginFunctions = {
-  dokploy: async (page, credentials) => {
-    // Box-measured (v0.31.4): the sign-in form is served at '/' itself;
+  dokploy: async (page, credentials) => {    // Box-measured (v0.31.4): the sign-in form is served at '/' itself;
     // '/login' is a hard 404 page. Submitting lands on /dashboard/home —
     // waiting for the dashboard (and the Projects nav item) is the fail-closed
     // proof the session cookie is honoured (a '/' capture at that instant is
     // still the anonymous form — caught in vision review).
     await page.goto(baseUrl('dokploy') + '/', { waitUntil: 'domcontentloaded' });
-    await page.getByLabel(/email/i).first().waitFor({ timeout: 45000 });
-    await page.getByLabel(/email/i).first().fill(credentials.email);
-    await page.getByLabel(/password/i).first().fill(credentials.password);
+    // Box-measured (v0.31.11): the form inputs carry name=email /
+    // name=password and NO accessible label (aria-label null; the snapshot
+    // "Email" name is the placeholder fallback, which getByLabel does not
+    // match) — the attribute selectors are the honest lane. The form is
+    // ALSO re-mounted after hydration (measured: the immediate fill loses
+    // its value to the re-render, the submit answers with empty creds, and
+    // the lane dies at waitForURL /dashboard), so the lane settles, fills,
+    // and VERIFIES the value back before clicking.
+    const email = page.locator('input[name="email"]').first();
+    await email.waitFor({ state: 'attached', timeout: 45000 });
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+    await page.waitForTimeout(800);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await email.fill(credentials.email);
+      await page.locator('input[name="password"]').first().fill(credentials.password);
+      const filled = await email.inputValue();
+      if (filled === credentials.email) break;
+      await page.waitForTimeout(600);
+    }
     await page.locator('button:has-text("Login"), button[type=submit]').first().click();
     await page.waitForURL((url) => url.pathname.startsWith('/dashboard'), { timeout: 30000 });
     await page.waitForSelector('text=/Projects/i', { timeout: 45000 });
   },
   coder: async (page, credentials) => {
-    if (frontDoor && (await loginViaDoor(page, credentials, 'coder', '/login', 'button:has-text("OIDC"), a:has-text("OIDC")'))) {
+    // Box-measured (v2.40.1 under the door): the single option renders the
+    // label from CODER_OIDC_SIGN_IN_TEXT — "Sign in with Casdoor" — not the
+    // generic "OIDC" the earlier draft guessed.
+    if (frontDoor && (await loginViaDoor(page, credentials, 'coder', '/login', 'button:has-text("Casdoor"), a:has-text("Casdoor")'))) {
       return;
     }
     await page.goto(baseUrl('coder') + '/login', { waitUntil: 'domcontentloaded' });
@@ -169,10 +244,30 @@ const loginFunctions = {
   gitea: async (page, credentials) => {
     // Under the door /user/login 302s straight to /user/oauth2/casdoor
     // (built-in single-provider auto-login — the passkey button removal is
-    // what unblocks it, ADR 0020); the weld means the return lands on the
-    // dashboard, never /user/link_account (correction 14).
-    if (frontDoor && (await loginViaDoor(page, credentials, 'gitea', '/user/login'))) {
-      return;
+    // what unblocks it, ADR 0020). The return lands on the dashboard when
+    // the identity weld exists (correction 14): the external_login_user row
+    // IS the identity. A person created at the console (or the prop) waits
+    // for the identity timer's weld tick, and inside that window the
+    // callback lands on /user/link_account — so wait the cadence out and
+    // retry rather than photograph the dead loop (correction 20 era lane).
+    if (frontDoor) {
+      let bounced = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        bounced = await loginViaDoor(page, credentials, 'gitea', '/user/login');
+        if (!bounced) {
+          break; // no door bounce at all: fall to the local form lane
+        }
+        if (!page.url().includes('/user/link_account')) {
+          return;
+        }
+        await page.context().clearCookies();
+        await page.waitForTimeout(45000);
+      }
+      if (bounced) {
+        throw new Error(
+          "gitea door login kept landing on /user/link_account (identity weld tick never arrived)",
+        );
+      }
     }
     await page.goto(baseUrl('gitea') + '/user/login', { waitUntil: 'domcontentloaded' });
     // Box-measured (28.4.0): the login fields are #user_name/#password and the
@@ -189,6 +284,7 @@ const loginFunctions = {
     // Under the door the login page starts the OIDC flow itself
     // (FILEX_OIDC_AUTO_REDIRECT — a client-side bounce).
     if (frontDoor && (await loginViaDoor(page, credentials, 'filex', '/admin/login'))) {
+      await dismissFirstRunTour(page);
       return;
     }
     await page.goto(baseUrl('filex') + '/admin/login', { waitUntil: 'domcontentloaded' });
@@ -199,6 +295,7 @@ const loginFunctions = {
     await page.locator('input[name="password"]').fill(credentials.password);
     await page.locator('button').filter({ hasText: /sign in|log ?in/i }).first().click();
     await page.waitForURL((url) => !url.pathname.startsWith('/admin/login'), { timeout: 20000 });
+    await dismissFirstRunTour(page);
   },
   litellm: async (page, credentials) => {
     // Under the door the UI login offers the Casdoor option; the bounce
@@ -261,8 +358,13 @@ const loginFunctions = {
     await page.waitForURL((url) => !url.pathname.startsWith('/sign_in'), { timeout: 20000 });
   },
   casdoor: async (page, credentials) => {
-    // The door's own session: sign at the form, land on the portal.
-    await page.goto(baseUrl('casdoor') + '/login', { waitUntil: 'domcontentloaded' });
+    // The door's own session: sign at the ORG-SCOPED form (bare /login is
+    // the built-in portal: it needs <org>/<username> and misleads the shot
+    // — the door's human entry point is /login/<organization>, ADR 0020
+    // correction 19), land on the portal.
+    await page.goto(baseUrl('casdoor') + `/login/${stackName}`, {
+      waitUntil: 'domcontentloaded',
+    });
     await signInAtDoor(page, credentials);
     await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 });
   },
@@ -399,7 +501,16 @@ async function runShot(browser, shot, credentials) {
       if (shot.service && loginFunctions[shot.service] && !shot.noAuth) {
         // Best-effort auth: storage state may already carry the session.
         // `noAuth` login-page shots must stay anonymous to show the form.
-        await loginFunctions[shot.service](page, actor).catch(() => {});
+        // The failure is LOUD (never fatal): a login lane that dies is the
+        // only explanation for the "still on /login" verdict downstream, and
+        // silent swallows cost a full shoot round-trip to diagnose (measured
+        // across the door-era reshoots).
+        await loginFunctions[shot.service](page, actor).catch((error) => {
+          console.warn(
+            `[capture] login lane '${shot.service}' failed: ` +
+              String(error && (error.message ?? error)).split("\n")[0].slice(0, 180),
+          );
+        });
         // SPA settle: React UIs finish wiring the session (cookies, token
         // exchange) after the redirect; capturing before that can bounce the
         // first deep link back to the login screen (measured on LiteLLM).

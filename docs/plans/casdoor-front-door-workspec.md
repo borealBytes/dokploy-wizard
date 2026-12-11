@@ -610,3 +610,21 @@ ships):**
 | jwtauth scope | does team-binding fire on browser SSO sessions at v1.83.14, or API-JWT calls only | **DEFERRED** — at the free tier the lane cannot arm without a `LITELLM_LICENSE` (correction 17); the claim-named team row keeps the pair warm for the flip |
 | group API | `/api/update-group?id=<org>/<name>` accepts the live-row-echoed body like org/app updates (columns trap) | **PASS (2026-12-11, pass 6)** — all three group rows read back status ok with displayNames ('FileX Shared Folder', 'Gitea Access', 'LiteLLM APIs') and the full three-person rosters |
 | LiteLLM team | `<org>/litellm` row present after shared-core pass; models = live roster; alias drift converges | **PASSING since pass 5** — "Created LiteLLM team 'openmerge-me/litellm' (LiteLLM APIs)" receipted in the install notes; `team/list` re-confirmed against the pass-6 install |
+
+**§K/§H addendum (2026-12-11, walkthrough shoot):** the §K table's weld
+assumption held only for seed-created people — ADR 0020 correction 20 shows
+the OIDC `sub` rides the stored user `id`, which `AddUser` UUIDs for
+console-born rows, and the id cannot be renamed afterwards ("The ID is
+immutable."). The weld lane therefore keys on the stored id column and
+welds every candidate shape (uuid + formula), the capture prop pins `id` +
+`emailVerified` at creation with an emailVerified-only repair for stale
+rows, and the studio's door lanes fill the PLAIN login name everywhere
+(the org-known pages auto-prefix — correction 20's door-fill note). The
+shoot re-built its fixtures after the pass-6 rebuild wiped storage:
+shared-act.txt v1/v2 through the two persons' FUSE mounts (the demo
+workspace's mount lane lands minutes after boot — mtime-probe, don't
+panic; and v2 only lands once demo holds the `team` gate group — ADR 0020
+correction 20's addendum: the vfs cache retries every 5 min and heals by
+itself), and the .docx seeded through `upload-office-seed.mjs`, whose login
+now races the client-side FileX→door bounce (sampling visible DOM at
+domcontentloaded sees the pre-bounce page).

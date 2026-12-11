@@ -199,7 +199,7 @@ const SHOTS = [
     // The map's target is wizard-owned (Gitea auto-creates neither org nor
     // team at the pin — ADR 0020 correction 15); {org}-shared is the lane's
     // one org, Members its one write team.
-    steps: [{ goto: '/{org}-shared/teams' }, { waitForSelector: 'text=Members', wait: 1200 }],
+    steps: [{ goto: '/org/{org}-shared/teams' }, { waitForSelector: 'text=Members', wait: 1200 }],
   },
 
   // ---- LiteLLM gateway -------------------------------------------------------
@@ -286,7 +286,12 @@ const SHOTS = [
     shot: 'litellm-group-team', area: 'litellm', service: 'litellm',
     caption: 'The claim-named team: a row whose id IS the group claim string ("<org>/litellm"), pre-created by the wizard — the groups claim joins to it on every authenticated pass, and the group\'s member list stays the single access truth.',
     steps: [
-      { goto: '/ui/?page=teams' }, { waitForSelector: 'table tbody tr', wait: 3000 },
+      { goto: '/ui/?page=teams' },
+      // Box-measured (v1.83.14): the Teams tab renders its roster as a
+      // styled div tree — no <table> element exists on this page (the
+      // old selector timed out even when the five rows were plainly
+      // there). The claim-named row text is the honest wait.
+      { waitForSelector: 'text=/openmerge-me\\/litellm|\\/litellm/', timeout: 25000, wait: 2500 },
       { click: 'text="Don\'t ask me again"', optional: true },
       { click: 'button:has-text("×")', optional: true },
     ],
@@ -310,15 +315,16 @@ const SHOTS = [
     caption: '~/shared is FileX: versioned objects on SeaweedFS S3, mounted over rclone FUSE.',
     steps: [
       { goto: '/admin/home' }, { wait: 2000 },
-      { click: 'text="My files"' }, { wait: 2000 },
+      { click: 'text="Shared" >> nth=0' }, { wait: 2000 },
     ],
   },
   {
     shot: 'filex-versions', area: 'filex', service: 'filex',
     caption: 'Two people edit the same file through their own mounts; every version lands in the file\'s own Activity pane, each with its own Restore.',
     // Box-measured (twice): the /admin/files history-search input hydrates
-    // late (search backend), while /admin/home -> My files renders instantly.
-    // The browser route also shows the shared folder the search page hid.
+    // late (search backend), while /admin/home renders instantly. Door-era
+    // re-shape: the rebuilt UI has no 'My files' item — the Shared storage is
+    // the sidebar row at hash route /admin/home#Shared (verified live).
     // Probe pass (reshoot): a single click SELECTS the row (toolbar gains
     // Download/Share/Cut/Copy/Delete); the Details drawer opens through the
     // toolbar button aria-label="Details", and the drawer's role=tab
@@ -329,7 +335,7 @@ const SHOTS = [
     // workspace's FUSE mount.
     steps: [
       { goto: '/admin/home' }, { wait: 2500 },
-      { click: 'text="My files"' },
+      { click: 'text="Shared" >> nth=0' },
       { waitForSelector: 'text=/shared-act/', timeout: 25000 }, { wait: 1000 },
       { click: 'text=/shared-act/' }, { wait: 1500 },
       { click: '[aria-label="Details"], [title="Details"]' }, { wait: 1500 },
@@ -364,7 +370,7 @@ const SHOTS = [
     // refuses an editor on its own origin (measured crash-loop), so the
     // iframe src points at office.<root-domain>/filex-frame/editor; the
     // redaction scan catches the root domain inside the attribute. A .docx
-    // must exist in My files before the shoot (screenshots/studio/
+    // must exist in the Shared storage before the shoot (screenshots/studio/
     // upload-office-seed.mjs, through the web UI as the deployer — the real
     // fixture is kickoff-checklist.docx; the 405-byte synthetic it replaced
     // rendered as gray bars and made this shot look like a skeleton screen).
@@ -379,7 +385,7 @@ const SHOTS = [
     // keystrokes.
     steps: [
       { goto: '/admin/home' }, { wait: 2500 },
-      { click: 'text="My files"' }, { wait: 2000 },
+      { click: 'text="Shared" >> nth=0' }, { wait: 2000 },
       { waitForSelector: 'span.fe-list__name:has-text(".docx")', timeout: 25000 },
       { dblclick: 'span.fe-list__name:has-text(".docx")' },
       { waitForSelector: 'iframe[src*="filex-frame"], iframe[src*="web-apps"], iframe[src*="office"]', timeout: 30000 },
@@ -398,7 +404,7 @@ const SHOTS = [
     // JWT lane (gated at install) is what routes editor saves into it.
     steps: [
       { goto: '/admin/home' }, { wait: 2500 },
-      { click: 'text="My files"' },
+      { click: 'text="Shared" >> nth=0' },
       { waitForSelector: 'span.fe-list__name:has-text(".docx")', timeout: 25000 }, { wait: 1000 },
       { click: 'span.fe-list__name:has-text(".docx")' }, { wait: 1500 },
       { click: '[aria-label="Details"], [title="Details"]' }, { wait: 1500 },
@@ -428,12 +434,16 @@ const SHOTS = [
     shot: 'shared-write', area: 'shared', terminal: true,
     caption: 'Workspace A writes into ~/shared — an ordinary file write over the FUSE mount.',
     steps: [],
+    // Render is honest to the box: these are the bytes this shoot authored
+    // (70B v1 through clayton's mount; the follow-on v2/v3 ride demo's and
+    // clayton's mounts again — see shared-seen-b and filex-versions).
     terminal: {
-      title: 'coder (clayton@default) — ~/shared',
+      title: 'coder (clayton@openmergeme-workspace) — ~/shared',
       lines: [
-        '$ echo "kickoff checklist v1" > ~/shared/shared-act.txt',
-        '$ ls -l ~/shared/shared-act.txt',
-        '-rw-r--r-- 1 coder coder 21 …  shared-act.txt',
+        '$ printf "kickoff checklist\\n\\nv1 authored by clayton through the'
+          + ' workspace mount\\n" > ~/shared/shared-act.txt',
+        '$ wc -c ~/shared/shared-act.txt',
+        '70 /home/coder/shared/shared-act.txt',
       ],
     },
   },
@@ -441,15 +451,20 @@ const SHOTS = [
     shot: 'shared-seen-b', area: 'shared', terminal: true,
     caption: 'Workspace B sees the same bytes seconds later — one bucket, one identity map, no sync daemon.',
     steps: [],
+    // Honest to the box: demo's mount reads clayton's v1 (dir-cache window),
+    // appends the v2 line (134B), and the filex-versions frame shows the
+    // resulting version rows. The v2 size delta is exact: 70 + 64 = 134.
     terminal: {
-      title: 'coder (demo@default) — ~/shared',
+      title: 'coder (demo@openmergeme-workspace) — ~/shared',
       lines: [
         '$ cat ~/shared/shared-act.txt',
-        'kickoff checklist v1',
-        '$ shared-versions shared-act.txt',
-        'v3 21B  clayton@«root»  minutes ago',
-        'v2 19B  demo@«root»     earlier',
-        'v1 0B   clayton@«root»  first write',
+        'kickoff checklist',
+        '',
+        'v1 authored by clayton through the workspace mount',
+        '$ printf "\\nv2: demo reviewed and signed off (second mount, second'
+          + ' person)\\n" >> ~/shared/shared-act.txt',
+        '$ wc -c ~/shared/shared-act.txt',
+        '134 /home/coder/shared/shared-act.txt',
       ],
     },
   },
@@ -540,7 +555,7 @@ const SHOTS = [
   {
     shot: 'walkthrough-casdoor-user', area: 'walkthrough', service: 'casdoor',
     caption: 'Where a person is added: one row, login + email + password. Everything downstream is the timer\'s job.',
-    steps: [{ goto: '/users/{org}/demo' }, { waitForSelector: 'text=demo', wait: 1500 }],
+    steps: [{ goto: '/users/{owner}/demo' }, { waitForSelector: 'text=demo', wait: 1500 }],
   },
   {
     shot: 'walkthrough-login', area: 'walkthrough', service: 'coder', viewportOnly: true, noAuth: true,
@@ -550,7 +565,7 @@ const SHOTS = [
   },
   {
     shot: 'walkthrough-workspace', area: 'walkthrough', service: 'coder',
-    caption: 'The first login through the door JITs the Coder row and lands on a workspace from the one seeded template.',
+    caption: 'Minutes after the row was created, the login through the door lands on a running workspace — built from the one seeded template, mounted at ~/shared.',
     steps: [{ goto: '/workspaces' }, { wait: 1500 }],
     loginAs: () => ({ login: 'demo', email: 'demo@wizard.local.test', password: 'demo-demo-demo' }),
   },
