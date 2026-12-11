@@ -163,8 +163,9 @@ async function loginViaDoor(page, actor, service, seedPath, ssoButton) {
     // and the browser PARKS on /api/v2/users/oidc/callback — hostname true,
     // session absent. The callback page never navigates on its own, so the
     // lane must read the body: the conversion notice is a clean FALSE (the
-    // local form lane picks the shot up — password auth still ships until
-    // the flag's two preconditions hold), and only a real redirect counts.
+    // pre-door local-form lanes pick the shot up; the front-door coder lane
+    // FAILS on it since correction 21 — no silent fallback), and only a
+    // real redirect counts.
     if (/login type/i.test(await page.locator('body').innerText().catch(() => ''))) {
       return false;
     }
@@ -230,9 +231,21 @@ const loginFunctions = {
   coder: async (page, credentials) => {
     // Box-measured (v2.40.1 under the door): the single option renders the
     // label from CODER_OIDC_SIGN_IN_TEXT — "Sign in with Casdoor" — not the
-    // generic "OIDC" the earlier draft guessed.
-    if (frontDoor && (await loginViaDoor(page, credentials, 'coder', '/login', 'button:has-text("Casdoor"), a:has-text("Casdoor")'))) {
-      return;
+    // generic "OIDC" the earlier draft guessed. ADR 0020 correction 21: the
+    // password fallback below is a PRE-DOOR lane only. Under the front door
+    // a failed door sign-in is a FAILURE, not a shot — the silent fallback
+    // is what photographed the un-converted login page for weeks and called
+    // it green (the coder pass converts the rows and ships the flag itself
+    // now; there is no reason left to ever accept the form here).
+    if (frontDoor) {
+      if (await loginViaDoor(page, credentials, 'coder', '/login', 'button:has-text("Casdoor"), a:has-text("Casdoor")')) {
+        return;
+      }
+      throw new Error(
+        'coder: door sign-in failed under CASDOOR_FRONT_DOOR=1 — refusing the ' +
+          'password fallback (ADR 0020 correction 21: the flag and the row ' +
+          'conversion must ship; check the coder pass notes)',
+      );
     }
     await page.goto(baseUrl('coder') + '/login', { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="email"]').waitFor({ timeout: 15000 });

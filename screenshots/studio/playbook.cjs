@@ -83,7 +83,7 @@ const SHOTS = [
   // ---- Coder workspaces ----------------------------------------------------
   {
     shot: 'coder-login', area: 'coder', service: 'coder', viewportOnly: true, noAuth: true,
-    caption: 'Coder login under the front door — the one option is Casdoor, the same identity as every other surface (flag off, the local form stands here instead).',
+    caption: 'Coder login under the front door — the one option is Casdoor, the same identity as every other surface (roster rows login-type-converted, CODER_DISABLE_PASSWORD_AUTH welded — the local form cannot come back, ADR 0020 correction 21).',
     steps: [{ goto: '/login' }, { wait: 1200 }],
   },
   {

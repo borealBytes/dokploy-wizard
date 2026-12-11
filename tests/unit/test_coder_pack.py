@@ -5773,6 +5773,36 @@ def test_refresh_coder_token_login_type_mirrors_the_live_row(
     assert load_coder_wizard_token(tmp_path).owner_login_type == "password"
 
 
+def test_wait_for_password_door_welded_rides_the_roll_and_times_out_honestly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The shipping-pass race (box-measured on the first correction-21
+    # deploy): the old task answers enabled=true mid-roll; the wait returns
+    # only when the capability door itself flips, and raises rather than
+    # letting the pass build on a half-welded server.
+    answers = iter([True, True, False])
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: next(answers)
+    )
+    slept: list[float] = []
+    monkeypatch.setattr(coder_module.time, "sleep", lambda seconds: slept.append(seconds))
+
+    coder_module._wait_for_password_door_welded("coder.example.com", attempts=5, delay_seconds=2)
+    assert slept == [2, 2]
+
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: True
+    )
+    try:
+        coder_module._wait_for_password_door_welded(
+            "coder.example.com", attempts=2, delay_seconds=1
+        )
+    except coder_module.CoderError as error:
+        assert "CODER_DISABLE_PASSWORD_AUTH" in str(error)
+    else:
+        raise AssertionError("a never-flipping capability door must raise")
+
+
 def _fake_weld(
     monkeypatch: pytest.MonkeyPatch, *, databases: str, updated: str
 ) -> list[tuple[str, str]]:
@@ -5985,6 +6015,9 @@ def test_coder_pass_converts_the_door_and_ships_the_flag_in_one_pass(
     ))
     monkeypatch.setattr(coder_module, "_convert_coder_door_login_types", fake_convert)
     monkeypatch.setattr(coder_module, "_coder_token_login_type", lambda **kwargs: "oidc")
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: False
+    )  # the shipping-pass roll is done: the server answers password.enabled=false
     monkeypatch.setattr(backend, "_sync_gitea_identities", lambda *a, **k: [])
     monkeypatch.setattr(backend, "_sync_filex_identities", lambda *a, **k: [])
     monkeypatch.setattr(backend, "_sync_litellm_identities", lambda *a, **k: [])

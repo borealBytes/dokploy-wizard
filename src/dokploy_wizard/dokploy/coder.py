@@ -660,6 +660,8 @@ class DokployCoderBackend:
                     hostname=self._hostname,
                     session_token=session_token,
                 )
+        from dokploy_wizard.casdoor.clients import CODER_DISABLE_PASSWORD_AUTH_KEY
+
         if self._wizard_token_minted or self._door_flag_owed():
             # The flag is owed the moment the render carries it (the token
             # document was minted just now and/or the conversion above
@@ -677,6 +679,14 @@ class DokployCoderBackend:
             # rest of this pass drives it through the stored token, so the
             # same bootstrap wait the fresh install rides applies here.
             _wait_for_coder_bootstrap_api_ready(self._hostname)
+            if CODER_DISABLE_PASSWORD_AUTH_KEY in self._federated_oidc_values():
+                # The compose really changed (this is the shipping pass), so
+                # Dokploy is rolling the service asynchronously — box-taught
+                # on the correction-21 deploy: the next in-container CLI lane
+                # exec'd into the dying task and died on an empty-stderr
+                # secret upsert. Do not proceed until the RUNNING server
+                # itself answers with the door welded.
+                _wait_for_password_door_welded(hostname=self._hostname)
             session_token = self._coder_session_token()
         container_name = _coder_container_name(_service_name(self._stack_name))
         if container_name is None:
@@ -1545,6 +1555,33 @@ def _wait_for_coder_bootstrap_api_ready(
                 f"Coder bootstrap API did not become ready before first-user setup (HTTP {exc.status})."
             ) from exc
     raise CoderError("Coder bootstrap API did not become ready before first-user setup.")
+
+
+def _wait_for_password_door_welded(
+    hostname: str, *, attempts: int = 60, delay_seconds: float = 3.0
+) -> None:
+    """Wait until the RUNNING server reports password login switched off.
+
+    The front-door re-apply is Dokploy-async (measured on the correction-21
+    shipping pass: the health probe still rides the old task, and the next
+    in-container CLI lane exec'd into the dying task with an empty-stderr
+    failure). `GET /users/authmethods` is the unauthenticated capability
+    door, so it doubles as the roll-completion oracle: an old task answers
+    `enabled: true`, only a task carrying CODER_DISABLE_PASSWORD_AUTH
+    answers `enabled: false` — and transient request misses during the roll
+    read as `true` and keep the wait honest. A never-flipping answer raises:
+    the lane refuses to build the rest of the pass against a half-welded
+    server.
+    """
+    for attempt in range(attempts):
+        if not _coder_password_auth_enabled(hostname=hostname):
+            return
+        if attempt < attempts - 1:
+            time.sleep(delay_seconds)
+    raise CoderError(
+        "Coder did not come back with CODER_DISABLE_PASSWORD_AUTH active; "
+        "the front-door re-apply is still rolling or the flag was rejected."
+    )
 
 
 def _yaml_quote(value: str) -> str:

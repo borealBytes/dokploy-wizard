@@ -962,3 +962,19 @@ form *visible* — the deferral errs toward the human being able to log in,
 never toward trapping them. The correction-5 sentence "convert in a browser
 once" is superseded here, its reasoning (flag-before-conversion traps the
 owner; callback-before-conversion bounces) stands.
+
+Same-deploy addendum, the race the shipping pass taught (2026-12-11): the
+first correction-21 `modify --force-phase coder` reached the re-apply, the
+compose really changed, Dokploy rolled the service asynchronously — and the
+pass died one lane later at the hermes-secrets upsert, whose in-container
+CLI exec landed on the dying task and reported an *empty* stderr
+("Unable to Coder sync secret 'hermes-model':"). `/healthz` rode the old
+task, so the bootstrap wait proved nothing about the new one. The lane now
+gates the shipping pass on the capability door itself:
+`_wait_for_password_door_welded` polls `GET /users/authmethods` until the
+RUNNING server answers `password.enabled=false` — old task true, welded
+task false, misses read as true — and raises rather than building on a
+half-welded server. The studio mirror of the same lesson: under
+`CASDOOR_FRONT_DOOR` the coder capture lane refuses the password-form
+fallback outright (that silent fallback is exactly what photographed the
+un-converted page for weeks and called it green).
