@@ -20,12 +20,13 @@ class CloudflareError(RuntimeError):
 
 
 # Tunnel-delete retry posture (see delete_tunnel): bounded, linear backoff.
-# The 15s ladder was box-measured too short on 2026-12-11: two fresh-proof
-# teardowns lost the tunnel delete to 1022 after the full 225s window —
-# Cloudflare can hold a force-killed replica's connections for minutes.
-# Six attempts on 30s steps caps the wait near 7.5 minutes; the ledger-retry
-# pass stays the last resort beyond that.
-_TUNNEL_DELETE_ATTEMPTS = 6
+# Box-measured three times on 2026-12-11 (fresh-proof teardowns): Cloudflare
+# holds a force-killed replica's connections for ~15 minutes, not the
+# seconds pass-4's note assumed — the 6x15s ladder lost twice and the 6x30s
+# ladder lost once. Ten attempts on 30s steps caps the in-pass wait near
+# 13.6 minutes (sum 30..300s); the ledger-retry pass — proven to converge
+# in under two minutes once the connections expire — stays the last resort.
+_TUNNEL_DELETE_ATTEMPTS = 10
 _TUNNEL_DELETE_BACKOFF_SECONDS = 30.0
 
 

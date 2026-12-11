@@ -188,3 +188,13 @@ its designed job both times (the residuals were the *only* failures), but a
 known-minutes-lag oracle deserves a ladder that spans it: the backoff now
 steps 30s × attempt (six attempts, ~7.5 min ceiling), and the ledger-retry
 remains the last resort, not the expected path.
+
+Same-day follow-up (third measurement, 2026-12-11): the widened 6x30s
+ladder also lost the race against a freshly force-killed cloudflared
+(812s uninstall, single 1022 residual, retry pass clean in 93s once
+expired). The expiry lag measured three independent times is ~15 minutes
+for a live replica; the ladder now spans it — ten attempts on 30s steps,
+a ~13.6-minute in-pass ceiling — with the ledger-retry pass unchanged as
+the last resort. The empirical shape stands: waits converge the race for
+natural teardowns (connections already gone), retries own it for force-
+kills.
