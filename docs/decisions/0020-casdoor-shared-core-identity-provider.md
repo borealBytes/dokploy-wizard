@@ -1012,3 +1012,20 @@ extra redeploy every pass forever). `_CoderHTTPError` messages now always
 name the status and any server detail, so the next empty-body 403
 diagnoses itself. Two regression tests pin both faces: a stale claim
 strips and self-clears, a live-confirmed weld keeps the noop.
+
+Settle addendum (2026-12-11, fourth proof pass on the reference box): the
+from-zero install finally converted, re-applied, marked the document, and
+passed the weld gate — and the door-verify still found the password form
+back. The box's own records told why: the compose update is *queued*
+async in Dokploy (standalone-compose deploys, one job per update), and the
+FIRST apply's job — packaging, still running — landed ~40 seconds after
+the welded one and re-opened the door, while Dokploy's stored content
+correctly carried the flag (DB row welded, on-disk compose one revision
+behind, running container un-welded). A single flip at the capability
+door is therefore not "shipped"; it is "shipped until the queue drains".
+The gate now holds a settle window: after the first disabled answer the
+door must stay welded for 90s straight; a flip back re-runs a deploy of
+the STORED content (bounded re-arms — the content already carries the
+flag, the repair is order, not payload) and the window restarts; a
+regress with a spent budget fails the pass loudly. Two tests pin the
+trailing-deploy survival and the spent-budget raise.

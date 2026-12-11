@@ -5831,7 +5831,9 @@ def test_wait_for_password_door_welded_rides_the_roll_and_times_out_honestly(
     slept: list[float] = []
     monkeypatch.setattr(coder_module.time, "sleep", lambda seconds: slept.append(seconds))
 
-    coder_module._wait_for_password_door_welded("coder.example.com", attempts=5, delay_seconds=2)
+    coder_module._wait_for_password_door_welded(
+        "coder.example.com", attempts=5, delay_seconds=2, settle_seconds=0
+    )
     assert slept == [2, 2]
 
     monkeypatch.setattr(
@@ -5839,12 +5841,64 @@ def test_wait_for_password_door_welded_rides_the_roll_and_times_out_honestly(
     )
     try:
         coder_module._wait_for_password_door_welded(
-            "coder.example.com", attempts=2, delay_seconds=1
+            "coder.example.com", attempts=2, delay_seconds=1, settle_seconds=0
         )
     except coder_module.CoderError as error:
         assert "CODER_DISABLE_PASSWORD_AUTH" in str(error)
     else:
         raise AssertionError("a never-flipping capability door must raise")
+
+
+def test_door_settle_survives_a_trailing_unwelded_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The fourth proof pass, box-measured: the welded deploy lands, the
+    # gate's first flip is real, and ~40s later the FIRST apply's queued
+    # deploy finishes and re-opens the door — while Dokploy's stored
+    # content already carries the flag. The wait must catch the regression,
+    # re-arm (a redeploy of the stored file), and only return once the door
+    # holds the weld through the full settle window.
+    answers = iter([True, False, False, True, False, False, False])
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: next(answers)
+    )
+    monkeypatch.setattr(coder_module.time, "sleep", lambda seconds: None)
+    rearms: list[int] = []
+
+    coder_module._wait_for_password_door_welded(
+        "coder.example.com",
+        attempts=10,
+        delay_seconds=1,
+        settle_seconds=3,
+        rearm=lambda: rearms.append(1),
+    )
+    assert rearms == [1]  # exactly one re-arm, and the hold closed the pass
+
+
+def test_door_settle_raises_when_the_rearm_budget_is_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A deploy queue that keeps landing un-welded is not something the pass
+    # may paper over: after the bounded re-arms the lane fails loudly rather
+    # than building the rest of the pass on a door that is not shut.
+    rearms: list[int] = []
+    # weld, regress, weld, regress, weld, regress, weld — never holding the
+    # settle window long enough to satisfy a third re-arm.
+    answers = iter([True, False, True, False, True, False, True])
+    monkeypatch.setattr(
+        coder_module, "_coder_password_auth_enabled", lambda **kwargs: next(answers)
+    )
+    monkeypatch.setattr(coder_module.time, "sleep", lambda seconds: None)
+    try:
+        coder_module._wait_for_password_door_welded(
+            "coder.example.com",
+            attempts=10,
+            delay_seconds=1,
+            settle_seconds=3,
+            rearm=lambda: rearms.append(1),
+            rearm_limit=2,
+        )
+    except coder_module.CoderError as error:
+        assert "re-opened after the weld" in str(error)
+    else:
+        raise AssertionError("a regressing door with a spent budget must raise")
+    assert rearms == [1, 1]
 
 
 def _fake_weld(

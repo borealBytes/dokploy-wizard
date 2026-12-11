@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -711,8 +711,14 @@ class DokployCoderBackend:
                 # on the correction-21 deploy: the next in-container CLI lane
                 # exec'd into the dying task and died on an empty-stderr
                 # secret upsert. Do not proceed until the RUNNING server
-                # itself answers with the door welded.
-                _wait_for_password_door_welded(hostname=self._hostname)
+                # itself answers with the door welded — and until the weld
+                # HOLDS through a settle window (the fourth proof pass
+                # measured a queued un-welded deploy landing ~40s late and
+                # re-opening the door behind the flag; the re-arm re-runs
+                # the stored content so the weld lands last).
+                _wait_for_password_door_welded(
+                    hostname=self._hostname, rearm=self._redeploy_coder_compose
+                )
             session_token = self._coder_session_token()
         container_name = _coder_container_name(_service_name(self._stack_name))
         if container_name is None:
@@ -1037,6 +1043,25 @@ class DokployCoderBackend:
                 ),
             ),
         )
+
+    def _redeploy_coder_compose(self) -> None:
+        """Re-run the STORED compose deploy — the door-settle re-arm.
+
+        The settle window caught a queued un-welded deploy landing after
+        the welded one; Dokploy's stored content already carries the flag,
+        so the repair is not another update but a fresh deploy job of the
+        stored file — which lands behind everything already queued.
+        """
+        locator = self._applied_locator
+        if locator is None:
+            raise CoderError("Cannot re-arm the door settle without an applied compose locator.")
+        deployment = self._client.deploy_compose(
+            compose_id=locator.compose_id,
+            title="dokploy-wizard coder door settle",
+            description="Re-deploy the stored Coder compose so the welded flag lands last",
+        )
+        if not deployment.success:
+            raise CoderError("Dokploy refused the coder door-settle redeploy.")
 
     def _clear_password_door_shipped_claim(self) -> None:
         """Drop a `shipped` claim the live server no longer honors.
@@ -1612,9 +1637,16 @@ def _wait_for_coder_bootstrap_api_ready(
 
 
 def _wait_for_password_door_welded(
-    hostname: str, *, attempts: int = 60, delay_seconds: float = 3.0
+    hostname: str,
+    *,
+    attempts: int = 60,
+    delay_seconds: float = 3.0,
+    settle_seconds: float = 90.0,
+    rearm: Callable[[], None] | None = None,
+    rearm_limit: int = 3,
 ) -> None:
-    """Wait until the RUNNING server reports password login switched off.
+    """Wait until the RUNNING server reports password login switched off —
+    and keeps reporting it through a settle window.
 
     The front-door re-apply is Dokploy-async (measured on the correction-21
     shipping pass: the health probe still rides the old task, and the next
@@ -1626,12 +1658,39 @@ def _wait_for_password_door_welded(
     read as `true` and keep the wait honest. A never-flipping answer raises:
     the lane refuses to build the rest of the pass against a half-welded
     server.
+
+    A single flip is NOT the end of the story (the fourth `proof --fresh`
+    pass, box-measured): every compose update enqueues its own deploy job,
+    and an EARLIER job — the un-welded first apply, still packaging — can
+    land AFTER the welded one and silently re-open the door ~40 seconds
+    into the pass, while the stored content (Dokploy's DB) correctly
+    carries the flag. So after first seeing the weld the wait holds a
+    settle window: a flip back to `enabled` re-arms (a redeploy of the
+    stored content, bounded), and the door must stay welded for
+    `settle_seconds` straight before the pass may build on it.
     """
-    for attempt in range(attempts):
-        if not _coder_password_auth_enabled(hostname=hostname):
-            return
-        if attempt < attempts - 1:
-            time.sleep(delay_seconds)
+    rearms = 0
+    settle_needed = max(1, int(settle_seconds // max(delay_seconds, 0.001)))
+    settle_streak = 0
+    for _ in range(attempts * (rearm_limit + 2)):
+        enabled = _coder_password_auth_enabled(hostname=hostname)
+        if not enabled:
+            settle_streak += 1
+            if settle_streak >= settle_needed:
+                return  # welded and holding
+        elif settle_streak:
+            # The weld regressed: a queued un-welded deploy landed on top.
+            if rearm is None or rearms >= rearm_limit:
+                raise CoderError(
+                    "The password door re-opened after the weld — queued Dokploy "
+                    "deploys are outracing the flag"
+                    + (", and the re-arm budget is spent" if rearm is not None else "")
+                    + "."
+                )
+            rearms += 1
+            settle_streak = 0
+            rearm()
+        time.sleep(delay_seconds)
     raise CoderError(
         "Coder did not come back with CODER_DISABLE_PASSWORD_AUTH active; "
         "the front-door re-apply is still rolling or the flag was rejected."
