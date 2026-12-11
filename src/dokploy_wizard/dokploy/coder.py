@@ -723,6 +723,12 @@ class DokployCoderBackend:
                     # admin password, SSH key). The *_SENTINEL__ markers stay
                     # unmapped (same guard trick).
                     "__DOKPLOY_WIZARD_GITEA_INTERNAL_URL__": self._gitea_internal_url(),
+                    # Correction 13: the tea/git-credential half of the lane
+                    # belongs on the PUBLIC hostname — the compose DNS name
+                    # is a plain http hop the credential store and tea's
+                    # https config can't speak, and a workspace clone over
+                    # the tunnel answers the public host.
+                    "__DOKPLOY_WIZARD_GITEA_PUBLIC_HOST__": self._gitea_hostname,
                     "__DOKPLOY_WIZARD_GITEA_PROVISIONER_TOKEN__": _shell_double_quote_escape(
                         gitea_provisioner.token
                         if (gitea_provisioner := self._gitea_provisioner_state())

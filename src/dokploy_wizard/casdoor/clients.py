@@ -209,9 +209,13 @@ _FILEX_OIDC_LOGOUT = "local"
 # consumed by the built login page through the discovery endpoint
 # (discovery_endpoints/ui_discovery_endpoints.py:24) — with it true the page
 # client-side redirects /ui/login to /sso/key/generate and the
-# username/password form never renders. The claim pair matches the app's own
-# tokenFields (seed.py): `name` carries the login, `email` the address the
-# align lane upserted the LiteLLM row under.
+# username/password form never renders. The claim pair matches what the
+# userinfo endpoint ACTUALLY answers once the app's tokenFields whitelist is
+# spelled the way Casdoor reads it (correction 13: Go field names, title
+# case): `preferred_username` carries the login, `email` the address the
+# align lane upserted the LiteLLM row under. The OIDC `name` claim is the
+# DISPLAY name at this pin (Userinfo in user.go), so pointing the user-id at
+# `name` adopted nobody and minted an empty-user_id viewer.
 LITELLM_GENERIC_AUTHORIZE_KEY = "GENERIC_AUTHORIZATION_ENDPOINT"
 LITELLM_GENERIC_TOKEN_KEY = "GENERIC_TOKEN_ENDPOINT"
 LITELLM_GENERIC_USERINFO_KEY = "GENERIC_USERINFO_ENDPOINT"
@@ -238,7 +242,7 @@ LITELLM_SSO_ENV_ORDER: tuple[str, ...] = (
     LITELLM_AUTO_REDIRECT_KEY,
 )
 _LITELLM_GENERIC_SCOPE = "openid profile email"
-_LITELLM_GENERIC_USER_ID_CLAIM = "name"
+_LITELLM_GENERIC_USER_ID_CLAIM = "preferred_username"
 _LITELLM_GENERIC_EMAIL_CLAIM = "email"
 
 # Fixed values (docs-measured, Dec 2026). Coder's scope list is
@@ -334,8 +338,9 @@ def federated_surface_values(
         # changes need `filex settings reseed` + restart, which compose
         # redeploys do anyway. `local` stays in the driver list (break-glass
         # doctrine). TRUST_EMAIL is deliberate: our own IdP's id_token
-        # carries no email_verified claim (tokenFields are name/email/
-        # groups), and every address it speaks was wizard-seeded — exactly
+        # carries no email_verified claim (the id_token is the JWT-full
+        # lane; the userinfo whitelist is Name/Email/Groups), and every
+        # address it speaks was wizard-seeded — exactly
         # the provider the docs say may be trusted. LOGOUT=local keeps the
         # IdP session on sign-out (the app row carries no post-logout
         # redirect yet; the IdP stays single-click for the other surfaces).
@@ -356,8 +361,9 @@ def federated_surface_values(
         # LiteLLM's generic-OIDC lane (ADR 0018, workspec §G.5; env spellings
         # measured in-container at v1.83.14-stable): explicit endpoints (no
         # discovery fetch at boot needed), PKCE on (Casdoor answers S256 —
-        # the same exchange the coder hop rides), and the claim pair our own
-        # tokenFields answer: `name` carries the login, `email` the address
+        # the same exchange the coder hop rides), and the claim pair the
+        # userinfo endpoint answers under our tokenFields whitelist:
+        # `preferred_username` carries the login, `email` the address
         # the align lane upserted the row under, so the SSO login ADOPTS that
         # row instead of minting a duplicate. The row's own existence is the
         # opt-in: seed_config emits it under LITELLM_SSO_ENABLED or — ADR

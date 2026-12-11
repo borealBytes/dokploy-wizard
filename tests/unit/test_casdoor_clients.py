@@ -283,7 +283,8 @@ def test_litellm_generic_oidc_block_ships_for_its_row(tmp_path: Path) -> None:
     # ADR 0020 directive: LiteLLM's login rides the door too. The row's own
     # existence is the opt-in (seed_config emits it under LITELLM_SSO_ENABLED
     # or the door), the endpoints are the measured Casdoor spellings, and the
-    # claim pair answers our tokenFields (name=login, email=address).
+    # claim pair answers the userinfo whitelist (preferred_username=login,
+    # email=address; correction 13).
     from dokploy_wizard.casdoor.clients import LITELLM_SSO_ENV_ORDER
 
     _seed(tmp_path, _record("litellm", client_id="lcid", client_secret="lcsec"))
@@ -301,7 +302,7 @@ def test_litellm_generic_oidc_block_ships_for_its_row(tmp_path: Path) -> None:
     assert values["GENERIC_CLIENT_SECRET"] == "lcsec"
     assert values["GENERIC_CLIENT_USE_PKCE"] == "true"
     assert values["GENERIC_SCOPE"] == "openid profile email"
-    assert values["GENERIC_USER_ID_ATTRIBUTE"] == "name"
+    assert values["GENERIC_USER_ID_ATTRIBUTE"] == "preferred_username"
     assert values["GENERIC_USER_EMAIL_ATTRIBUTE"] == "email"
     assert values["PROXY_BASE_URL"] == "https://litellm.example.com"
     # Door-off selective opt-in keeps the username/password form alongside

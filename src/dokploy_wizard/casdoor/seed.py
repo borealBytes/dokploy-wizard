@@ -266,7 +266,13 @@ def desired_application(
         "grantTypes": ["authorization_code", "refresh_token"],
         "responseTypes": ["code"],
         "tokenFormat": "JWT",
-        "tokenFields": ["name", "email", "groups"],
+        # The userinfo whitelist is Go-field-name matched, case-SENSITIVE
+        # (user.go GetUserInfo at the pin: allowed("Name"), allowed("Email"),
+        # allowed("Groups")). A lowercase list whitelist-matches NOTHING and
+        # silently strips the userinfo response to sub/iss/aud — the box ate
+        # that as an empty LiteLLM user_id and a viewer-role ghost row
+        # (correction 13). Title case is the contract.
+        "tokenFields": ["Name", "Email", "Groups"],
         # S-5 at its measured home: signup lives on the application in v4 —
         # self-signup OFF, the wizard's lanes are the only door.
         "enableSignUp": False,

@@ -517,7 +517,7 @@ def test_first_seed_pass_creates_organization_admin_clients_and_providers() -> N
     assert app["grantTypes"] == ["authorization_code", "refresh_token"]
     assert app["responseTypes"] == ["code"]
     assert app["tokenFormat"] == "JWT"
-    assert app["tokenFields"] == ["name", "email", "groups"]
+    assert app["tokenFields"] == ["Name", "Email", "Groups"]
     # S-5 at its measured home: self-signup OFF on the application row.
     assert app["enableSignUp"] is False
     assert app["disableSelfSignup"] is True
@@ -1434,7 +1434,7 @@ def test_front_door_row_fields_reach_a_pre_door_row_even_when_redirects_match() 
         "grantTypes": ["authorization_code", "refresh_token"],
         "responseTypes": ["code"],
         "tokenFormat": "JWT",
-        "tokenFields": ["name", "email", "groups"],
+        "tokenFields": ["Name", "Email", "Groups"],
         "homepageUrl": "https://auth.example.com",  # bare origin, pre-door
         "enableSignUp": True,
         "disableSelfSignup": False,

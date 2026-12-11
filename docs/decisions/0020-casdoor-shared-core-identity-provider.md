@@ -664,3 +664,31 @@ Convergence pin: the drift probe's dry-run Access reconcile can now answer
 `"applied"` — meaning a teardown is pending — and the preserved-phase
 validator treats exactly that as drift, resuming the one phase. Without the
 rule, correction 12's own gates would never come out on a same-code modify.
+
+### Correction 13: the userinfo whitelist is case-sensitive Go field names — the door's claim pair was stripped to nothing
+
+The operator's first real LiteLLM login rode the door but landed as `role=
+internal_user_viewer, user_id=unknown`, and the DB gained a fifth row with
+an empty user_id — the license wall, touched by the wizard's own smoke.
+Reading Casdoor's `GetUserInfo` at the pin explained it: the response is
+whitelisted by `application.tokenFields` with **case-sensitive Go field
+names** — `"Name"`, `"Email"`, `"Groups"`. The seed shipped lowercase, so
+the whitelist matched nothing and the userinfo answered bare `sub/iss/aud`.
+Worse, the OIDC `name` claim is the DISPLAY name at this pin; the login
+travels as `preferred_username`. So LiteLLM read an empty user-id, adopted
+nobody, and minted a viewer ghost. Three changes land together:
+
+- seed tokenFields → `["Name","Email","Groups"]` (the existing config-drift
+  fixpoint propagates it to live app rows — no reseed ceremony);
+- the LiteLLM claim pair → `preferred_username` + `email`;
+- the workspace tea lane moves to the PUBLIC hostname (the compose DNS name
+  produced `url: https://openmerge-me-gitea`, a hop that speaks neither TLS
+  nor the credential store's key), and the duplicate-name mint now replaces
+  on **400** — the username-scoped door's actual answer at Gitea 28.4, not
+  the 409 the gitea phase documents.
+
+Also measured on the way: writing junk into `application.scopes` turns
+authorize itself into "Invalid scope" — the column validates the OIDC
+scope-words and empty means the standard set. The seed does not send
+`scopes` and never should. Coder never broke because it reads the full
+`JWT`-format id_token, where tokenFields play no role.

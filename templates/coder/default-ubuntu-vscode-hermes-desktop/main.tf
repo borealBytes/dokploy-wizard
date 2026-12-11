@@ -1187,6 +1187,7 @@ HELPER
     # workspace down: the whole lane runs in the background and every failure
     # logs and exits.
     DOKPLOY_WIZARD_GITEA_URL="__DOKPLOY_WIZARD_GITEA_INTERNAL_URL__"
+    DOKPLOY_WIZARD_GITEA_PUBLIC_HOST="__DOKPLOY_WIZARD_GITEA_PUBLIC_HOST__"
     # *_SENTINEL__ markers stay out of the replacement map (same trick as the
     # issuer and FileX guards).
     DOKPLOY_WIZARD_GITEA_URL_SENTINEL="__DOKPLOY_WIZARD_GITEA_INTERNAL_URL_SENTINEL__"
@@ -1199,6 +1200,7 @@ HELPER
        [ "$DOKPLOY_WIZARD_GITEA_PROVISIONER_TOKEN" != \
          "$DOKPLOY_WIZARD_GITEA_PROVISIONER_SENTINEL" ]; then
       export DOKPLOY_GT_URL="$DOKPLOY_WIZARD_GITEA_URL"
+      export DOKPLOY_GT_PUBLIC_HOST="$DOKPLOY_WIZARD_GITEA_PUBLIC_HOST"
       export DOKPLOY_GT_TOKEN="$DOKPLOY_WIZARD_GITEA_PROVISIONER_TOKEN"
       export DOKPLOY_GT_LOGIN="${data.coder_workspace_owner.me.name}"
       export DOKPLOY_GT_WORKSPACE="${data.coder_workspace.me.name}"
@@ -1538,12 +1540,17 @@ if host:
     # personal-password drift can never starve the CLI lane. A 409 is a
     # stale row from a lost config (rebuilt home volume): the raw value
     # showed exactly once at creation, so replace by name, don't trust.
+    auth_host = os.environ.get("DOKPLOY_GT_PUBLIC_HOST", "").strip() or host
     admin_login = os.environ.get("DOKPLOY_GT_ADMIN_LOGIN", "").strip() or login
     admin_basic = "Basic " + base64.b64encode((admin_login + ":" + password).encode()).decode()
     mint_body = {"name": token_name, "scopes": ["write:repository", "read:user"]}
     token_path = "/api/v1/users/" + user_path + "/tokens"
     status, minted = call("POST", token_path, admin_basic, mint_body)
-    if status == 409:
+    if status in (400, 409):
+        # Box-measured at Gitea 28.4: the username-scoped door answers 400
+        # ("access token name has been used already") for a stale row, not
+        # the 409 the gitea phase documents. The raw value showed exactly
+        # once at creation, so replace by name and re-mint.
         call("DELETE", token_path + "/" + urllib.parse.quote(token_name, safe=""), admin_basic)
         status, minted = call("POST", token_path, admin_basic, mint_body)
     secret = ""
@@ -1555,19 +1562,19 @@ if host:
         tea_path = os.path.join(tea_dir, "config.yml")
         with open(tea_path, "w", encoding="utf-8") as handle:
             handle.write("giteas:\n")
-            handle.write("  " + host + ":\n")
-            handle.write("    url: https://" + host + "\n")
+            handle.write("  " + auth_host + ":\n")
+            handle.write("    url: https://" + auth_host + "\n")
             handle.write("    tokens:\n")
             handle.write("      " + token_name + ": " + secret + "\n")
-            handle.write("defaults:\n  gitea:\n    default: " + host + "\n")
+            handle.write("defaults:\n  gitea:\n    default: " + auth_host + "\n")
         os.chmod(tea_path, 0o600)
         cred_path = os.path.expanduser("~/.git-credentials")
         try:
             with open(cred_path, encoding="utf-8") as handle:
-                kept = [line for line in handle.read().splitlines() if ("@" + host) not in line]
+                kept = [line for line in handle.read().splitlines() if ("@" + auth_host) not in line]
         except FileNotFoundError:
             kept = []
-        kept.append("https://" + login + ":" + secret + "@" + host)
+        kept.append("https://" + login + ":" + secret + "@" + auth_host)
         with open(cred_path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(kept) + "\n")
         os.chmod(cred_path, 0o600)

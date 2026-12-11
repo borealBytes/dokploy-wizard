@@ -3706,6 +3706,7 @@ def test_ensure_application_ready_bootstraps_first_user_with_shared_admin_creden
         # Same for the Gitea identity lane: no provisioner document, so the
         # GITEAPROV boot lane is disabled and the coder phase runs no sync.
         "__DOKPLOY_WIZARD_GITEA_INTERNAL_URL__": "",
+        "__DOKPLOY_WIZARD_GITEA_PUBLIC_HOST__": "",
         "__DOKPLOY_WIZARD_GITEA_PROVISIONER_TOKEN__": "",
         # The Gitea account password rides the stack admin password whenever
         # the lane is armed (see the identity-lane template test).
