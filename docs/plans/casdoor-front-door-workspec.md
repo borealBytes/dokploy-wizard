@@ -9,8 +9,10 @@ Coder flip converged on the `me`-scoped mint plus the domain unpin. The box
 silently moved to Coder **v2.40.1** (compose rendered `:latest`), so the pack
 now pins it, ships the 2160h token ceiling 2.40 demands, and floors 2.40's
 built-in default GitHub provider; `CODER_DISABLE_PASSWORD_AUTH` additionally
-waits for the owner's one-time login-type conversion (the "Incorrect login
-type" bounce at the callback is the box-measured trap this gate prevents).
+waits until every casdoor-roster row reads the `oidc` login type — the coder
+pass converts password-born rows itself (correction 21), since the
+"Incorrect login type" bounce at the callback is the box-measured trap this
+gate prevents.
 
 Question verified: every app except Dokploy bounces unauthenticated visitors to
 the Casdoor door, and after ONE sign-in the person lands inside with no
@@ -642,8 +644,18 @@ batched UPDATE), in the coder pass before the re-apply decision and again
 on every identity-timer tick. The document is re-measured from `/users/me`
 so `CODER_DISABLE_PASSWORD_AUTH` ships in the same pass that converts, and
 the password-align lane spares non-`password` rows instead of re-PUTting a
-dead hash. Verification owed (this deploy): fresh browser state shows the
-login page with the Casdoor option only, `authmethods` answers
-`password.enabled=false`, the roster rows read `login_type=oidc`, and a
-door sign-in lands on `/workspaces` — the `coder-login` and walkthrough
-captures then re-shoot against the welded page.
+dead hash. **Verdict CLOSED the same evening (reference box):** the
+shipping pass converted the owner row and fired the weld (its crash at the
+secret upsert — an exec into the dying task, empty stderr — taught the
+`_wait_for_password_door_welded` capability-door roll-oracle); the gated
+second pass converged clean ("every roster identity already linked", secrets
+synced); the note-hygiene third pass answered zero conversion notes and the
+psql `UPDATE 0` command-tag artifact is now dropped. Fresh-context browser
+receipts (run twice): the login page carries 0 email and 0 password inputs
+with the single "Sign in with Casdoor" option; signing in lands on
+`/workspaces`; `/users/me` reports `login_type=oidc`; `authmethods` answers
+`password.enabled=false`; a direct password POST is `403 Password
+authentication is disabled`. The gallery re-shot end to end through the
+strict door lanes (`make all`, every coder shot door-only, demo prop torn
+down after), and `screenshots/Makefile` gained `make door-verify` — the
+repeatable form-gone assertion for any future box.

@@ -28,7 +28,7 @@ RUN          := docker run --rm -v $(ROOT):/repo -v $(ENV_DIR):/host \
 	$(STUDIO_IMAGE)
 ARGS         := --env-file /host/$(notdir $(ENV_FILE)) --redact-env /repo/screenshots/$(REDACT_ENV) --out /repo/screenshots/raw
 
-.PHONY: build all shot redact demo-status demo-seed demo-teardown clean
+.PHONY: build all shot redact demo-status demo-seed demo-teardown door-verify clean
 
 build:
 	docker build -t $(STUDIO_IMAGE) studio
@@ -49,6 +49,16 @@ all: demo-seed
 
 redact:
 	$(RUN) redact.mjs --in /repo/screenshots/raw --out /repo/screenshots
+
+# ADR 0020 correction 21 — the repeatable door lock. A brand-new browser
+# context (no warm states, no reuse) asserts the coder login page carries
+# ZERO email/password inputs and exactly one Casdoor option, signs in
+# through the door, and proves the landing is the workspace area on an
+# oidc-typed session. Artifacts land in raw/ (gitignored).
+door-verify:
+	docker run --rm --entrypoint node -v $(ROOT):/repo -v $(ENV_DIR):/host \
+	  -v $(ROOT)/screenshots/studio/door_verify.mjs:/studio/door_verify.mjs:ro \
+	  $(STUDIO_IMAGE) /studio/door_verify.mjs /host/$(notdir $(ENV_FILE)) /repo/screenshots/raw/door-verify
 
 demo-status:
 	uv run $(ROOT)/screenshots/demo_prop.py status --env-file $(ENV_DIR)/$(notdir $(ENV_FILE))
