@@ -226,6 +226,23 @@ services. Availability and shapes below were measured on the reference box
   for verifying zone records, tunnel mappings, and Access policies the wizard
   creates. Authenticate with `cf auth` or `CLOUDFLARE_API_TOKEN`. Wrangler is
   only needed for Workers projects, not for wizard flows.
+- **`dokploy`** — the official Dokploy CLI (`npx -y @dokploy/cli`, bin
+  `dokploy`; v0.30.7 box-measured) is the operator terminal lane for the
+  control plane (ADR 0026): `dokploy project all`, `compose one`,
+  `application logs`, `domain all`, with `--json` everywhere. Auth is
+  `DOKPLOY_URL` + **`DOKPLOY_AUTH_TOKEN`** (the README's `DOKPLOY_API_KEY`
+  is wrong). The wizard does not persist its API key, so mint an operator
+  key with our login dance: `POST /api/auth/sign-in/email` (from outside
+  Cloudflare it 403s without a browser-ish `user-agent` and
+  `origin`/`referer` headers), `GET /api/auth/get-session` for the active
+  org id, then `POST /api/user.createApiKey` with **`rateLimitEnabled:false`**
+  (better-auth's per-key default is 10 req/24h). Hygiene: the CLI can
+  create/delete keys but cannot list them (list is session-cookie-only) —
+  capture the key id at creation. **The wizard stays the only lifecycle
+  writer**: resources made through the CLI are invisible to the ownership
+  ledger (ADR 0006) and uninstall will not clean them; use the CLI for
+  reads and verification, not as a product lane (same doctrine as
+  `casdoor-cli`, ADR 0020).
 - **`paramiko`** — a declared project dependency (`pyproject.toml`); the
   remote helper and all box probes need it, and the bin shims exec `python3`
   directly. On machines whose system interpreter lacks paramiko, run through
