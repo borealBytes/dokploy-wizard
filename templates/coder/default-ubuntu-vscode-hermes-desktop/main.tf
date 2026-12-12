@@ -2287,8 +2287,14 @@ net.createServer((sock) => {
   const flushDoc = () => {
     const j = rbuf.indexOf("\r\n\r\n");
     const status = Number(((rbuf.subarray(0, j).toString("latin1").split("\r\n")[0] || "").split(" ")[1] || 0));
+    // The document body is fully buffered here, so the framing is rewritten
+    // to a single Content-Length — any upstream Transfer-Encoding (chunked
+    // documents are what opencode serve actually emits) MUST go, or the
+    // response carries both framings and every browser parse-errors (v5
+    // box-measurement: "Content-Length can't be present with
+    // Transfer-Encoding").
     let head = rbuf.subarray(0, j).toString("latin1").split("\r\n")
-      .filter((l) => !/^\s*(cache-control|content-length):/i.test(l));
+      .filter((l) => !/^\s*(cache-control|content-length|transfer-encoding):/i.test(l));
     let body = rbuf.subarray(j + 4);
     if (status === 200 && body.length < 512 * 1024) {
       const s = body.toString("utf8");
@@ -2337,7 +2343,7 @@ net.createServer((sock) => {
     fs.writeFileSync("/tmp/.opencode-front-hash",
       crypto.createHash("sha256").update(fs.readFileSync(__filename)).digest("hex"));
   } catch (e) {}
-  console.log("auth-front v5 up on", PORT);
+  console.log("auth-front v6 up on", PORT);
 });
 FRONTEOF
     # The serve password is STABLE across boots: regenerated once, persisted on

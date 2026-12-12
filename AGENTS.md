@@ -38,7 +38,10 @@ Use these commands from the repo root on a machine that already has the code and
 seconds. Side effects that live inside a phase's apply (e.g. the Gitea
 identity roster) converge with `--force-phase <phase>`, which folds one
 already-completed phase into the plan for one real pass; the remote helper
-forwards the same flag.
+forwards the same flag. Template-content-only changes (a Coder `main.tf`
+edit with no state delta) plan out of a plain modify — ship them with
+`modify --force-phase coder` and verify on a fresh throwaway workspace
+before updating anyone's daily (ADR 0019, 2026-12-12).
 
 ### Sync identities
 
@@ -182,7 +185,12 @@ services. Availability and shapes below were measured on the reference box
     <coder-container> /opt/coder restart --yes <workspace-name>   # also: stop, start, templates push, versions
   ```
   Mutating subcommands (`stop`, `start`, `restart`) prompt and die on `EOF`
-  when stdin is not a tty — always pass `--yes`. A workspace stuck in
+  when stdin is not a tty — always pass `--yes`. At the v2.40.1 pin the
+  other flag shapes moved too: `create` auto-approves with `-y` (not
+  `--yes`) and its `-var` token parses as a shorthand cluster — rely on
+  variable defaults or `--var-json`; `templates versions latest` is gone
+  (list versions through `GET /api/v2/organizations/coder/templates`,
+  which returns a BARE list, then `GET /api/v2/templates/<uuid>/versions`). A workspace stuck in
   `stopping` with a log-less running job is recovered by restarting the
   coder server container (see ADR 0019's stop-wedge ladder) — do NOT
   `docker rm -f` the workspace container, that strands the handshake. `workspaces ls` has no

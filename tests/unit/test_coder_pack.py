@@ -269,11 +269,14 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
     # before the app boots, and a human's explicit toggle always wins.
     assert 'localStorage.getItem("settings.v3")' in template
     assert "showCustomAgents" in template
-    # v5 box lessons: a gzipped document hid <head> from the injector (the
-    # document request must go upstream with identity encoding), and a plain
-    # pgrep guard kept the OLD front alive across in-place template updates
-    # (the front writes a hash marker; the startup lane restarts on drift).
-    assert "auth-front v5 up on" in template
+    # v5+v6 box lessons: a gzipped document hid <head> from the injector (the
+    # document request must go upstream with identity encoding); the chunked
+    # document reframe must DROP Transfer-Encoding or the response carries
+    # both framings and browsers parse-error it; and a plain pgrep guard kept
+    # the OLD front alive across in-place template updates (the front writes
+    # a hash marker; the startup lane restarts on drift).
+    assert "auth-front v6 up on" in template
+    assert "!/^\\s*(cache-control|content-length|transfer-encoding):/i.test(l)" in template
     assert "!/^\\s*accept-encoding:/i.test(l)" in template
     assert "/tmp/.opencode-front-hash" in template
     assert "WANT_HASH" in template and "RUN_HASH" in template

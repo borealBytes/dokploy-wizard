@@ -396,3 +396,12 @@ touching the default one — the standing doctrine for template changes:
 `modify --force-phase coder` ships them (template-content-only edits do not
 move any tracked state, so a plain modify plans them out), and the test is
 a fresh workspace on the new version, not a restart of someone's daily.
+
+v5 died on the throwaway's tile immediately after shipping and v6 replaced
+it within the hour: opencode serve answers the document with chunked
+transfer-encoding, and the buffered-inject reframe appended
+`Content-Length` without removing `Transfer-Encoding` — a response with
+two framings, which Node and Chromium both reject outright. The flush lane
+now strips transfer-encoding alongside content-length and reframes the
+buffered body as identity; the front test pins the filter line and the
+node syntax check gates the whole heredoc before the terraform gate.
