@@ -292,7 +292,16 @@ class DokployMatrixBackend:
         return None
 
     def _ensure_compose_applied(self) -> _ComposeLocator:
-        if self._applied_locator is not None:
+        # Roster-6 box receipts (defect six): the cache short-circuit must
+        # mean "THIS process applied it", not "a locator is known" —
+        # _find_compose_locator parks a merely-found locator here, and the
+        # persistent-data resolution looks the compose up BEFORE the service
+        # calls create_service, so every matrix re-apply after the original
+        # create was swallowed and the DB compose froze at its 16:23Z bytes
+        # while headscale (whose ensure never short-circuits on the cache)
+        # converged on the same pass. Mirrors the coder lane's run-8 lesson
+        # and the filex/gitea/moodle `and self._created_in_process` shape.
+        if self._applied_locator is not None and self._created_in_process:
             return self._applied_locator
         compose_file = _render_compose_file(
             stack_name=self._stack_name,

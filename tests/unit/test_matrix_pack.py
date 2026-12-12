@@ -114,6 +114,7 @@ class FakeDokployApiClient:
     projects: list[DokployProjectSummary] = field(default_factory=list)
     create_project_calls: int = 0
     create_compose_calls: int = 0
+    update_calls: int = 0
     deploy_calls: int = 0
 
     def list_projects(self) -> tuple[DokployProjectSummary, ...]:
@@ -170,6 +171,7 @@ class FakeDokployApiClient:
         self, *, compose_id: str, compose_file: str | None = None, env: str | None = None
     ) -> DokployComposeRecord:
         del compose_file, env
+        self.update_calls += 1
         return DokployComposeRecord(compose_id=compose_id, name="wizard-stack-matrix")
 
     def deploy_compose(
@@ -638,6 +640,97 @@ def test_dokploy_matrix_backend_redeploys_existing_compose_resources(tmp_path: P
     assert data.resource_id == "dokploy-compose:cmp-existing:matrix-data"
     assert client.create_project_calls == 0
     assert client.create_compose_calls == 0
+    assert client.deploy_calls == 1
+
+
+def test_dokploy_matrix_data_lookup_first_does_not_swallow_the_apply(
+    tmp_path: Path,
+) -> None:
+    # Roster-6 box receipts (defect six): the reconciler resolves persistent
+    # data BEFORE the service, and the data lookup parks a merely-found
+    # locator in _applied_locator. The old _ensure_compose_applied
+    # short-circuited on any locator, so the service's create_service — the
+    # only compose re-apply call the phase makes — returned the cached
+    # locator WITHOUT update or deploy: matrix's DB compose stayed at its
+    # create-time bytes across two full passes (the sibling test above calls
+    # create_service first with a clean cache and could never see it).
+    desired_state = resolve_desired_state(
+        RawEnvInput(
+            format_version=1,
+            values={
+                "STACK_NAME": "wizard-stack",
+                "ROOT_DOMAIN": "example.com",
+                "ENABLE_MATRIX": "true",
+            },
+        )
+    )
+    allocation = next(
+        item for item in desired_state.shared_core.allocations if item.pack_name == "matrix"
+    )
+    assert desired_state.shared_core.postgres is not None
+    assert desired_state.shared_core.redis is not None
+    client = FakeDokployApiClient(
+        projects=[
+            DokployProjectSummary(
+                project_id="proj-1",
+                name="wizard-stack",
+                environments=(
+                    DokployEnvironmentSummary(
+                        environment_id="env-1",
+                        name="production",
+                        is_default=True,
+                        composes=(
+                            DokployComposeSummary(
+                                compose_id="cmp-existing",
+                                name="wizard-stack-matrix",
+                                status=None,
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        ]
+    )
+    _write_empty_checkpoint(tmp_path)
+    backend = DokployMatrixBackend(
+        api_url="https://dokploy.example.com",
+        api_key="dokp-key-123",
+        state_dir=tmp_path,
+        stack_name=desired_state.stack_name,
+        hostname=desired_state.hostnames["matrix"],
+        shared_allocation=allocation,
+        postgres_service_name=desired_state.shared_core.postgres.service_name,
+        redis_service_name=desired_state.shared_core.redis.service_name,
+        secret_refs=(
+            "wizard-stack-matrix-registration-shared-secret",
+            "wizard-stack-matrix-macaroon-secret-key",
+        ),
+        client=client,
+    )
+
+    # The exact box order: data looked up (pollutes the cache), data created,
+    # and only THEN the service call that must re-apply.
+    assert backend.find_persistent_data_by_name("wizard-stack-matrix-data") is not None
+    backend.create_persistent_data("wizard-stack-matrix-data")
+    service = backend.create_service(
+        resource_name="wizard-stack-matrix",
+        hostname="matrix.example.com",
+        secret_refs=(
+            "wizard-stack-matrix-registration-shared-secret",
+            "wizard-stack-matrix-macaroon-secret-key",
+        ),
+        shared_allocation=allocation,
+        postgres_service_name=desired_state.shared_core.postgres.service_name,
+        redis_service_name=desired_state.shared_core.redis.service_name,
+        data_resource_name="wizard-stack-matrix-data",
+    )
+
+    assert service.resource_id == "dokploy-compose:cmp-existing:matrix-service"
+    assert client.create_compose_calls == 0
+    # Exactly one apply: the first create_* goes through the guard (env and
+    # compose text are two update calls + one deploy); the second create_*
+    # finds the in-process-APPLIED cache and rides it.
+    assert client.update_calls == 2
     assert client.deploy_calls == 1
 
 

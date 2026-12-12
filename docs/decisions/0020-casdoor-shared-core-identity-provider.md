@@ -1317,3 +1317,31 @@ matrixdotorg/synapse:v1.167.0, headscale/headscale:v0.29.8 (Docker Hub
 tag 200-probes at writing time) — because the entire defect class was
 behavior the docs pinned to a version we claimed to follow while
 running `:latest`.
+Roster-6 box receipts (defect six — the re-apply the cache ate). Roster6
+finally proved the reconciler doctrine landed — the DB received NOTHING
+for matrix again while headscale redeployed at 21:32:44Z with the REAL
+key set live in the container (inspect-measured: issuer, singular scope,
+email-verified false, PKCE, allowed-domains, server_url) and the pinned
+v0.29.8 image. The matrix asymmetry was NOT the reconciler: both reuse
+branches call `create_service`, the guard's stored hash (pre-door,
+4-env-spec) could not match the new render, and verification fails on a
+Restarting container — every documented input said APPLY. The culprit
+was one line inside the backend: `_find_compose_locator` parks a merely
+FOUND locator in `_applied_locator`, and `_ensure_compose_applied`
+short-circuited on the locator ALONE. The reconciler resolves
+persistent-data before the service, and the data lookup pollutes the
+cache, so every matrix re-apply after the original create was swallowed
+in-process — the DB compose has been frozen at its create-time bytes
+since 16:23Z while three passes dutifully reported health failures.
+Coder's lane had learned this exact lesson on proof run 8 (its comment
+still says so: the short-circuit must gate on `_created_in_process`,
+"THIS process applied it"), and the filex/gitea/moodle/seaweedfs/
+docuseal lanes all carry the `and self._created_in_process` condition —
+but the matrix template was cut before the lesson propagated, and head-
+scale/cloudflared survive only because their `_ensure` never short-circuits
+on the cache at all. Fix: matrix's short-circuit now mirrors the family
+(`and self._created_in_process`), with a regression test that replays the
+reconciler's EXACT order (data lookup → data create → service create) —
+the pre-existing test called `create_service` first with a clean cache
+and could never have seen it, the fifth defect's same self-consistent-
+fiction signature. A force-phase matrix pass carries the fix.
