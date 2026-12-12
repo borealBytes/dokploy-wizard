@@ -1,6 +1,8 @@
 # 0026 — The official Dokploy CLI is the operator terminal lane; the wizard stays the only writer
 
-- Status: Accepted
+- Status: Accepted — product-lane clause amended same day by ADR 0027
+  (CLI-first): the wizard's post-bootstrap Dokploy calls move to the CLI; the
+  ledger-authority and key-hygiene findings stand.
 - Date: 2026-12-12 (04:40 box time, after the ADR 0025 reference-box work)
 - Deciders: operator + Codex
 - Related: ADR 0006 (ownership ledger as uninstall authority), ADR 0005

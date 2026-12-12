@@ -173,8 +173,12 @@ By default, proof does **not** run a second install pass. It is verification-fir
 ## On-Box And Local CLIs
 
 Prefer these real CLIs over ad-hoc HTTP when driving or verifying deployed
-services. Availability and shapes below were measured on the reference box
-(2026-12-10).
+services. **CLI-first is law (ADR 0027)**: wherever a target product has a
+first-party CLI for the operation needed — installer code included — its
+CLI is the interaction lane, not hand-rolled HTTP; a call site that stays
+on the API must cite a measured gap (bootstrap, missing verb, missing
+runtime). Availability and shapes below were measured on the reference box
+(2026-12-10, Dokploy CLI 2026-12-12).
 
 - **`coder`** — the authoritative binary is `/opt/coder` *inside* the coder
   container, and the wizard drives it with `CODER_URL=http://127.0.0.1:3000`
@@ -246,11 +250,14 @@ services. Availability and shapes below were measured on the reference box
   org id, then `POST /api/user.createApiKey` with **`rateLimitEnabled:false`**
   (better-auth's per-key default is 10 req/24h). Hygiene: the CLI can
   create/delete keys but cannot list them (list is session-cookie-only) —
-  capture the key id at creation. **The wizard stays the only lifecycle
-  writer**: resources made through the CLI are invisible to the ownership
-  ledger (ADR 0006) and uninstall will not clean them; use the CLI for
-  reads and verification, not as a product lane (same doctrine as
-  `casdoor-cli`, ADR 0020).
+  capture the key id at creation. **Product lanes are migrating to this CLI**
+  (ADR 0027 CLI-first): the wizard's post-bootstrap Dokploy calls become
+  `dokploy --json` subprocesses; REST survives only at bootstrap (sign-up +
+  first key — the CLI takes a token, it cannot mint one from the admin
+  password) and at measured missing verbs. Hygiene stays: ad-hoc resources
+  created through the CLI are invisible to the ownership ledger (ADR 0006)
+  and uninstall will not clean them, so lifecycle writes belong to the
+  wizard, whether the wizard speaks CLI or API.
 - **`paramiko`** — a declared project dependency (`pyproject.toml`); the
   remote helper and all box probes need it, and the bin shims exec `python3`
   directly. On machines whose system interpreter lacks paramiko, run through
