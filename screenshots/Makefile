@@ -30,7 +30,7 @@ RUN          := docker run --rm --dns 1.1.1.1 --dns 8.8.8.8 -v $(ROOT):/repo -v 
 	$(STUDIO_IMAGE)
 ARGS         := --env-file /host/$(notdir $(ENV_FILE)) --redact-env /repo/screenshots/$(REDACT_ENV) --out /repo/screenshots/raw
 
-.PHONY: build all shot redact demo-status demo-seed demo-teardown door-verify clean
+.PHONY: build all shot redact demo-status demo-seed fixtures-seed demo-teardown door-verify clean
 
 build:
 	docker build -t $(STUDIO_IMAGE) studio
@@ -44,7 +44,13 @@ shot:
 # polls, so the multi-user shots never race the 5-minute identity cadence
 # (a 50/52 pass measured exactly that race), and the teardown at the end
 # keeps demo out of the box's permanent population.
-all: demo-seed
+# The 2026-12-12 fresh-box pass added the second prerequisite: the filex
+# versions/office frames need fixtures a stock install never ships (a
+# two-person shared-act.txt + an uploaded office .docx with one minted
+# snapshot) — capture FAILs without them, and a failed capture aborts the
+# rest of `all`, so fixtures-seed rides BEFORE capture, after demo-seed
+# (v2's author is the demo workspace's own mount).
+all: fixtures-seed
 	$(RUN) capture.mjs $(ARGS) --all
 	$(RUN) redact.mjs --in /repo/screenshots/raw --out /repo/screenshots
 	$(MAKE) demo-teardown
@@ -68,6 +74,18 @@ demo-status:
 
 demo-seed:
 	uv run $(ROOT)/screenshots/demo_prop.py seed --env-file $(ENV_DIR)/$(notdir $(ENV_FILE))
+
+# The ~/shared two-person fixture (demo_prop.py seed_fixtures: exact bytes
+# through the deployer's then demo's FUSE mount) plus the office .docx
+# uploaded through the FileX web UI with one Activity-pane snapshot — the
+# pre-capture state for filex-versions / filex-office-edit / office-versions.
+# --replace keeps reruns honest (one row, versions grow with every snapshot).
+fixtures-seed: demo-seed
+	uv run $(ROOT)/screenshots/demo_prop.py seed-fixtures --env-file $(ENV_DIR)/$(notdir $(ENV_FILE))
+	docker run --rm --dns 1.1.1.1 --dns 8.8.8.8 -v $(ROOT):/repo -v $(ENV_DIR):/host \
+	  -v $(ROOT)/screenshots/studio/upload-office-seed.mjs:/studio/upload-office-seed.mjs:ro \
+	  $(STUDIO_IMAGE) upload-office-seed.mjs --install-env /host/$(notdir $(ENV_FILE)) \
+	  --fixture /repo/screenshots/studio/fixtures/kickoff-checklist.docx --snapshot --replace
 
 demo-teardown:
 	uv run $(ROOT)/screenshots/demo_prop.py teardown --env-file $(ENV_DIR)/$(notdir $(ENV_FILE))

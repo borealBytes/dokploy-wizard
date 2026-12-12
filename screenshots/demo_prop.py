@@ -75,6 +75,13 @@ STATE_DIR = "/root/dokploy-wizard/state"
 DEMO_USER = "demo"
 DEMO_EMAIL = "demo@wizard.local.test"
 DEMO_PASSWORD = "demo-demo-demo"  # the playbook's loginAs password — keep aligned
+# The ~/shared two-person fixture for the filex-versions frame (and the
+# honest-bytes claim of the shared-write / shared-seen-b terminal shots):
+# v1 truncates through the deployer's mount (70B), v2 appends through
+# demo's (134B). The strings are byte-identical to the playbook's typed
+# lines so a wc -c on the box matches the pixels.
+SHARED_ACT_V1 = "kickoff checklist\n\nv1 authored by clayton through the workspace mount\n"
+SHARED_ACT_V2 = "\nv2: demo reviewed and signed off (second mount, second person)\n"
 HOSTS = {
     "coder": "coder.{root}",
     "gitea": "gitea.{root}",
@@ -86,8 +93,14 @@ HOSTS = {
 def _ssh(host: str, password: str) -> paramiko.SSHClient:
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(host, username="root", password=password, allow_agent=False,
-                   look_for_keys=False, auth_timeout=30)
+    client.connect(
+        host,
+        username="root",
+        password=password,
+        allow_agent=False,
+        look_for_keys=False,
+        auth_timeout=30,
+    )
     return client
 
 
@@ -97,12 +110,21 @@ def _run(client: paramiko.SSHClient, cmd: str, timeout: int = 120) -> str:
     return str(text)
 
 
-def _edge(client: paramiko.SSHClient, host: str, method: str, path: str,
-          headers: dict[str, str], body: str | None = None) -> tuple[int, str]:
+def _edge(
+    client: paramiko.SSHClient,
+    host: str,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: str | None = None,
+) -> tuple[int, str]:
     hdrs = " ".join(f"-H {shlex.quote(f'{k}: {v}')}" for k, v in headers.items())
     data = f" --data {shlex.quote(body)}" if body is not None else ""
-    raw = _run(client, f"curl -sk -m 30 -X {method} -w '\\nHTTP%{{http_code}}' "
-                       f"{hdrs}{data} 'https://127.0.0.1{path}'")
+    raw = _run(
+        client,
+        f"curl -sk -m 30 -X {method} -w '\\nHTTP%{{http_code}}' "
+        f"{hdrs}{data} 'https://127.0.0.1{path}'",
+    )
     body_part, _, code_part = raw.rpartition("HTTP")
     return int(code_part.strip() or 0), body_part.strip()
 
@@ -113,9 +135,14 @@ def _state_json(client: paramiko.SSHClient, name: str) -> dict[str, object]:
 
 
 class DemoProp:
-    def __init__(self, client: paramiko.SSHClient, root: str,
-                 deployer_email: str, deployer_password: str,
-                 stack: str = "") -> None:
+    def __init__(
+        self,
+        client: paramiko.SSHClient,
+        root: str,
+        deployer_email: str,
+        deployer_password: str,
+        stack: str = "",
+    ) -> None:
         self.client = client
         self.root = root
         self.email = deployer_email
@@ -138,18 +165,32 @@ class DemoProp:
         token = str(doc.get("token") or "")
         if token:
             return token
-        _, payload = self._coder("POST", "/api/v2/users/login",
-                                 {"email": self.email, "password": self.password})
+        _, payload = self._coder(
+            "POST", "/api/v2/users/login", {"email": self.email, "password": self.password}
+        )
         return str(json.loads(payload).get("session_token", ""))
 
-    def _coder(self, method: str, path: str, body: dict[str, object] | None = None,
-               token: str | None = None) -> tuple[int, str]:
-        headers = {"Host": HOSTS["coder"].format(root=self.root),
-                   "Content-Type": "application/json"}
+    def _coder(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, object] | None = None,
+        token: str | None = None,
+    ) -> tuple[int, str]:
+        headers = {
+            "Host": HOSTS["coder"].format(root=self.root),
+            "Content-Type": "application/json",
+        }
         if token:
             headers["Coder-Session-Token"] = token
-        return _edge(self.client, HOSTS["coder"].format(root=self.root), method, path,
-                     headers, json.dumps(body) if body is not None else None)
+        return _edge(
+            self.client,
+            HOSTS["coder"].format(root=self.root),
+            method,
+            path,
+            headers,
+            json.dumps(body) if body is not None else None,
+        )
 
     def coder_users(self, token: str) -> list[dict[str, object]]:
         _, payload = self._coder("GET", "/api/v2/users", token=token)
@@ -164,19 +205,28 @@ class DemoProp:
         # that way (recoverable: the coder pack re-ensures the default
         # workspace on its next pass). Never send a bare name.
         from urllib.parse import quote
-        _, payload = self._coder("GET", f"/api/v2/workspaces?q={quote('owner:' + owner)}",
-                                 token=token)
+
+        _, payload = self._coder(
+            "GET", f"/api/v2/workspaces?q={quote('owner:' + owner)}", token=token
+        )
         rows = json.loads(payload).get("workspaces", [])
-        return [f"{r.get('owner_name')}/{r['name']}" for r in rows
-                if isinstance(r, dict) and r.get("name")]
+        return [
+            f"{r.get('owner_name')}/{r['name']}"
+            for r in rows
+            if isinstance(r, dict) and r.get("name")
+        ]
 
     # -- gitea -----------------------------------------------------------------
 
     def gitea(self, method: str, path: str) -> tuple[int, str]:
         tok = _state_json(self.client, "gitea-provisioner.json").get("token", "")
-        return _edge(self.client, HOSTS["gitea"].format(root=self.root), method, path,
-                     {"Host": HOSTS["gitea"].format(root=self.root),
-                      "Authorization": f"token {tok}"})
+        return _edge(
+            self.client,
+            HOSTS["gitea"].format(root=self.root),
+            method,
+            path,
+            {"Host": HOSTS["gitea"].format(root=self.root), "Authorization": f"token {tok}"},
+        )
 
     def gitea_usernames(self) -> list[str]:
         code, payload = self.gitea("GET", "/api/v1/admin/users")
@@ -188,9 +238,14 @@ class DemoProp:
 
     def filex(self, method: str, path: str, body: str | None = None) -> tuple[int, str]:
         tok = _state_json(self.client, "filex-provisioner.json").get("token", "")
-        return _edge(self.client, HOSTS["filex"].format(root=self.root), method, path,
-                     {"Host": HOSTS["filex"].format(root=self.root),
-                      "Authorization": f"Bearer {tok}"}, body)
+        return _edge(
+            self.client,
+            HOSTS["filex"].format(root=self.root),
+            method,
+            path,
+            {"Host": HOSTS["filex"].format(root=self.root), "Authorization": f"Bearer {tok}"},
+            body,
+        )
 
     def filex_usernames(self) -> list[str]:
         code, payload = self.filex("GET", "/api/admin/users")
@@ -201,16 +256,20 @@ class DemoProp:
     # -- litellm ---------------------------------------------------------------
 
     def _litellm_key(self) -> str:
-        raw = _run(self.client,
-                   "docker inspect $(docker ps -qf name=litellm | head -1) "
-                   "--format '{{range .Config.Env}}{{println .}}{{end}}' "
-                   "| grep '^LITELLM_MASTER_KEY=' | head -1")
+        raw = _run(
+            self.client,
+            "docker inspect $(docker ps -qf name=litellm | head -1) "
+            "--format '{{range .Config.Env}}{{println .}}{{end}}' "
+            "| grep '^LITELLM_MASTER_KEY=' | head -1",
+        )
         return raw.split("=", 1)[1].strip() if "=" in raw else ""
 
     def litellm_user_ids(self) -> list[str]:
         key = self._litellm_key()
-        raw = _run(self.client, f"curl -s -m 15 -H 'Authorization: Bearer {key}' "
-                                "http://127.0.0.1:4000/user/list")
+        raw = _run(
+            self.client,
+            f"curl -s -m 15 -H 'Authorization: Bearer {key}' http://127.0.0.1:4000/user/list",
+        )
         try:
             rows = json.loads(raw).get("users", [])
         except json.JSONDecodeError:
@@ -221,19 +280,23 @@ class DemoProp:
 
     def _casdoor_cookie(self) -> str:
         """Admin session cookie from the door's own form endpoint (loopback)."""
-        body = json.dumps({
-            "application": "app-built-in",
-            "organization": self.stack,
-            "username": self.email.split("@")[0],
-            "password": self.password,
-            "type": "login",
-            "name": self.email.split("@")[0],
-        })
-        raw = _run(self.client,
-                   "curl -sk -m 30 -c /tmp/demo-prop-cookies -X POST "
-                   "-H 'Content-Type: application/json' "
-                   f"-H 'Host: {HOSTS['casdoor'].format(root=self.root)}' "
-                   f"--data {shlex.quote(body)} https://127.0.0.1/api/login")
+        body = json.dumps(
+            {
+                "application": "app-built-in",
+                "organization": self.stack,
+                "username": self.email.split("@")[0],
+                "password": self.password,
+                "type": "login",
+                "name": self.email.split("@")[0],
+            }
+        )
+        raw = _run(
+            self.client,
+            "curl -sk -m 30 -c /tmp/demo-prop-cookies -X POST "
+            "-H 'Content-Type: application/json' "
+            f"-H 'Host: {HOSTS['casdoor'].format(root=self.root)}' "
+            f"--data {shlex.quote(body)} https://127.0.0.1/api/login",
+        )
         if '"status":"ok"' not in raw.replace(" ", ""):
             raise RuntimeError(f"casdoor admin login failed: {raw[:300]}")
         jar = _run(self.client, "cat /tmp/demo-prop-cookies")
@@ -243,20 +306,23 @@ class DemoProp:
                 return f"{parts[5]}={parts[6]}"
         raise RuntimeError("casdoor login set no session cookie")
 
-    def casdoor(self, method: str, path: str, cookie: str,
-                body: str | None = None) -> tuple[int, str]:
+    def casdoor(
+        self, method: str, path: str, cookie: str, body: str | None = None
+    ) -> tuple[int, str]:
         data = f" --data {shlex.quote(body)}" if body is not None else ""
-        raw = _run(self.client,
-                   f"curl -sk -m 30 -X {method} -w '\\nHTTP%{{http_code}}' "
-                   f"-H 'Host: {HOSTS['casdoor'].format(root=self.root)}' "
-                   f"-H 'Content-Type: application/json' "
-                   f"-H 'Cookie: {cookie}'{data} "
-                   # The URL MUST be quoted: multi-param query strings
-                   # ('?id=…&columns=Groups') otherwise split at the '&' and
-                   # the shell silently runs a TRUNCATED url (columns lost —
-                   # the update-user no-op-that-answers-ok trap, receipted on
-                   # the prop's own first join attempt).
-                   f"'https://127.0.0.1{path}'")
+        raw = _run(
+            self.client,
+            f"curl -sk -m 30 -X {method} -w '\\nHTTP%{{http_code}}' "
+            f"-H 'Host: {HOSTS['casdoor'].format(root=self.root)}' "
+            f"-H 'Content-Type: application/json' "
+            f"-H 'Cookie: {cookie}'{data} "
+            # The URL MUST be quoted: multi-param query strings
+            # ('?id=…&columns=Groups') otherwise split at the '&' and
+            # the shell silently runs a TRUNCATED url (columns lost —
+            # the update-user no-op-that-answers-ok trap, receipted on
+            # the prop's own first join attempt).
+            f"'https://127.0.0.1{path}'",
+        )
         code_text, _, payload = raw.rpartition("\nHTTP")
         # rpartition returns (before, sep, after): the body is the BEFORE and
         # the status digits the AFTER — the first seed pass on the box caught
@@ -321,37 +387,36 @@ class DemoProp:
                 }
                 code, payload = self.casdoor(
                     "POST",
-                    f"/api/update-user?id={self.stack}/{DEMO_USER}"
-                    "&columns=EmailVerified",
+                    f"/api/update-user?id={self.stack}/{DEMO_USER}&columns=EmailVerified",
                     cookie,
                     json.dumps(repaired),
                 )
                 ok = code == 200 and '"status":"ok"' in payload.replace(" ", "")
-                print(
-                    f"casdoor: repaired emailVerified ({'ok' if ok else payload[:160]})"
-                )
+                print(f"casdoor: repaired emailVerified ({'ok' if ok else payload[:160]})")
             if existing.get("id") != expected_id:
                 print(
                     "casdoor: row carries a non-formula id "
                     f"({existing.get('id')!r}); weld keys on the stored id"
                 )
         else:
-            body = json.dumps({
-                "owner": self.stack,
-                "name": DEMO_USER,
-                # The id pin (correction 20): the sub claim rides this
-                # column, and the Gitea weld's "<org>/<login>" key resolves
-                # only when the row carries it (else AddUser UUIDs it).
-                "id": expected_id,
-                "displayName": DEMO_USER,
-                "email": DEMO_EMAIL,
-                "emailVerified": True,
-                "password": DEMO_PASSWORD,
-                "type": "normal-user",
-                # Group-less on purpose: a NEW joiner starts with no
-                # entitlements (rung K creation-only doctrine) — the shot
-                # story is the identity lanes, not shared drives.
-            })
+            body = json.dumps(
+                {
+                    "owner": self.stack,
+                    "name": DEMO_USER,
+                    # The id pin (correction 20): the sub claim rides this
+                    # column, and the Gitea weld's "<org>/<login>" key resolves
+                    # only when the row carries it (else AddUser UUIDs it).
+                    "id": expected_id,
+                    "displayName": DEMO_USER,
+                    "email": DEMO_EMAIL,
+                    "emailVerified": True,
+                    "password": DEMO_PASSWORD,
+                    "type": "normal-user",
+                    # Group-less on purpose: a NEW joiner starts with no
+                    # entitlements (rung K creation-only doctrine) — the shot
+                    # story is the identity lanes, not shared drives.
+                }
+            )
             code, payload = self.casdoor("POST", "/api/add-user", cookie, body)
             if code != 200 or '"status":"ok"' not in payload.replace(" ", ""):
                 raise RuntimeError(f"casdoor add-user failed ({code}): {payload[:300]}")
@@ -363,8 +428,7 @@ class DemoProp:
         # an owner row to hang from — same shape the callback would make.
         token = self._coder_token()
         container = self._coder_server_container()
-        env = ("-e CODER_URL=http://127.0.0.1:3000 "
-               f"-e CODER_SESSION_TOKEN={token}")
+        env = f"-e CODER_URL=http://127.0.0.1:3000 -e CODER_SESSION_TOKEN={token}"
         door = bool(_state_json(self.client, "coder-wizard-token.json").get("token"))
         coder_logins = {str(u.get("username")) for u in self.coder_users(token)}
         if DEMO_USER not in coder_logins:
@@ -376,10 +440,12 @@ class DemoProp:
             # password). The -p flag rides only on the password-door shape.
             login_type = "oidc" if door else "password"
             password_flag = "" if door else f"-p {DEMO_PASSWORD} "
-            out = _run(self.client,
-                       f"docker exec {env} {container} /opt/coder users create "
-                       f"-u {DEMO_USER} -e {DEMO_EMAIL} --login-type {login_type} "
-                       f"{password_flag}2>&1; echo EXIT=$?")
+            out = _run(
+                self.client,
+                f"docker exec {env} {container} /opt/coder users create "
+                f"-u {DEMO_USER} -e {DEMO_EMAIL} --login-type {login_type} "
+                f"{password_flag}2>&1; echo EXIT=$?",
+            )
             print(f"coder user '{DEMO_USER}' (login-type {login_type}):\n{out}")
         else:
             print(f"coder: '{DEMO_USER}' already exists")
@@ -389,9 +455,11 @@ class DemoProp:
         # `activate` prompts ("yes/no") and EOFs on a no-TTY exec; unlike
         # `create`, `--yes` is rejected per-command, so the honest lane
         # answers the prompt on stdin (`docker exec -i`).
-        out = _run(self.client,
-                   f"echo yes | docker exec -i {env} {container} /opt/coder users activate "
-                   f"{DEMO_USER} 2>&1; echo EXIT=$?")
+        out = _run(
+            self.client,
+            f"echo yes | docker exec -i {env} {container} /opt/coder users activate "
+            f"{DEMO_USER} 2>&1; echo EXIT=$?",
+        )
         print(f"coder activate '{DEMO_USER}':\n{out[-300:]}")
         # The workspace is the one thing a person clicks; the prop clicks it
         # so the shot has a running box. `create` asks "Confirm create?
@@ -403,10 +471,13 @@ class DemoProp:
         # creates a second workspace the shots never show.
         ws = f"{DEMO_USER}/{self.root.replace('.', '')}-workspace"
         if not self.coder_workspace_names(token, DEMO_USER):
-            out = _run(self.client,
-                       f"docker exec {env} {container} /opt/coder create {ws} "
-                       f"--template ubuntu-vscode-hermes-desktop --yes 2>&1; "
-                       f"echo EXIT=$?", timeout=600)
+            out = _run(
+                self.client,
+                f"docker exec {env} {container} /opt/coder create {ws} "
+                f"--template ubuntu-vscode-hermes-desktop --yes 2>&1; "
+                f"echo EXIT=$?",
+                timeout=600,
+            )
             print(f"coder workspace '{ws}':\n{out[-500:]}")
         else:
             print("coder: demo workspace already listed")
@@ -457,10 +528,12 @@ class DemoProp:
         # until a full pass lands — the prop converges in seconds instead
         # of racing the cadence. reset-failed first: a unit that once
         # exited non-zero refuses start until the failure state clears.
-        _run(self.client,
-             "systemctl reset-failed dokploy-wizard-identity.service 2>/dev/null;"
-             " systemctl start dokploy-wizard-identity.service",
-             timeout=timeout)
+        _run(
+            self.client,
+            "systemctl reset-failed dokploy-wizard-identity.service 2>/dev/null;"
+            " systemctl start dokploy-wizard-identity.service",
+            timeout=timeout,
+        )
 
     def join_gate_group(self, cookie: str) -> None:
         # ADR 0020 correction 20 (second bullet): casdoor keeps membership
@@ -482,15 +555,13 @@ class DemoProp:
                 "POST",
                 f"/api/update-user?id={self.stack}/{DEMO_USER}&columns=Groups",
                 cookie,
-                json.dumps({"owner": self.stack, "name": DEMO_USER,
-                            "groups": groups + [member]}),
+                json.dumps({"owner": self.stack, "name": DEMO_USER, "groups": groups + [member]}),
             )
             ok = code == 200 and '"status":"ok"' in payload.replace(" ", "")
             print(f"casdoor: 'demo' groups += team ({'ok' if ok else payload[:160]})")
         else:
             print("casdoor: 'demo' already carries the team group")
-        code, payload = self.casdoor(
-            "GET", f"/api/get-group?id={self.stack}/team", cookie)
+        code, payload = self.casdoor("GET", f"/api/get-group?id={self.stack}/team", cookie)
         group = json.loads(payload).get("data") if code == 200 else None
         if isinstance(group, dict):
             users = list(group.get("users") or [])
@@ -505,6 +576,62 @@ class DemoProp:
                     json.dumps(group),
                 )
 
+    def _workspace_container(self, login: str) -> str:
+        # Coder names containers coder-{owner}-{workspace}; the wizard's
+        # deterministic default workspace is the root domain with dots
+        # stripped plus "-workspace" (ADR 0019), so no lookup is needed.
+        ws = self.root.replace(".", "") + "-workspace"
+        return f"coder-{login}-{ws}"
+
+    def _wait_mount(self, container: str, timeout: int = 300) -> None:
+        # A just-created workspace boots for minutes (apt stage) before the
+        # rclone FUSE mount is live; writes into an unmounted ~ /shared land
+        # in the image layer and vanish — so wait for the mount, not the
+        # container (box-measured on the fresh gallery pass).
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            out = _run(
+                self.client,
+                f"docker exec {container} bash -lc "
+                '\'mount | grep -q "shared type fuse.rclone" '
+                "&& echo MOUNTED || true'",
+            )
+            if "MOUNTED" in out:
+                return
+            time.sleep(10)
+        raise RuntimeError(f"{container}: ~/shared FUSE mount never came up within {timeout}s")
+
+    def seed_fixtures(self) -> None:
+        """Two-person ~/shared fixture for the filex-versions frame.
+
+        Runs right after ``seed``: v1 truncates through the deployer's
+        mount, v2 appends through demo's — distinct authors, exact bytes
+        (70B then 134B), matching the shared-write / shared-seen-b
+        terminal shots verbatim. The office .docx lane is separate
+        (upload-office-seed.mjs via the web UI, not this bucket write).
+        """
+        login = self.email.split("@")[0]
+        a, b = self._workspace_container(login), self._workspace_container(DEMO_USER)
+        self._wait_mount(a)
+        self._wait_mount(b)
+
+        def write(container: str, payload: str, redirect: str) -> None:
+            fmt = payload.replace("\n", "\\n")  # printf reads \n escapes
+            inner = f'printf "{fmt}" {redirect} ~/shared/shared-act.txt; echo rc=$?'
+            out = _run(self.client, f"docker exec {container} bash -lc {shlex.quote(inner)}")
+            if "rc=0" not in out:
+                raise RuntimeError(f"{container} write failed: {out[:200]}")
+
+        write(a, SHARED_ACT_V1, ">")
+        time.sleep(6)  # let the version row land before the second author
+        write(b, SHARED_ACT_V2, ">>")
+        time.sleep(6)
+        size = _run(self.client, f"docker exec {a} bash -lc 'wc -c ~/shared/shared-act.txt'")
+        print(
+            f"shared-act.txt: {size.strip()} (expect "
+            f"{len(SHARED_ACT_V1) + len(SHARED_ACT_V2)} for two version rows)"
+        )
+
     def status(self) -> dict[str, list[str]]:
         token = self._coder_token()
         users = self.coder_users(token)
@@ -515,8 +642,9 @@ class DemoProp:
             casdoor_rows = []
         return {
             "casdoor": casdoor_rows,
-            "coder": [str(u.get("username")) for u in users
-                      if str(u.get("status") or "") != "deleted"],
+            "coder": [
+                str(u.get("username")) for u in users if str(u.get("status") or "") != "deleted"
+            ],
             "gitea": self.gitea_usernames(),
             "filex": self.filex_usernames(),
             "litellm": self.litellm_user_ids(),
@@ -535,9 +663,14 @@ class DemoProp:
 
     def teardown(self) -> None:
         token = self._coder_token()
-        demo = next((u for u in self.coder_users(token)
-                     if str(u.get("username")) == DEMO_USER
-                     and str(u.get("status") or "") != "deleted"), None)
+        demo = next(
+            (
+                u
+                for u in self.coder_users(token)
+                if str(u.get("username")) == DEMO_USER and str(u.get("status") or "") != "deleted"
+            ),
+            None,
+        )
         if demo:
             ws_before = self.coder_workspace_names(token, DEMO_USER)
             container = self._coder_server_container()
@@ -545,15 +678,19 @@ class DemoProp:
             # workspaces ("You cannot delete a user that has workspaces"),
             # so each workspace rides the product's own delete lane first.
             for ws in ws_before:
-                out = _run(self.client,
-                           f"docker exec -e CODER_URL=http://127.0.0.1:3000 "
-                           f"-e CODER_SESSION_TOKEN={token} {container} "
-                           f"/opt/coder delete {ws} --yes 2>&1; echo EXIT=$?")
+                out = _run(
+                    self.client,
+                    f"docker exec -e CODER_URL=http://127.0.0.1:3000 "
+                    f"-e CODER_SESSION_TOKEN={token} {container} "
+                    f"/opt/coder delete {ws} --yes 2>&1; echo EXIT=$?",
+                )
                 print(f"coder workspace '{ws}':\n{out}")
-            out = _run(self.client,
-                       f"docker exec -e CODER_URL=http://127.0.0.1:3000 "
-                       f"-e CODER_SESSION_TOKEN={token} {container} "
-                       f"/opt/coder users delete {DEMO_USER} 2>&1; echo EXIT=$?")
+            out = _run(
+                self.client,
+                f"docker exec -e CODER_URL=http://127.0.0.1:3000 "
+                f"-e CODER_SESSION_TOKEN={token} {container} "
+                f"/opt/coder users delete {DEMO_USER} 2>&1; echo EXIT=$?",
+            )
             # Measured: `users delete` rejects --yes ("unknown flag"); with no
             # TTY on docker exec the command runs straight through.
             print(f"coder user '{DEMO_USER}' (after {len(ws_before)} workspace(s)):\n{out}")
@@ -567,8 +704,14 @@ class DemoProp:
         print(f"gitea user '{DEMO_USER}' (purged, repos cascade): HTTP {code} {payload[:160]}")
 
         code, payload = self.filex("GET", "/api/admin/users")
-        demo_row = next((r for r in (json.loads(payload) if code == 200 else [])
-                         if isinstance(r, dict) and r.get("username") == DEMO_USER), None)
+        demo_row = next(
+            (
+                r
+                for r in (json.loads(payload) if code == 200 else [])
+                if isinstance(r, dict) and r.get("username") == DEMO_USER
+            ),
+            None,
+        )
         if demo_row:
             code, payload = self.filex("DELETE", f"/api/admin/users/{demo_row['id']}")
             print(f"filex user '{DEMO_USER}': HTTP {code} {payload[:160]}")
@@ -576,9 +719,12 @@ class DemoProp:
             print("filex: no demo user")
 
         key = self._litellm_key()
-        raw = _run(self.client, f"curl -s -m 20 -X POST -H 'Authorization: Bearer {key}' "
-                                f"-H 'Content-Type: application/json' "
-                                f"-d '{{\"user_ids\": [\"{DEMO_USER}\"]}}' http://127.0.0.1:4000/user/delete")
+        raw = _run(
+            self.client,
+            f"curl -s -m 20 -X POST -H 'Authorization: Bearer {key}' "
+            f"-H 'Content-Type: application/json' "
+            f'-d \'{{"user_ids": ["{DEMO_USER}"]}}\' http://127.0.0.1:4000/user/delete',
+        )
         print(f"litellm user '{DEMO_USER}': {raw[:200]}")
 
         # Casdoor row LAST: while the door row lives, every consumer lane
@@ -586,7 +732,9 @@ class DemoProp:
         # person out of the org (and out of the next deprovision pass).
         try:
             code, payload = self.casdoor(
-                "POST", "/api/delete-user", self._casdoor_cookie(),
+                "POST",
+                "/api/delete-user",
+                self._casdoor_cookie(),
                 json.dumps({"owner": self.stack, "name": DEMO_USER}),
             )
             print(f"casdoor user '{DEMO_USER}': HTTP {code} {payload[:160]}")
@@ -596,7 +744,7 @@ class DemoProp:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=["status", "seed", "teardown"])
+    parser.add_argument("action", choices=["status", "seed", "seed-fixtures", "teardown"])
     parser.add_argument("--env-file", type=Path, required=True)
     parser.add_argument("--host", help="defaults to VPS_HOST in the env file")
     args = parser.parse_args()
@@ -611,13 +759,19 @@ def main() -> int:
         parser.error("--host required (no VPS_HOST in the env file)")
     client = _ssh(host, values["VPS_ROOT_PASSWORD"])
     try:
-        prop = DemoProp(client, values["ROOT_DOMAIN"],
-                        values["DOKPLOY_ADMIN_EMAIL"], values["DOKPLOY_ADMIN_PASSWORD"],
-                        stack=values.get("STACK_NAME", ""))
+        prop = DemoProp(
+            client,
+            values["ROOT_DOMAIN"],
+            values["DOKPLOY_ADMIN_EMAIL"],
+            values["DOKPLOY_ADMIN_PASSWORD"],
+            stack=values.get("STACK_NAME", ""),
+        )
         if args.action == "teardown":
             prop.teardown()
         elif args.action == "seed":
             prop.seed()
+        elif args.action == "seed-fixtures":
+            prop.seed_fixtures()
         print(json.dumps(prop.status(), indent=2))
     finally:
         client.close()
