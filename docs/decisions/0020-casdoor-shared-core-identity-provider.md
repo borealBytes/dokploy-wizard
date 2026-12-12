@@ -1107,3 +1107,28 @@ Teardown telemetry from the same cycle (0006): the attempt-1 uninstall died
 on residual 1022s — the fourth measurement of the ~15-min force-kill
 expiry — and the cooldown retry converged in 12.2 s, the third same-day
 sub-minute confirmation of the ledger-retry doctrine.
+
+### Addendum (2026-12-12, third-gen rebuild): the gate stands between install and first modify
+
+A full-lifecycle night — cold install from a zero-state box, destroy-data
+uninstall, modify — measured the two-pass converge's window from the fresh
+side. The install's `cloudflare_access` phase creates the Access app + OTP
+policy over the door hostname exactly as correction 10 predicts (the SSO
+oracle is false at plan time — the block has not shipped into the compose
+yet), and no later pass runs in the same invocation, so the gate stays UP
+on the just-installed box: a brand-new browser context hitting any
+door-backed surface bounces at `*.cloudflareaccess.com`'s email-OTP
+challenge, and a headless lane has no mailbox. The nightly gallery seed met
+exactly that wall.
+
+The remediation is the designed lane, not manual Cloudflare surgery: the
+next `modify` — the remote helper forwards `--force-phase
+cloudflare_access` for a targeted pass — runs with the oracle now true and
+the wizard takes its own gate down: app and policy over the door and the
+admin hostnames, plus the wizard-owned OTP provider (policy-then-app, the
+ledger-scoped correction 10 lane). All five removals reported in the pass
+receipt, independently verified absent on the operator CLI lane afterward.
+
+Corollary for operator runbooks: any door-backed automation that drives a
+fresh browser context must run after the first post-install modify, or it
+is testing the Access wall, not the door.
