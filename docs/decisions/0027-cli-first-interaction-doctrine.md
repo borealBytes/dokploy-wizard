@@ -63,10 +63,22 @@ on board.
 
 ## Verification Plan
 
-- [ ] Adapter lands with the same test battery green and a box proof pass
+- [x] Adapter lands with the same test battery green and a box proof pass
       exercising the migrated lanes.
-- [ ] Each migrated call site cites the CLI verb; each surviving API call
+- [x] Each migrated call site cites the CLI verb; each surviving API call
       cites its exception number.
+
+Measured receipts (2026-12-12, reference box — closes the plan):
+proof #1 (196.8s) fired the nodejs+npm remediation exactly as designed;
+proof #2 (45.6s) passed with `dokploy_cli: pass` at the prereq gate; the
+full lifecycle then ran end-to-end on the box (fresh install 775s from
+zero → destroy-data uninstall, ledger retry converging on the Cloudflare
+edge-session flake → modify pass, exit 0). During that modify pass an
+exec-wrapper on the pinned binary captured **28 wizard-spawned
+subprocess argvs** — project reads, compose create/update/env lanes, ai
+reads — direct evidence the migrated lanes speak the CLI on a real
+mutation pass, not just the noop gate (wrapper removed after; battery at
+land: 1435 passed, ruff, mypy clean).
 
 ## Addendum (2026-12-12, implementation slice — Dokploy token lane)
 
