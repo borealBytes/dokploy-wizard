@@ -423,6 +423,91 @@ def test_build_matrix_ledger_persists_narrow_service_and_data_scopes() -> None:
     )
 
 
+def test_dokploy_matrix_re_read_beats_a_foreign_build_time_snapshot(
+    tmp_path: Path,
+) -> None:
+    # Box-measured roster pass (ADR 0020): the non-empty build-time snapshot
+    # of an already-seeded box carries OTHER surfaces' rows; the door rows
+    # for a NEWLY enabled pack arrive later in the same pass, and the old
+    # empty-guard skipped the re-read — Synapse deployed without a door.
+    from dokploy_wizard.core.models import PackSharedAllocation
+    from dokploy_wizard.state import write_casdoor_clients
+    from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
+
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-12T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="matrix",
+                    app_name="app-matrix",
+                    client_id="mx-client",
+                    client_secret="mx-secret",
+                    redirect_uris=("https://matrix.example.com/_synapse/oidc/callback",),
+                ),
+            ),
+        ),
+    )
+    backend = DokployMatrixBackend(
+        api_url="https://dokploy.example.com",
+        api_key="dokp-key-123",
+        state_dir=tmp_path,
+        stack_name="wizard-stack",
+        hostname="matrix.example.com",
+        shared_allocation=PackSharedAllocation(
+            pack_name="matrix",
+            network_alias="matrix",
+            postgres=None,
+            redis=None,
+        ),
+        postgres_service_name="wizard-stack-postgres",
+        redis_service_name="wizard-stack-redis",
+        secret_refs=("wizard-stack-matrix-registration-shared-secret",),
+        oidc_env={"CODER_OIDC_CLIENT_ID": "foreign-surface-snapshot"},
+        casdoor_hostname="auth.example.com",
+        casdoor_front_door=False,
+        client=FakeDokployApiClient(),
+    )
+
+    values = backend._federated_oidc_values()
+
+    assert values["SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID"] == "mx-client"
+
+
+def test_dokploy_matrix_keeps_an_injected_snapshot_without_a_document(
+    tmp_path: Path,
+) -> None:
+    # The merge must not discard injected values on a box with no seed
+    # document (unit tests and pre-seed fresh installs): an empty document
+    # leaves the build-time map standing.
+    from dokploy_wizard.core.models import PackSharedAllocation
+
+    backend = DokployMatrixBackend(
+        api_url="https://dokploy.example.com",
+        api_key="dokp-key-123",
+        state_dir=tmp_path,
+        stack_name="wizard-stack",
+        hostname="matrix.example.com",
+        shared_allocation=PackSharedAllocation(
+            pack_name="matrix",
+            network_alias="matrix",
+            postgres=None,
+            redis=None,
+        ),
+        postgres_service_name="wizard-stack-postgres",
+        redis_service_name="wizard-stack-redis",
+        secret_refs=("wizard-stack-matrix-registration-shared-secret",),
+        oidc_env={"CODER_OIDC_CLIENT_ID": "injected"},
+        casdoor_hostname="auth.example.com",
+        casdoor_front_door=False,
+        client=FakeDokployApiClient(),
+    )
+
+    assert backend._federated_oidc_values() == {"CODER_OIDC_CLIENT_ID": "injected"}
+
+
 def test_dokploy_matrix_backend_creates_one_compose_for_service_and_data() -> None:
     desired_state = resolve_desired_state(
         RawEnvInput(
@@ -585,6 +670,15 @@ def test_dokploy_matrix_compose_generates_static_config_on_first_start() -> None
 
     assert 'entrypoint: ["/bin/sh", "-c"]' in rendered
     assert "migrate_config" in rendered
+    # Box-measured (first matrix boot on the reference box): a folded
+    # `command: >-` STRING is tokenized into argv by Dokploy's compose lane,
+    # so the container ran sh -c 'if' and dash died "expecting then" in a
+    # restart loop. The script must live in exactly one argv slot.
+    assert "command: >-" not in rendered
+    assert (
+        "    command: ['if [ ! -f /data/homeserver.yaml ]; then"
+        " /start.py migrate_config; fi && exec /start.py']" in rendered
+    )
     assert "SYNAPSE_NO_TLS: 'yes'" in rendered
     assert "SYNAPSE_CONFIG_PATH: /data/homeserver.yaml" in rendered
     assert (

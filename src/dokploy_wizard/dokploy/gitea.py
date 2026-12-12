@@ -901,15 +901,21 @@ class DokployGiteaBackend:
         """The Casdoor provider env block, re-reading state when needed.
 
         Same mid-run convergence as the coder backend: lifecycle builds the
-        backend before the shared-core phase seeds, so an empty build-time
-        map is re-read from the state directory at compose render time. The
-        root domain only feeds Coder's email-domain pin, so the re-read of
-        this surface passes it empty.
+        backend before the shared-core phase seeds, so the seed document is
+        re-read at render time and wins over the (possibly stale, possibly
+        foreign-surface-only) build-time snapshot. The root domain only
+        feeds Coder's email-domain pin, so the re-read of this surface
+        passes it empty.
         """
-        if not self._oidc_env:
-            from dokploy_wizard.casdoor.clients import federated_surface_values
+        # Box-measured roster pass (ADR 0020): the re-read must key on
+        # "my surface's rows are missing", not on "the map is empty" — an
+        # already-seeded box's snapshot is non-empty yet lacks a NEWLY
+        # enabled surface's rows, and the empty-check let the door silently
+        # drop out of the render.
+        from dokploy_wizard.casdoor.clients import federated_surface_values
 
-            self._oidc_env = federated_surface_values(
+        self._oidc_env = (
+            federated_surface_values(
                 self._state_dir,
                 casdoor_planned=self._casdoor_hostname != "",
                 casdoor_hostname=self._casdoor_hostname,
@@ -917,6 +923,8 @@ class DokployGiteaBackend:
                 enabled_packs=("gitea",),
                 front_door=self._casdoor_front_door,
             )
+            or self._oidc_env
+        )
         return self._oidc_env
 
     def _find_compose_locator(self) -> _ComposeLocator | None:

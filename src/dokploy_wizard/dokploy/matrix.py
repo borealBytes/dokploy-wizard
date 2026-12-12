@@ -97,11 +97,15 @@ class DokployMatrixBackend:
         self._casdoor_front_door = casdoor_front_door
 
     def _federated_oidc_values(self) -> Mapping[str, str]:
-        if not self._oidc_env:
-            from dokploy_wizard.casdoor.clients import federated_surface_values
+        # Box-measured roster pass (ADR 0020): re-read the seed document on
+        # EVERY render and let it win — the old empty-check missed the
+        # already-seeded box whose snapshot carries OTHER surfaces' rows,
+        # silently rendering a newly federated pack without the door.
+        from dokploy_wizard.casdoor.clients import federated_surface_values
 
-            _, _, tail = self._hostname.partition(".")
-            self._oidc_env = federated_surface_values(
+        _, _, tail = self._hostname.partition(".")
+        self._oidc_env = (
+            federated_surface_values(
                 self._state_dir,
                 casdoor_planned=self._casdoor_hostname != "",
                 casdoor_hostname=self._casdoor_hostname,
@@ -110,6 +114,8 @@ class DokployMatrixBackend:
                 front_door=self._casdoor_front_door,
                 matrix_hostname=self._hostname,
             )
+            or self._oidc_env
+        )
         return self._oidc_env
 
     def get_service(self, resource_id: str) -> MatrixResourceRecord | None:
@@ -495,9 +501,14 @@ def _render_compose_file(
         "    image: matrixdotorg/synapse:latest\n"
         "    restart: unless-stopped\n"
         '    entrypoint: ["/bin/sh", "-c"]\n'
-        "    command: >-\n"
-        "      if [ ! -f /data/homeserver.yaml ]; then /start.py migrate_config; fi &&\n"
-        "      exec /start.py\n"
+        # Single-element flow list, deliberately: Dokploy's compose lane
+        # tokenizes a STRING command into argv, so a folded `>-` scalar
+        # (box-measured, first matrix boot) reached the container as
+        # sh -c 'if' '[ ! -f ...' — dash parsing a bare `if` and dying
+        # with "expecting then" in a restart loop. One list element keeps
+        # the whole script in one argv slot.
+        "    command: ['if [ ! -f /data/homeserver.yaml ]; then /start.py migrate_config; fi &&"
+        " exec /start.py']\n"
         "    environment:\n"
         f"      SYNAPSE_SERVER_NAME: {hostname}\n"
         "      SYNAPSE_REPORT_STATS: 'no'\n"

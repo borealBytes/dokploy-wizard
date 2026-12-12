@@ -60,7 +60,8 @@ that rejection:
 - Fresh Ubuntu boxes get swap sized to the machine at install time, with no
   operator action; opting out is `HOST_SWAP_PERCENT=0`.
 - The reference box's hand-made 4 GB file (the night before this ADR) is
-  adopted and grown to the 5 GB target on the next modify — same path, same
+  adopted and grown to the declared-fact target (6 GB with
+  `HOST_MEMORY_GB=12`) on the next modify — same path, same
   fstab line, no orphan.
 - `inspect-state` / the flow summary carries `host_swap` with the outcome,
   target, and actions taken, so the insurance is visible, not folklore.
@@ -71,6 +72,9 @@ that rejection:
       ride a real modify without an unmodeled-change rejection (unit).
 - [x] Sizing, grow-only, recipe, dd fallback, fstab idempotence, mock skip,
       non-Ubuntu skip, privilege-failure note (unit).
-- [ ] Box: modify with `PACKS` gains `headscale,matrix,moodle` converges
-      `4095 MB -> 5 GB` (the 50% default on an 11-GiB-fact host), reports
-      `outcome=converged` in the summary.
+- [x] Box: the roster `modify` (`PACKS` + `headscale,matrix,moodle`) ran the
+      lane: the hand-made 4 GB file was adopted and grown to the 6 GB target
+      (`HOST_MEMORY_GB=12` declared; measured `/swapfile` 6,442,450,944 bytes
+      at pass time, `swapon --show` active, exactly one
+      `/etc/fstab` line). The summary row is captured on the relaunched pass
+      (the first one aborted at the matrix pack — ADR 0020 box receipt).

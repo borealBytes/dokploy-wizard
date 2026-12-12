@@ -90,18 +90,24 @@ class DokployHeadscaleBackend:
         self._casdoor_front_door = casdoor_front_door
 
     def _federated_oidc_values(self) -> Mapping[str, str]:
-        if not self._oidc_env:
-            from dokploy_wizard.casdoor.clients import federated_surface_values
+        # Box-measured roster pass (ADR 0020): re-read the seed document on
+        # EVERY render and let it win — the old empty-check missed the
+        # already-seeded box whose snapshot carries OTHER surfaces' rows,
+        # silently rendering a newly federated pack without the door.
+        from dokploy_wizard.casdoor.clients import federated_surface_values
 
-            self._oidc_env = federated_surface_values(
-                self._state_dir,
-                casdoor_planned=self._casdoor_hostname != "",
-                casdoor_hostname=self._casdoor_hostname,
-                root_domain=self._root_domain(),
-                enabled_packs=("headscale",),
-                front_door=self._casdoor_front_door,
-                headscale_hostname=self._hostname,
+        self._oidc_env = (
+            federated_surface_values(
+                    self._state_dir,
+                    casdoor_planned=self._casdoor_hostname != "",
+                    casdoor_hostname=self._casdoor_hostname,
+                    root_domain=self._root_domain(),
+                    enabled_packs=("headscale",),
+                    front_door=self._casdoor_front_door,
+                    headscale_hostname=self._hostname,
             )
+            or self._oidc_env
+        )
         return self._oidc_env
 
     def _root_domain(self) -> str:

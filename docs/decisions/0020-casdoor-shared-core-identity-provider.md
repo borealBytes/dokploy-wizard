@@ -1197,3 +1197,32 @@ the Moodle issuer SQL applied (login page button renders; `showloginform`
 follows the flag), Synapse answering `/_synapse/oidc/auth` with a door
 redirect, and Headscale 302ing its callback path to the door. Screenshots
 land with the gallery refresh.
+
+#### Box receipt, first roster pass (2026-12-12, partial)
+
+The pass cleared the preflight that had rejected the same env an hour
+earlier (declared `HOST_MEMORY_GB`; see ADR 0028) and converged
+headscale — container up, phase green. Matrix deployed and then
+**crash-looped**, and its first real boot measured a compose-lane trap
+no fixture had caught: Dokploy's compose deployment **tokenizes a
+string-form `command:` into argv**, so the Synapse container received
+`sh -c 'if'` with the rest of the migrate-config guard as positional
+arguments, and dash died on a bare `if` — `Syntax error: end of file
+unexpected (expecting "then")`, exit 2, restart loop, health check
+rightly failing. The renderer now ships the guard as a single-element
+flow list (`command: ['if …; then …; fi && exec /start.py']`), keeping
+the whole script in one argv slot; pinned by unit test with the trap
+documented at the call site. The pass also measured a **second, subtler
+defect**: the headscale and matrix composes deployed WITHOUT their OIDC
+blocks although the seed had issued all seven clients minutes earlier.
+The five pack twins re-read `casdoor-clients.json` at render time only
+`if not self._oidc_env` — but on an already-seeded box the build-time
+snapshot is non-empty (it carries coder/gitea/filex rows) yet lacks the
+NEWLY enabled surface, so the guard never fired and the door silently
+dropped from the render. All five twins now re-read the seed document on
+EVERY render and let it win, with the snapshot as fallback only while
+the document carries nothing for the surface (injected values in unit
+tests keep standing); pinned by regression tests on two twins. The moodle phase never ran (the pass
+aborted at matrix); the relaunch carries the fix. Headscale's door
+callback and the full portal re-shoot stay open on the checklist until
+the green pass lands.

@@ -334,6 +334,51 @@ def test_build_headscale_ledger_persists_narrow_service_scope() -> None:
     )
 
 
+
+def test_dokploy_headscale_re_read_beats_a_foreign_build_time_snapshot(
+    tmp_path: Path,
+) -> None:
+    # Box-measured roster pass (ADR 0020): on an already-seeded box the
+    # build-time snapshot is NON-EMPTY (it carries coder/gitea/filex rows)
+    # yet lacks a newly enabled surface, and the old empty-guard skipped the
+    # re-read — headscale deployed without a door. The seed document must
+    # win at render time.
+    from dokploy_wizard.casdoor.clients import HEADSCALE_OIDC_CLIENT_ID_KEY
+    from dokploy_wizard.state import write_casdoor_clients
+    from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
+
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-12T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="headscale",
+                    app_name="app-headscale",
+                    client_id="hs-client",
+                    client_secret="hs-secret",
+                    redirect_uris=("https://headscale.example.com/oidc/2.4.0/callback",),
+                ),
+            ),
+        ),
+    )
+    backend = DokployHeadscaleBackend(
+        api_url="https://dokploy.example.com",
+        api_key="dokp-key-123",
+        state_dir=tmp_path,
+        stack_name="wizard-stack",
+        hostname="headscale.example.com",
+        oidc_env={"CODER_OIDC_CLIENT_ID": "foreign-surface-snapshot"},
+        casdoor_hostname="auth.example.com",
+        casdoor_front_door=False,
+        client=FakeDokployApiClient(),
+    )
+
+    values = backend._federated_oidc_values()
+
+    assert values[HEADSCALE_OIDC_CLIENT_ID_KEY] == "hs-client"
+
 def test_dokploy_headscale_backend_creates_and_reuses_compose_service() -> None:
     client = FakeDokployApiClient()
     backend = DokployHeadscaleBackend(
