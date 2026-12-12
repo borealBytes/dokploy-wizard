@@ -1233,6 +1233,19 @@ steady state at a hash check plus a container look and redeploys exactly
 when the rendered bytes (or the container) moved — the same call their
 own `reuse_existing` branches already make. The flip turns three
 previously-zero-create test doctrine lines into positive assertions.
+And the onion had a **fourth layer**: with the re-apply finally in place,
+a box-side probe rendered the SAME doorless compose the box had — the
+gitea front-door branch ends in `return values` (to keep the inert nine
+off the wire), and the roster commit appended the matrix and headscale
+blocks BELOW it, so under `CASDOOR_FRONT_DOOR=1` every surface federated
+after gitea was silently dead code — the true root of the doorless
+composes, and the reason headscale's roster-4 redeploy still shipped
+without its OIDC env. The early return became an if/else fall-through;
+the regression test calls the chokepoint with FOUR surfaces enabled at
+once under the front door, because the file's established
+single-pack-per-call test culture is exactly what hid an ordering bug.
+(Moodle's issuer lane reads the seed document directly and was never in
+this path's line of fire.)
 The moodle phase never ran (the pass
 aborted at matrix); the relaunch carries the fix. Headscale's door
 callback and the full portal re-shoot stay open on the checklist until

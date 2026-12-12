@@ -507,22 +507,28 @@ def federated_surface_values(
             # let the built-in bounce fire.
             values[GITEA_DISABLE_PASSWORD_FORM_KEY] = "false"
             values[GITEA_DISABLE_PASSKEY_KEY] = "false"
-            return values
-        # The provider metadata URL, not the bare origin: Gitea discovers the
-        # token/userinfo endpoints from the well-known document.
-        values[GITEA_OIDC_ENDPOINT_KEY] = (
-            f"https://{casdoor_hostname}/.well-known/openid-configuration"
-        )
-        values[GITEA_OIDC_CLIENT_ID_KEY] = gitea.client_id
-        values[GITEA_OIDC_CLIENT_SECRET_KEY] = gitea.client_secret
-        values[GITEA_OIDC_SCOPES_KEY] = _GITEA_OIDC_SCOPES
-        values[GITEA_OIDC_USERNAME_KEY] = _GITEA_OIDC_USERNAME_CLAIM
-        values[GITEA_OIDC_EMAIL_KEY] = _GITEA_OIDC_EMAIL_CLAIM
-        # The migration keystone (ADR 0020): an existing local row adopts the
-        # OIDC identity on the verified email instead of a duplicate appearing.
-        values[GITEA_OIDC_LINK_EXISTING_USER_BY_EMAIL_KEY] = _GITEA_OIDC_TRUE
-        values[GITEA_OIDC_AUTO_PROVISION_KEY] = _GITEA_OIDC_TRUE
-        values[GITEA_OIDC_BUTTON_TEXT_KEY] = _GITEA_OIDC_BUTTON_TEXT
+            # Box-measured roster pass (ADR 0020): this branch must NOT
+            # return — the matrix and headscale blocks live BELOW it, and
+            # an early return here made the front door (the mode this
+            # branch only fires under) silently strip every surface added
+            # after gitea. Fall through instead; the nine inert keys are
+            # skipped by the else.
+        else:
+            # The provider metadata URL, not the bare origin: Gitea discovers the
+            # token/userinfo endpoints from the well-known document.
+            values[GITEA_OIDC_ENDPOINT_KEY] = (
+                f"https://{casdoor_hostname}/.well-known/openid-configuration"
+            )
+            values[GITEA_OIDC_CLIENT_ID_KEY] = gitea.client_id
+            values[GITEA_OIDC_CLIENT_SECRET_KEY] = gitea.client_secret
+            values[GITEA_OIDC_SCOPES_KEY] = _GITEA_OIDC_SCOPES
+            values[GITEA_OIDC_USERNAME_KEY] = _GITEA_OIDC_USERNAME_CLAIM
+            values[GITEA_OIDC_EMAIL_KEY] = _GITEA_OIDC_EMAIL_CLAIM
+            # The migration keystone (ADR 0020): an existing local row adopts the
+            # OIDC identity on the verified email instead of a duplicate appearing.
+            values[GITEA_OIDC_LINK_EXISTING_USER_BY_EMAIL_KEY] = _GITEA_OIDC_TRUE
+            values[GITEA_OIDC_AUTO_PROVISION_KEY] = _GITEA_OIDC_TRUE
+            values[GITEA_OIDC_BUTTON_TEXT_KEY] = _GITEA_OIDC_BUTTON_TEXT
 
     matrix = credentials.get("matrix") if "matrix" in enabled_packs else None
     if matrix is not None and matrix_hostname != "":

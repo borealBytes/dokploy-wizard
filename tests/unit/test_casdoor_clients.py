@@ -160,6 +160,39 @@ def test_only_enabled_surfaces_are_emitted(tmp_path: Path) -> None:
     ) == set(FILEX_OIDC_ENV_ORDER) - {"FILEX_OIDC_AUTO_REDIRECT"}
 
 
+def test_front_door_ships_every_surface_together_not_just_the_first(
+    tmp_path: Path,
+) -> None:
+    # Box-measured roster pass (ADR 0020): the gitea front-door branch once
+    # `return values`-ed early, so under CASDOOR_FRONT_DOOR the matrix and
+    # headscale blocks — appended BELOW it in the roster commit — were dead
+    # code and the box deployed doorless composes with zero failing logs.
+    # Every surface must ship in one call. Single-pack-per-call tests are
+    # what let the ordering bug hide.
+    _seed(
+        tmp_path,
+        _record("coder", client_id="cid", client_secret="csecret"),
+        _record("gitea", client_id="gid", client_secret="gsecret"),
+        _record("matrix", client_id="mid", client_secret="msecret"),
+        _record("headscale", client_id="hid", client_secret="hsecret"),
+    )
+
+    values = _values(
+        tmp_path,
+        enabled_packs=("coder", "gitea", "matrix", "headscale"),
+        front_door=True,
+        matrix_hostname="matrix.example.com",
+        headscale_hostname="headscale.example.com",
+    )
+
+    assert values["GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM"] == "false"
+    assert values["GITEA__service__ENABLE_PASSKEY_AUTHENTICATION"] == "false"
+    assert values["SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID"] == "mid"
+    assert values["SYNAPSE_DISABLE_PASSWORD_LOGIN"] == "true"
+    assert values["HEADSCALE_OIDC_CLIENT_ID"] == "hid"
+    assert values["HEADSCALE_DISABLE_REGULAR_USER_ACCESS"] == "true"
+
+
 def test_front_door_flag_swaps_the_form_hide_keys(tmp_path: Path) -> None:
     """CASDOOR_FRONT_DOOR is one env line per surface, additive on coder/filex
     and a replacement on gitea (the inert nine step down for the two REAL
