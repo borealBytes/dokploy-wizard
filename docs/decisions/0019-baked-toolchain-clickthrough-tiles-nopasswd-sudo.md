@@ -357,3 +357,26 @@ zero ≥400 responses; the workspace autostart lane starts the front on boot
 with the persisted password (no operator-visible secret anywhere, doctrine
 unchanged). The boot script `pkill -f opencode-auth-shim.py` migrates old
 volumes.
+
+## Addendum (2026-12-12): the OpenCode Web agent switcher is seeded, not remembered
+
+The workspace operator noticed the composer no longer offered Plan/Build
+modes on the rebuilt box. Box-measured through a scripted fresh browser: the
+switch is Settings -> Preferences -> "Show agent", its state is the
+browser's localStorage key `settings.v3` (`general.showCustomAgents`), the
+default for an unseeded browser is HIDDEN (falling back to the Build agent),
+and the flip produces no server-side write — `/api/agent` always listed
+plan and build as visible primary agents. What "used to be there" was
+accumulated browser state, not a wizard lane: no blob in this repo's history
+ever seeded the key (grep across all template/proxy generations).
+
+The lane now seeds it where the doctrine already lives: the auth-front owns
+the document response (the no-cache rewrite from the 2026-12-10 lesson), so
+`opencode-auth-front.cjs` (v4) buffers the `GET /` response — Connection:
+close already makes the boundary deterministic — injects one inline script
+after `<head>` that sets the default ONLY when the browser has no
+`settings.v3` at all, recomputes Content-Length, and streams. A human who
+toggled the preference keeps their choice; the chunked-document fallback is
+bounded at 64 KiB. `terraform validate` on the pinned coder image (1.17.2)
+gated the change before the push, per the ADR 0019 parse-trap doctrine; the
+template test pins the BOOT script and the v4 banner.

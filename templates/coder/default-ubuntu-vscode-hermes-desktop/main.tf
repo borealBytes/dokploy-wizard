@@ -2229,10 +2229,16 @@ const AUTH = "Authorization: Basic " + Buffer.from("opencode:" + env.OPENCODE_SE
 const TOKEN = encodeURIComponent(JSON.stringify("opencode:" + env.OPENCODE_SERVER_PASSWORD));
 const PORT = Number(env.OPENCODE_WEB_PORT || 4096), UP = Number(env.OPENCODE_SERVE_PORT || 4097);
 const NOCACHE = new Set(["/", "/index.html", "/sw.js", "/manifest.webmanifest"]);
+// Wizard seed (ADR 0019 addendum, 2026-12-12): opencode web keeps the
+// composer's agent switcher (Plan/Build) behind a Preferences toggle whose
+// state is browser-local and DEFAULTS TO HIDDEN. Injected before the app
+// boots, and only when the browser has no saved preference at all — a human
+// who flipped the toggle keeps their choice.
+const BOOT = '<script>try{if(!localStorage.getItem("settings.v3"))localStorage.setItem("settings.v3",JSON.stringify({general:{showCustomAgents:true}}))}catch(e){}</script>';
 net.createServer((sock) => {
   const up = net.connect(UP, "127.0.0.1");
   let buf = Buffer.alloc(0), bodyLeft = 0, noCacheReq = false, closed = false;
-  let rbuf = null;
+  let rbuf = null, docMode = false, docLen = -1;
   const forwardHead = (head) => {
     let lines = head.toString("latin1").split("\r\n");
     const rl = (lines[0] || "").split(" ");
@@ -2253,6 +2259,7 @@ net.createServer((sock) => {
     up.write(lines.join("\r\n") + "\r\n\r\n");
     bodyLeft = clen;
     noCacheReq = (method === "GET" || method === "HEAD") && NOCACHE.has(path);
+    docMode = method === "GET" && (path === "/" || path === "/index.html");
   };
   const onClient = () => {
     for (;;) {
@@ -2271,12 +2278,37 @@ net.createServer((sock) => {
   };
   sock.on("data", (d) => { buf = Buffer.concat([buf, d]); onClient(); });
   sock.on("end", () => { onClient(); });
+  const flushDoc = () => {
+    const j = rbuf.indexOf("\r\n\r\n");
+    const status = Number(((rbuf.subarray(0, j).toString("latin1").split("\r\n")[0] || "").split(" ")[1] || 0));
+    let head = rbuf.subarray(0, j).toString("latin1").split("\r\n")
+      .filter((l) => !/^\s*(cache-control|content-length):/i.test(l));
+    let body = rbuf.subarray(j + 4);
+    if (status === 200 && body.length < 512 * 1024) {
+      const s = body.toString("utf8");
+      const at = s.indexOf("<head>");
+      if (at !== -1) body = Buffer.from(s.slice(0, at + 6) + BOOT + s.slice(at + 6), "utf8");
+    }
+    head.push("Cache-Control: no-cache");
+    if (status !== 204 && status !== 304) head.push("Content-Length: " + body.length);
+    sock.write(Buffer.from(head.join("\r\n") + "\r\n\r\n", "latin1"));
+    if (body.length) sock.write(body);
+    rbuf = null; noCacheReq = false; docMode = false; docLen = -1;
+  };
   up.on("data", (d) => {
     if (rbuf === null && !noCacheReq) { sock.write(d); return; }
     if (rbuf === null) rbuf = Buffer.alloc(0);
     rbuf = Buffer.concat([rbuf, d]);
     const j = rbuf.indexOf("\r\n\r\n");
-    if (j === -1) { if (rbuf.length > 65536) { sock.write(rbuf); rbuf = null; } return; }
+    if (j === -1) { if (rbuf.length > 65536) { sock.write(rbuf); rbuf = null; docMode = false; } return; }
+    if (docMode) {
+      const m = /^\s*content-length:[ \t]*(\d+)/im.exec(rbuf.subarray(0, j).toString("latin1"));
+      docLen = m ? Number(m[1]) : -1;
+      const have = rbuf.length - (j + 4);
+      if (docLen >= 0 ? have < docLen : have < 65536) return;
+      flushDoc();
+      return;
+    }
     const head = rbuf.subarray(0, j).toString("latin1").split("\r\n")
       .filter((l) => !/^\s*cache-control:/i.test(l));
     head.push("Cache-Control: no-cache");
@@ -2285,11 +2317,11 @@ net.createServer((sock) => {
     if (tail.length) sock.write(tail);
     rbuf = null; noCacheReq = false;
   });
-  up.on("end", () => { if (rbuf) { sock.write(rbuf); rbuf = null; } sock.end(); });
+  up.on("end", () => { if (rbuf) { if (docMode) flushDoc(); else sock.write(rbuf); rbuf = null; } sock.end(); });
   up.on("error", () => sock.destroy());
   sock.on("error", () => up.destroy());
   sock.on("close", () => up.destroy());
-}).listen(PORT, "127.0.0.1", () => console.log("auth-front v3 up on", PORT));
+}).listen(PORT, "127.0.0.1", () => console.log("auth-front v4 up on", PORT));
 FRONTEOF
     # The serve password is STABLE across boots: regenerated once, persisted on
     # the home volume thereafter (measured f16: a per-boot rotation made every

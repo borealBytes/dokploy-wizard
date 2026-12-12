@@ -263,6 +263,13 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
     # document/SW/manifest scope to force revalidation.
     assert "Cache-Control: no-cache" in template
     assert 'const NOCACHE = new Set(["/", "/index.html", "/sw.js", "/manifest.webmanifest"]);' in template
+    # 2026-12-12 (ADR 0019 addendum): the composer's Plan/Build switcher is a
+    # browser-local toggle that defaults to hidden, so the front seeds it for
+    # any browser with NO saved preference — injected into the document head
+    # before the app boots, and a human's explicit toggle always wins.
+    assert 'localStorage.getItem("settings.v3")' in template
+    assert "showCustomAgents" in template
+    assert "auth-front v4 up on" in template
     assert "/home/coder/.config/dokploy/opencode-web.env" in template
     assert "OPENCODE_SERVER_PASSWORD" in template
     assert "opencode-server-password" not in template
