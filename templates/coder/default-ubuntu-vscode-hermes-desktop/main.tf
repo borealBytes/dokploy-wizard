@@ -2255,6 +2255,12 @@ net.createServer((sock) => {
       const m = /^[ \t]*content-length:[ \t]*(\d+)/i.exec(l); if (m) clen = Number(m[1]);
       return true;
     });
+    // v5 (box-measured 2026-12-12): a gzipped document hides <head> from the
+    // BOOT injector, so the document request must go upstream with identity
+    // encoding. Assets keep their compression.
+    if (method === "GET" && (path === "/" || path === "/index.html")) {
+      lines = lines.filter((l) => !/^\s*accept-encoding:/i.test(l));
+    }
     lines.push(AUTH, "Connection: close");
     up.write(lines.join("\r\n") + "\r\n\r\n");
     bodyLeft = clen;
@@ -2321,7 +2327,18 @@ net.createServer((sock) => {
   up.on("error", () => sock.destroy());
   sock.on("error", () => up.destroy());
   sock.on("close", () => up.destroy());
-}).listen(PORT, "127.0.0.1", () => console.log("auth-front v4 up on", PORT));
+}).listen(PORT, "127.0.0.1", () => {
+  // v5: the startup script compares this marker against the file's hash to
+  // decide whether the in-place process is stale — without it, the pgrep
+  // guard below would keep an old front alive across template updates
+  // forever (measured: v4 landed on disk, the running v3 never noticed).
+  try {
+    const crypto = require("node:crypto");
+    fs.writeFileSync("/tmp/.opencode-front-hash",
+      crypto.createHash("sha256").update(fs.readFileSync(__filename)).digest("hex"));
+  } catch (e) {}
+  console.log("auth-front v5 up on", PORT);
+});
 FRONTEOF
     # The serve password is STABLE across boots: regenerated once, persisted on
     # the home volume thereafter (measured f16: a per-boot rotation made every
@@ -2355,6 +2372,18 @@ ENVEOF
     # and it 302s a bare / to /?auth_token="opencode:<password>" — the client
     # consumes the token and strips it, so even a fresh browser profile is
     # click-through with no pairing step.
+    # v5: a plain pgrep guard made in-place template updates dead code — the
+    # old front answered the tile until the workspace restarted. The front
+    # writes /tmp/.opencode-front-hash (sha256 of its own file) at listen;
+    # when the on-disk file moves out from under the running process, kill
+    # and let the start lane below pick the new one up.
+    FRONT_CJS=/home/coder/.local/share/dokploy/opencode-auth-front.cjs
+    WANT_HASH=$(sha256sum "$FRONT_CJS" 2>/dev/null | cut -d" " -f1 || true)
+    RUN_HASH=$(cat /tmp/.opencode-front-hash 2>/dev/null || true)
+    if pgrep -f 'opencode-auth-front.cjs' >/dev/null 2>&1 && [ -n "$WANT_HASH" ] && [ "$WANT_HASH" != "$RUN_HASH" ]; then
+      pkill -f 'opencode-auth-front.cjs' >/dev/null 2>&1 || true
+      sleep 1
+    fi
     if ! pgrep -f 'opencode-auth-front.cjs' >/dev/null 2>&1; then
       pkill -f 'opencode-auth-shim.py' >/dev/null 2>&1 || true
       setsid nohup node /home/coder/.local/share/dokploy/opencode-auth-front.cjs >>/tmp/opencode-web.log 2>&1 < /dev/null &

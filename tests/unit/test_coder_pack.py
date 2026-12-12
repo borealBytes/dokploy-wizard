@@ -269,7 +269,14 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
     # before the app boots, and a human's explicit toggle always wins.
     assert 'localStorage.getItem("settings.v3")' in template
     assert "showCustomAgents" in template
-    assert "auth-front v4 up on" in template
+    # v5 box lessons: a gzipped document hid <head> from the injector (the
+    # document request must go upstream with identity encoding), and a plain
+    # pgrep guard kept the OLD front alive across in-place template updates
+    # (the front writes a hash marker; the startup lane restarts on drift).
+    assert "auth-front v5 up on" in template
+    assert "!/^\\s*accept-encoding:/i.test(l)" in template
+    assert "/tmp/.opencode-front-hash" in template
+    assert "WANT_HASH" in template and "RUN_HASH" in template
     assert "/home/coder/.config/dokploy/opencode-web.env" in template
     assert "OPENCODE_SERVER_PASSWORD" in template
     assert "opencode-server-password" not in template

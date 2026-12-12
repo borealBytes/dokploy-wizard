@@ -380,3 +380,19 @@ toggled the preference keeps their choice; the chunked-document fallback is
 bounded at 64 KiB. `terraform validate` on the pinned coder image (1.17.2)
 gated the change before the push, per the ADR 0019 parse-trap doctrine; the
 template test pins the BOOT script and the v4 banner.
+
+Same day, v5 — the seed landed but did not stick on first try, and the
+throwaway-workspace test caught two live defects: (1) Chromium sends
+`Accept-Encoding: gzip` on the document navigation, the upstream compresses
+the HTML, and the `<head>` scan silently found nothing — the document
+request now goes upstream with the encoding header stripped (assets keep
+compression); (2) the startup autostart lane guarded on `pgrep`, so an
+in-place template update wrote a new front file while the old process kept
+serving the tile — the front now writes a sha256 of its own file to
+`/tmp/.opencode-front-hash` at listen, and the startup lane restarts the
+process whenever the marker and the file diverge. Verified on a brand-new
+throwaway workspace (untouched browser origin, no stale state) before
+touching the default one — the standing doctrine for template changes:
+`modify --force-phase coder` ships them (template-content-only edits do not
+move any tracked state, so a plain modify plans them out), and the test is
+a fresh workspace on the new version, not a restart of someone's daily.
