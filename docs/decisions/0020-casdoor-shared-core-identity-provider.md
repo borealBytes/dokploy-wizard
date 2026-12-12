@@ -1222,7 +1222,18 @@ NEWLY enabled surface, so the guard never fired and the door silently
 dropped from the render. All five twins now re-read the seed document on
 EVERY render and let it win, with the snapshot as fallback only while
 the document carries nothing for the surface (injected values in unit
-tests keep standing); pinned by regression tests on two twins. The moodle phase never ran (the pass
+tests keep standing); pinned by regression tests on two twins. A **third
+defect** surfaced on the relaunch: even with both fixes aboard, the pass
+still did not touch the deployed compose — the reconcilers'
+`reuse_owned` branch was get-and-validate only, a pre-ADR-0020 shape
+from when a compose never changed after creation. Both matrix and
+headscale reconcilers now converge on reuse: every reconcile re-applies
+the service through the backend, where the compose-noop guard keeps
+steady state at a hash check plus a container look and redeploys exactly
+when the rendered bytes (or the container) moved — the same call their
+own `reuse_existing` branches already make. The flip turns three
+previously-zero-create test doctrine lines into positive assertions.
+The moodle phase never ran (the pass
 aborted at matrix); the relaunch carries the fix. Headscale's door
 callback and the full portal re-shoot stay open on the checklist until
 the green pass lands.

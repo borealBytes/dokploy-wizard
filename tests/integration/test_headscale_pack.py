@@ -581,7 +581,10 @@ def test_install_rerun_reuses_owned_headscale_service(tmp_path: Path) -> None:
 
     assert summary["headscale"]["outcome"] == "already_present"
     assert summary["headscale"]["service"]["action"] == "reuse_owned"
-    assert headscale_backend.create_calls == 1
+    # ADR 0020 roster pass: reuse CONVERGES (see the matrix twin) — the
+    # service is re-applied every reconcile; the noop guard keeps steady
+    # state at a hash check.
+    assert headscale_backend.create_calls == 3
 
 
 def test_install_skips_headscale_when_explicitly_disabled(tmp_path: Path) -> None:

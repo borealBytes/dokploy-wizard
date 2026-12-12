@@ -302,7 +302,10 @@ def test_reconcile_matrix_reuses_owned_resources_and_requires_health() -> None:
     assert phase.result.persistent_data.action == "reuse_owned"
     assert phase.result.health_check is not None
     assert phase.result.health_check.passed is True
-    assert backend.create_service_calls == 0
+    # ADR 0020 roster pass: reuse CONVERGES on the service (one
+    # re-apply through the backend); the persistent data has no content to
+    # converge and must stay untouched.
+    assert backend.create_service_calls == 1
     assert backend.create_data_calls == 0
 
 

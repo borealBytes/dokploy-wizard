@@ -269,7 +269,10 @@ def test_reconcile_headscale_reuses_owned_service_and_requires_health() -> None:
     assert phase.result.service.action == "reuse_owned"
     assert phase.result.health_check is not None
     assert phase.result.health_check.passed is True
-    assert backend.create_calls == 0
+    # ADR 0020 roster pass: reuse CONVERGES — the service is re-applied
+    # (the compose-noop guard is what keeps the pass quiet in steady state,
+    # not skipping the call).
+    assert backend.create_calls == 1
 
 
 def test_reconcile_headscale_adopts_matching_existing_service_by_name() -> None:

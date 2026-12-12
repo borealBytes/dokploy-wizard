@@ -317,7 +317,7 @@ def _resolve_matrix_service(
     stack_name: str,
     backend: MatrixBackend,
 ) -> tuple[MatrixManagedResource, str]:
-    return _resolve_owned_resource(
+    managed, resource_id = _resolve_owned_resource(
         dry_run=dry_run,
         resource_name=service_name,
         resource_type=MATRIX_SERVICE_RESOURCE_TYPE,
@@ -341,6 +341,25 @@ def _resolve_matrix_service(
             "Existing Matrix service matched the desired name but is not wizard-owned."
         ),
     )
+    if managed.action == "reuse_owned":
+        # Convergence-first reuse (ADR 0020 roster-pass box receipt): a
+        # get-and-validate returns the compose as the box last saw it, so a
+        # service created BEFORE its door block could never receive one.
+        # Re-applying through the backend is the same call the create path
+        # makes; the compose-noop guard keeps steady state at a hash check
+        # and a container look, and it redeploys exactly when the rendered
+        # bytes (or the container) moved. Mirrors this file's own
+        # reuse-existing branch, which already re-applies.
+        backend.create_service(
+            resource_name=service_name,
+            hostname=hostname,
+            secret_refs=secret_refs,
+            shared_allocation=shared_allocation,
+            postgres_service_name=postgres_service_name,
+            redis_service_name=redis_service_name,
+            data_resource_name=data_resource_name,
+        )
+    return managed, resource_id
 
 
 def _resolve_owned_resource(

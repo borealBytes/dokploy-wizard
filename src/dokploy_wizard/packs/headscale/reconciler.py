@@ -219,13 +219,24 @@ def _resolve_service(
                 "Ownership ledger Headscale service no longer matches "
                 "the desired naming convention."
             )
+        # Convergence-first reuse (ADR 0020 roster-pass box receipt): the
+        # get-and-validate path returns the compose as the box last saw it,
+        # so a service created BEFORE its door block could never receive
+        # one. Re-applying through the backend matches this file's own
+        # reuse-existing branch; the compose-noop guard keeps steady state
+        # at a hash check and a container look.
+        converged = backend.create_service(
+            resource_name=service_name,
+            hostname=hostname,
+            secret_refs=secret_refs,
+        )
         return (
             HeadscaleManagedResource(
                 action="reuse_owned",
-                resource_id=existing.resource_id,
-                resource_name=existing.resource_name,
+                resource_id=converged.resource_id,
+                resource_name=converged.resource_name,
             ),
-            existing.resource_id,
+            converged.resource_id,
         )
 
     existing = backend.find_service_by_name(service_name)

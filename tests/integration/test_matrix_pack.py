@@ -706,7 +706,12 @@ def test_install_rerun_reuses_owned_matrix_resources(tmp_path: Path) -> None:
     assert summary["matrix"]["outcome"] == "already_present"
     assert summary["matrix"]["service"]["action"] == "reuse_owned"
     assert summary["matrix"]["persistent_data"]["action"] == "reuse_owned"
-    assert matrix_backend.create_service_calls == 1
+    # ADR 0020 roster pass: reuse CONVERGES — every reconcile re-applies the
+    # service compose (the noop guard makes that a hash check in steady
+    # state). The flow reconciles twice (plan + apply) and the health lane
+    # reuses one create; persistent data has no content to converge and is
+    # created exactly once.
+    assert matrix_backend.create_service_calls == 3
     assert matrix_backend.create_data_calls == 1
 
 
