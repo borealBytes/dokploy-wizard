@@ -265,17 +265,14 @@ def test_consolidated_template_serves_opencode_web_and_classic_hermes_with_cors_
     assert 'const NOCACHE = new Set(["/", "/index.html", "/sw.js", "/manifest.webmanifest"]);' in template
     # 2026-12-12 (ADR 0019 addendum): the composer's Plan/Build switcher is a
     # browser-local toggle that defaults to hidden, so the front seeds it for
-    # any browser with NO saved preference — injected into the document head
+    # any browser with NO saved preference — the document head loads it
     # before the app boots, and a human's explicit toggle always wins.
     assert 'localStorage.getItem("settings.v3")' in template
     assert "showCustomAgents" in template
-    # v5+v6 box lessons: a gzipped document hid <head> from the injector (the
-    # document request must go upstream with identity encoding); the chunked
-    # document reframe must DROP Transfer-Encoding or the response carries
-    # both framings and browsers parse-error it; and a plain pgrep guard kept
-    # the OLD front alive across in-place template updates (the front writes
-    # a hash marker; the startup lane restarts on drift).
-    assert "auth-front v6 up on" in template
+    # v7: opencode's CSP (script-src 'self', no unsafe-inline) blocks inline
+    # seeds entirely — the seed is a same-origin file the front serves itself.
+    assert '/dw-seed.js' in template
+    assert "auth-front v7 up on" in template
     assert "!/^\\s*(cache-control|content-length|transfer-encoding):/i.test(l)" in template
     assert "!/^\\s*accept-encoding:/i.test(l)" in template
     assert "/tmp/.opencode-front-hash" in template

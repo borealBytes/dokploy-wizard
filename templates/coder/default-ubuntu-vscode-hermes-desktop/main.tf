@@ -2231,10 +2231,14 @@ const PORT = Number(env.OPENCODE_WEB_PORT || 4096), UP = Number(env.OPENCODE_SER
 const NOCACHE = new Set(["/", "/index.html", "/sw.js", "/manifest.webmanifest"]);
 // Wizard seed (ADR 0019 addendum, 2026-12-12): opencode web keeps the
 // composer's agent switcher (Plan/Build) behind a Preferences toggle whose
-// state is browser-local and DEFAULTS TO HIDDEN. Injected before the app
+// state is browser-local and DEFAULTS TO HIDDEN. Applied before the app
 // boots, and only when the browser has no saved preference at all — a human
-// who flipped the toggle keeps their choice.
-const BOOT = '<script>try{if(!localStorage.getItem("settings.v3"))localStorage.setItem("settings.v3",JSON.stringify({general:{showCustomAgents:true}}))}catch(e){}</script>';
+// who flipped the toggle keeps their choice. v7: opencode ships CSP
+// script-src 'self' (no unsafe-inline), so the seed is a same-origin file
+// the front serves itself, not an inline tag (box-measured: the inline v6
+// tag sat in the DOM, policy-blocked, never executing).
+const SEED = 'try{if(!localStorage.getItem("settings.v3"))localStorage.setItem("settings.v3",JSON.stringify({general:{showCustomAgents:true}}))}catch(e){}';
+const BOOT = '<script src="/dw-seed.js"></script>';
 net.createServer((sock) => {
   const up = net.connect(UP, "127.0.0.1");
   let buf = Buffer.alloc(0), bodyLeft = 0, noCacheReq = false, closed = false;
@@ -2245,6 +2249,12 @@ net.createServer((sock) => {
     const method = rl[0] || "", rawPath = rl[1] || "/";
     const path = rawPath.split("?")[0];
     const query = rawPath.includes("?") ? rawPath.slice(rawPath.indexOf("?") + 1) : "";
+    if (path === "/dw-seed.js" && (method === "GET" || method === "HEAD")) {
+      const body = method === "GET" ? SEED : "";
+      sock.write("HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nCache-Control: no-cache\r\nContent-Length: " +
+        Buffer.byteLength(body) + "\r\nConnection: close\r\n\r\n" + body);
+      closed = true; sock.end(); up.destroy(); return;
+    }
     if ((method === "GET" || method === "HEAD") && (path === "/" || path === "/index.html") && !query.includes("auth_token")) {
       sock.write("HTTP/1.1 302 Found\r\nLocation: /?auth_token=" + TOKEN + "\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       closed = true; sock.end(); up.destroy(); return;
@@ -2343,7 +2353,7 @@ net.createServer((sock) => {
     fs.writeFileSync("/tmp/.opencode-front-hash",
       crypto.createHash("sha256").update(fs.readFileSync(__filename)).digest("hex"));
   } catch (e) {}
-  console.log("auth-front v6 up on", PORT);
+  console.log("auth-front v7 up on", PORT);
 });
 FRONTEOF
     # The serve password is STABLE across boots: regenerated once, persisted on

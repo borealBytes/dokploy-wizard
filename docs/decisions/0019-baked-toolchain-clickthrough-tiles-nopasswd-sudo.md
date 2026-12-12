@@ -405,3 +405,13 @@ two framings, which Node and Chromium both reject outright. The flush lane
 now strips transfer-encoding alongside content-length and reframes the
 buffered body as identity; the front test pins the filter line and the
 node syntax check gates the whole heredoc before the terraform gate.
+
+v7, same night: the reframed document carried the inline seed and still
+nothing wrote the key — opencode web ships a Content-Security-Policy of
+`script-src 'self' 'wasm-unsafe-eval' <one hash>` (origin-measured), which
+blocks EVERY inline script; the seed tag sat in the live DOM, unexecuted.
+The front now serves the seed as a same-origin file it owns — GET
+/dw-seed.js is answered locally (no upstream hop) and the document
+references `<script src="/dw-seed.js">`, which 'self' admits. The
+document request keeps the identity-encoding and Transfer-Encoding fixes;
+the seed just stopped pretending inline was legal.
