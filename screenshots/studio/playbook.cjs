@@ -23,6 +23,11 @@ const SERVICE_SUBDOMAINS = {
   // points at it standalone (the welcome page is off); the editor appears
   // inside the filex-office shots as the frame's origin.
   onlyoffice: 'office',
+  // The roster addendum (ADR 0020, 2026-12-12): the optional app packs join
+  // the door, so their hostnames join the gallery areas.
+  matrix: 'matrix',
+  headscale: 'headscale',
+  moodle: 'moodle',
   docuseal: 'docuseal',
   litellm: 'litellm',
 };
@@ -522,6 +527,35 @@ const SHOTS = [
     // "Document Templates" heading only renders for a live session, so
     // waiting on it is the fail-closed proof of authentication.
     steps: [{ goto: '/' }, { waitForSelector: 'text=/Document Templates/i', wait: 2000 }],
+  },
+
+  // ---- Matrix · Headscale · Moodle (the roster addendum) ---------------------
+  {
+    shot: 'matrix-login', area: 'matrix', service: 'matrix', viewportOnly: true, noAuth: true,
+    caption: 'Matrix (Synapse) — the homeserver’s own login is the door: the welcome page answers with the single OIDC provider, so there is one way in and the MXID localpart is the door login.',
+    steps: [{ goto: '/' }, { waitForSelector: 'text=/OIDC|sign in|log in/i', timeout: 30000 }, { wait: 1500 }],
+  },
+  {
+    shot: 'headscale-oidc', area: 'headscale', terminal: true,
+    caption: 'Headscale has no web UI at all — the door proof is its versioned OIDC callback answering a redirect to the shared login, and nodes arriving claim-mapped to their door logins.',
+    steps: [],
+    // Box-captured on the reference box (curl -si on the callback route).
+    // Finals pass re-reads these bytes from the box so the query string is
+    // exactly this box’s app-headscale client.
+    terminal: {
+      title: 'root@«your-domain» — curl -si …/oidc/2.4.0/callback',
+      lines: [
+        '$ curl -si https://headscale.«your-domain»/oidc/2.4.0/callback | head -4',
+        'HTTP/2 302',
+        'location: https://auth.«your-domain»/login/oauth/authorize?client_id=app-headscale&redirect_uri=https%3A%2F%2Fheadscale.«your-domain»%2Foidc%2F2.4.0%2Fcallback&response_type=code&scope=openid+profile+email&state=…',
+        '',
+      ],
+    },
+  },
+  {
+    shot: 'moodle-login', area: 'moodle', service: 'moodle', viewportOnly: true, noAuth: true,
+    caption: 'Moodle — the manual login form is off (the issuer rows live in Moodle’s own database: the rows ARE the API) and one button opens the course site.',
+    steps: [{ goto: '/login/index.php' }, { waitForSelector: 'text=/Casdoor/i', timeout: 30000 }, { wait: 1500 }],
   },
 
   // ---- The ~/shared cross-user act ---------------------------------------------
