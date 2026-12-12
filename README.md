@@ -54,6 +54,16 @@ Web UI and Hermes Desktop — every model behind the person's own LiteLLM key.
 |---|---|
 | ![OpenCode Web in the workspace](screenshots/coder/coder-workspace-opencode.png) | ![Hermes Desktop in the workspace](screenshots/coder/coder-workspace-hermes.png) |
 
+A brand-new browser on a brand-new workspace arrives switcher-ready: the
+composer's agent switcher is a browser-local preference, and the wizard's
+tile front seeds it at first load (CSP forces the seed to ride as a
+same-origin `/dw-seed.js`), so Plan and Build sit a click apart from
+birth — no settings tour, and the flip is remembered by that browser alone.
+
+| The composer's agent switcher, seeded at birth |
+|---|
+| ![OpenCode Plan/Build switcher on first visit](screenshots/coder/coder-workspace-opencode-plan-build.png) |
+
 ### The applications
 
 | FileX — files on SeaweedFS, ONLYOFFICE editing in the browser | Gitea — logged in, welded to the same door |
@@ -68,6 +78,16 @@ inspectable, restartable by hand, and exactly as boring as it should be.
 | Dokploy projects — everything the wizard owns | The Docker page — all the Docker |
 |---|---|
 | ![Dokploy projects](screenshots/dokploy/dokploy-projects.png) | ![Dokploy Docker page](screenshots/dokploy/dokploy-docker.png) |
+
+Day 2 has a terminal lane too: the official dokploy CLI (449 commands
+generated from the server's own OpenAPI spec) reads back the exact roster
+the wizard owns — and since ADR 0027 the wizard itself drives that same
+CLI for its post-bootstrap calls, with REST kept only at the bootstrap
+where a token must first be minted and at two measured flag-shape gaps.
+
+| The Day-2 roster, straight from the official CLI |
+|---|
+| ![dokploy CLI project all](screenshots/day2/cli-dokploy.png) |
 
 ## Current reality
 

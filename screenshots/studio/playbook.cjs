@@ -181,16 +181,26 @@ const SHOTS = [
     // preference at first load; CSP forces the seed to ride as a same-origin
     // /dw-seed.js file). This is the visible payoff of the seed lane.
     shot: 'coder-workspace-opencode-plan-build', area: 'coder', service: 'coder',
-    caption: 'A first-ever visit to the OpenCode tile arrives switcher-ready: Plan and Build side by side in the composer, seeded at birth — flip it once and only your own browser remembers.',
+    caption: 'A first-ever visit to the OpenCode tile arrives switcher-ready: the composer grows its agent switcher the moment the project is added — the browser-local preference is seeded at birth (CSP forces the seed to ride as a same-origin /dw-seed.js), so the flip is already remembered.',
     steps: [
       { goto: '/workspaces' }, { wait: 2500 },
       { click: 'table tbody tr td a' }, { wait: 2000 },
-      // Slug-subdomain shape is Coder's own wildcard routing contract
-      // (box-probed via the hermes tile): deterministic, no href scraping.
+      // Slug-subdomain shape is Coder's own wildcard routing contract:
+      // app--{workspace}--{owner} (box-probed v2.40.1; owner-first 404s).
       { goto: 'https://opencode--{ws}--{owner}.{root}/' },
-      { waitForSelector: 'body' }, { wait: 6000 },
-      { optional: true, click: 'text="Create a session"' }, { wait: 2500 },
-      { waitForSelector: 'text=/\\bPlan\\b|\\bBuild\\b/', timeout: 20000 }, { wait: 1500 },
+      { waitForSelector: 'button:has-text("Add project")', timeout: 30000 }, { wait: 3000 },
+      // Fresh-box state (measured 2026-12-12): the welcome screen has no
+      // project yet, and the composer (where the switcher lives) exists
+      // only after one is added and a session opens. The walk is the
+      // human walk: Add project → /home/coder → Select folder → New session.
+      { click: 'button:has-text("Add project")' }, { wait: 2000 },
+      { click: 'button:has-text("Select folder")' }, { wait: 5000 },
+      { click: 'button:has-text("New session")' }, { wait: 7000 },
+      // The switcher button renders the CURRENT agent's name (box-measured
+      // lowercase in the DOM; the UI capitalizes it via text-transform).
+      // Clicking it opens the menu that holds every agent — the seeded
+      // "show agent" preference is what makes it render at all.
+      { click: 'button:has-text("build")' }, { wait: 1500 },
     ],
   },
   {
@@ -597,13 +607,13 @@ const SHOTS = [
       lines: [
         '$ export DOKPLOY_URL=https://dokploy.«root-domain» DOKPLOY_AUTH_TOKEN=$KEY',
         '$ npx @dokploy/cli project all --json | jq -r .[].environments[].composes[].name',
-        'openmerge-me-shared',
-        'openmerge-me-gitea',
-        'openmerge-me-docuseal',
-        'openmerge-me-coder',
-        'openmerge-me-cloudflared',
-        'openmerge-me-seaweedfs',
-        'openmerge-me-filex',
+        '«stack»-shared',
+        '«stack»-gitea',
+        '«stack»-docuseal',
+        '«stack»-coder',
+        '«stack»-cloudflared',
+        '«stack»-seaweedfs',
+        '«stack»-filex',
       ],
     },
   },
