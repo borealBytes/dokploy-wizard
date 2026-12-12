@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
+from dokploy_wizard.packs.catalog import iter_pack_catalog
 from dokploy_wizard.remote_transport import (
     ParamikoRemoteTransport,
     RemoteCommandFailure,
@@ -765,19 +766,30 @@ def _run_remote_command(
     session.run_command(subcommand=subcommand, command=command, password=password)
 
 
+_LABEL_OVERRIDES = {"onlyoffice": "ONLYOFFICE"}
+
+
 def _resolve_expected_service_url_links(env_file: Path) -> tuple[tuple[str, str], ...]:
     desired_state = resolve_desired_state(parse_env_file(env_file))
     links: list[tuple[str, str]] = [("Dokploy", _user_facing_url(desired_state.dokploy_url))]
-    for hostname_key, label in (
-        ("coder", "Coder"),
-        ("docuseal", "DocuSeal"),
-        ("filex", "FileX"),
-        ("onlyoffice", "ONLYOFFICE"),
-        ("gitea", "Gitea"),
-        ("moodle", "Moodle"),
-    ):
-        hostname = desired_state.hostnames.get(hostname_key)
-        if hostname:
+    # Derived from the catalog, never a hand-maintained copy: the roster grew
+    # (ADR 0020 addendum) and a hand list went stale the very night it was
+    # supposed to announce the new surfaces. Labeling: the pack's own prompt
+    # label for its primary hostname (key == pack name), an override for the
+    # one brand-spelled sidecar (ONLYOFFICE), title-case for anything else.
+    for pack in iter_pack_catalog():
+        for entry in pack.hostnames:
+            hostname = desired_state.hostnames.get(entry.key)
+            if not hostname:
+                continue
+            if hostname.startswith("*."):
+                continue  # wildcard route (coder apps): a route, not a service URL
+            if entry.key in _LABEL_OVERRIDES:
+                label = _LABEL_OVERRIDES[entry.key]
+            elif entry.key == pack.name:
+                label = pack.prompt_label
+            else:
+                label = entry.key.title()
             links.append((label, _user_facing_url(f"https://{hostname}")))
     return tuple(links)
 

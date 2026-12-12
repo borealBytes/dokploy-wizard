@@ -275,10 +275,14 @@ def test_successful_lifecycle_prints_expected_service_urls_for_enabled_service_l
     coder_link = stderr.index("[remote]   Coder: https://coder.openmerge.me/")
     docuseal_link = stderr.index("[remote]   DocuSeal: https://docuseal.openmerge.me/")
     moodle_link = stderr.index("[remote]   Moodle: https://moodle.openmerge.me/")
-    # Links print in the helper's fixed survivor order regardless of pack selection order.
-    assert dokploy_link < coder_link < docuseal_link < moodle_link
-    # Matrix is chat infrastructure, not a headline service: no link slot.
-    assert "Matrix:" not in stderr
+    # Links print in catalog order (ADR 0020 addendum: a hand list went stale
+    # the night it was supposed to announce the new surfaces).
+    matrix_link = stderr.index("[remote]   Matrix: https://matrix.openmerge.me/")
+    # ADR 0020 addendum: matrix joined the catalog-driven printer (the hand
+    # list dated from when it had "no link slot"). The coder wildcard route
+    # stays unlisted — a route, not a service URL.
+    assert dokploy_link < matrix_link < moodle_link < docuseal_link < coder_link
+    assert "*.openmerge.me" not in stderr
 
 
 @pytest.mark.parametrize(
