@@ -32,8 +32,8 @@ from urllib import parse
 from urllib import request as urlrequest
 
 from dokploy_wizard.core.models import SharedPostgresAllocation
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
-    DokployApiClient,
     DokployApiError,
     DokployComposeRecord,
     DokployCreatedProject,
@@ -184,7 +184,7 @@ class DokployGiteaBackend:
         self._casdoor_front_door = casdoor_front_door
         self._secret_key_secret_ref = _secret_key_secret_ref(stack_name)
         self._state_dir = state_dir
-        self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
+        self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._s3_client = s3_client
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False

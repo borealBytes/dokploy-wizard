@@ -17,8 +17,8 @@ from urllib import parse
 from urllib import request as urlrequest
 
 from dokploy_wizard.core.models import SharedPostgresAllocation
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
-    DokployApiClient,
     DokployApiError,
     DokployComposeRecord,
     DokployCreatedProject,
@@ -124,7 +124,7 @@ class DokployDocuSealBackend:
         self._smtp_domain = smtp_domain
         self._smtp_from_address = smtp_from_address
         self._state_dir = state_dir
-        self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
+        self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
         # Notes minted by the compose no-op guard's verify call (see

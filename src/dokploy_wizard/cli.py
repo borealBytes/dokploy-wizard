@@ -39,6 +39,7 @@ from dokploy_wizard.dokploy import (
     DokployApiError,
     DokployBootstrapAuthClient,
     DokployBootstrapAuthError,
+    DokployCliApiClient,
     DokployCloudflaredBackend,
     DokployCoderBackend,
     DokployDocuSealBackend,
@@ -53,6 +54,7 @@ from dokploy_wizard.dokploy import (
     parse_collaborator_passwords,
     sync_stack_identities,
 )
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.host_prereqs import (
     DOCKER_APT_PACKAGES,
     UbuntuAptHostPrerequisiteBackend,
@@ -1428,7 +1430,11 @@ def _build_uninstall_dokploy_lanes(
     polluted the next proof's leftover gate. The same lane class that deletes
     ledger composes deletes the probe's, then the project row.
     """
-    token_client = DokployApiClient(api_url=api_url, api_key=str(api_key)) if api_key else None
+    token_client = (
+        make_token_client(api_url=api_url, api_key=str(api_key), rest_cls=DokployApiClient)
+        if api_key
+        else None
+    )
     session_client = (
         DokployBootstrapAuthClient(base_url=api_url)
         if admin_email and admin_password
@@ -1497,7 +1503,7 @@ def _dokploy_already_gone(text: str) -> bool:
 def _lane_delete_compose(
     lane: object, compose_id: str, admin_email: str | None, admin_password: str | None
 ) -> None:
-    if isinstance(lane, DokployApiClient):
+    if isinstance(lane, (DokployApiClient, DokployCliApiClient)):
         lane.delete_compose(compose_id=compose_id)
         return
     # Narrowing cast, not a class-qualified call: the session client's real
@@ -1513,7 +1519,7 @@ def _lane_delete_compose(
 def _lane_delete_project(
     lane: object, project_id: str, admin_email: str | None, admin_password: str | None
 ) -> None:
-    if isinstance(lane, DokployApiClient):
+    if isinstance(lane, (DokployApiClient, DokployCliApiClient)):
         lane.delete_project(project_id=project_id)
         return
     session_lane = cast(DokployBootstrapAuthClient, lane)
@@ -1528,7 +1534,7 @@ def _lane_probe_projects(
     lane: object, project_name: str, admin_email: str | None, admin_password: str | None
 ) -> list[tuple[str, list[str]]]:
     """(project_id, compose_ids) for every probe-named project visible to `lane`."""
-    if isinstance(lane, DokployApiClient):
+    if isinstance(lane, (DokployApiClient, DokployCliApiClient)):
         rows: list[tuple[str, list[str]]] = []
         for project in lane.list_projects():
             if project.name != project_name:
@@ -3413,7 +3419,7 @@ def _can_reuse_existing_dokploy_api_key(
 
 
 def _qualify_dokploy_api_key_for_required_endpoints(api_key: str) -> None:
-    client = DokployApiClient(api_url=LOCAL_HEALTH_URL, api_key=api_key)
+    client = make_token_client(api_url=LOCAL_HEALTH_URL, api_key=api_key, rest_cls=DokployApiClient)
     client.list_projects()
 
 
@@ -3429,10 +3435,11 @@ def _build_dokploy_api_client(
         api_url=api_url,
     )
     if session_client is None:
-        return DokployApiClient(api_url=api_url, api_key=api_key)
-    return DokployApiClient(
+        return make_token_client(api_url=api_url, api_key=api_key, rest_cls=DokployApiClient)
+    return make_token_client(
         api_url=api_url,
         api_key=api_key,
+        rest_cls=DokployApiClient,
         list_projects_session_fallback=_build_dokploy_session_list_projects_fallback(
             raw_env=raw_env,
             session_client=session_client,

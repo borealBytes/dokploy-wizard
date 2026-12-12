@@ -11,6 +11,7 @@ from dokploy_wizard.host_prereqs import (
     DOCKER_APT_PACKAGES,
     DOCKER_APT_REPOSITORY_URL,
     DOCKER_APT_SOURCE_PATH,
+    DOKPLOY_CLI_APT_PACKAGES,
     UbuntuAptHostPrerequisiteBackend,
     _apt_get_command,
     _docker_apt_source_line,
@@ -42,6 +43,7 @@ def _lock_failure() -> FakeRun:
 class FakeHostPrereqBackend:
     installed_packages: set[str] = field(default_factory=set)
     docker_daemon_ready: bool = False
+    dokploy_cli_ready_flag: bool = True
     calls: list[tuple[str, object]] = field(default_factory=list)
 
     def package_installed(self, package_name: str) -> bool:
@@ -55,6 +57,12 @@ class FakeHostPrereqBackend:
 
     def bootstrap_docker_engine(self) -> None:
         self.calls.append(("bootstrap_docker_engine", DOCKER_APT_PACKAGES))
+
+    def dokploy_cli_ready(self) -> bool:
+        return self.dokploy_cli_ready_flag
+
+    def install_dokploy_cli(self) -> None:
+        self.calls.append(("install_dokploy_cli", DOKPLOY_CLI_APT_PACKAGES))
 
     def ensure_docker_daemon(self) -> None:
         self.calls.append(("ensure_docker_daemon", "docker"))
@@ -75,6 +83,7 @@ def test_fresh_ubuntu_24_04_host_requires_official_docker_apt_bootstrap() -> Non
         ("git", "pass"),
         ("curl", "pass"),
         ("ca_certificates", "pass"),
+        ("dokploy_cli", "pass"),
         ("docker_cli", "fail"),
         ("docker_daemon", "fail"),
     )
@@ -205,3 +214,33 @@ def _host_facts(*, docker_installed: bool, docker_daemon_reachable: bool) -> Hos
         environment_classification="cloud",
         hostname="fresh-vps",
     )
+
+
+def test_cli_lane_adds_nodejs_runtime_and_pinned_global() -> None:
+    """ADR 0027: a host missing the official CLI gets nodejs+npm + the pin."""
+    host_facts = _host_facts(docker_installed=True, docker_daemon_reachable=True)
+    backend = FakeHostPrereqBackend(
+        installed_packages={"git", "curl", "ca-certificates", "nodejs", "npm"},
+        docker_daemon_ready=True,
+        dokploy_cli_ready_flag=False,
+    )
+
+    result = assess_host_prerequisites(host_facts=host_facts, backend=backend)
+    assert result.outcome == "missing_prerequisites"
+    assert ("dokploy_cli", "fail") in [(c.name, c.status) for c in result.checks]
+    assert "nodejs" in result.install_command
+    assert "npm" in result.install_command
+
+    remediate_host_prerequisites(assessment=result, backend=backend)
+    assert ("install_dokploy_cli", DOKPLOY_CLI_APT_PACKAGES) in backend.calls
+
+
+def test_cli_lane_does_not_disturb_the_noop_answer() -> None:
+    host_facts = _host_facts(docker_installed=True, docker_daemon_reachable=True)
+    backend = FakeHostPrereqBackend(
+        installed_packages={"git", "curl", "ca-certificates"},
+        docker_daemon_ready=True,
+    )
+    result = assess_host_prerequisites(host_facts=host_facts, backend=backend)
+    assert result.outcome == "noop"
+    assert ("dokploy_cli", "pass") in [(c.name, c.status) for c in result.checks]

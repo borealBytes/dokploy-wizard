@@ -67,3 +67,45 @@ on board.
       exercising the migrated lanes.
 - [ ] Each migrated call site cites the CLI verb; each surviving API call
       cites its exception number.
+
+## Addendum (2026-12-12, implementation slice — Dokploy token lane)
+
+The first migration landed the same night as the doctrine. Measured shape:
+
+- `DokployCliApiClient(DokployApiClient)` overrides only `_request_json`:
+  (METHOD, path) → CLI verb via a pinned `_VERBS` table; JSON body →
+  flat `--flag value` argv; token rides `DOKPLOY_URL` + `DOKPLOY_AUTH_TOKEN`
+  env (never argv); `--json` appended; the CLI's response is the REST
+  procedure's response byte-for-byte, so every parent parser, session
+  fallback, and normalization is inherited unchanged.
+- **Measured gap 1 — presence-only booleans**: `--enabled`-style flags
+  cannot carry *false* at 0.30.7 (no `--no-x`, no `--x false` acceptance).
+  A false on a boolean flag raises `_NotCliRepresentable` and the call
+  transparently rides the inherited REST lane — CLI-preferred, not
+  CLI-or-die; the exception names the exact gap.
+- **Measured gap 2 — `schedule list` keys on `--id`** (the compose id),
+  mirroring the REST query `?id=<composeId>&scheduleType=compose`.
+- Enumeration gap carried from 0026: compose rosters read via
+  `project all` (no `compose all` verb exists).
+- The installer grew a **nodejs+npm runtime lane** (host_prereqs): the
+  official CLI is Node code, so a host missing the CLI gets
+  `apt-get install nodejs npm && npm install -g @dokploy/cli@<pin>`.
+  The prereq probe uses the same candidate resolver as the transport
+  factory (global `dokploy` binary, then pinned `npx -y`), so hosts that
+  already have either pay zero apt cost; the check is a hard fail that
+  remediation closes, and the noop gate now also requires CLI-ready.
+- `make_token_client` factory at every construction site:
+  `DOKPLOY_WIZARD_TRANSPORT` ∈ {auto (default), cli, rest}; auto prefers
+  the CLI and falls back to REST when no pinned binary answers (hosts
+  predating the runtime lane, or `rest` forced for debugging). The test
+  suite seals `rest` via an autouse conftest fixture so the pre-CLI
+  corpus keeps its injected-fake seams; the CLI transport carries its own
+  fake-runner coverage (test_dokploy_cli_client.py, 11 tests).
+- Battery at land: pytest 1435 passed / ruff clean / mypy clean; live
+  box calls through the same CLI already verified in 0026's addendum
+  (`project all --json` returned the wizard project).
+
+Verification Plan status: call-site table + test battery — done;
+the box proof exercising migrated lanes runs against the reference box
+this night (expect the nodejs lane to fire once, then all runtime lanes
+to speak CLI).

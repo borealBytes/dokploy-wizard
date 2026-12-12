@@ -48,6 +48,12 @@ def test_fresh_ubuntu_install_bootstraps_docker_before_dokploy_bootstrap(
         def bootstrap_docker_engine(self) -> None:
             return None
 
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def ensure_docker_daemon(self) -> None:
             return None
 
@@ -109,6 +115,12 @@ def test_fresh_ubuntu_install_reports_actionable_privilege_failure_during_bootst
             del package_names
 
         def bootstrap_docker_engine(self) -> None:
+            return None
+
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
             return None
 
         def ensure_docker_daemon(self) -> None:

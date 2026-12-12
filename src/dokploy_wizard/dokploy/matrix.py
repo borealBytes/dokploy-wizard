@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Protocol
 
 from dokploy_wizard.core.models import PackSharedAllocation
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
-    DokployApiClient,
     DokployApiError,
     DokployComposeRecord,
     DokployCreatedProject,
@@ -79,7 +79,7 @@ class DokployMatrixBackend:
         self._postgres_service_name = postgres_service_name
         self._redis_service_name = redis_service_name
         self._secret_refs = secret_refs
-        self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
+        self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
 

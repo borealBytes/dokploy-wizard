@@ -27,6 +27,11 @@ APT_LOCK_RETRY_ATTEMPTS = 20
 APT_LOCK_RETRY_DELAY_SECONDS = 15.0
 _APT_LOCK_MARKERS = ("could not get lock", "unable to lock")
 UBUNTU_BASELINE_PACKAGES = ("git", "curl", "ca-certificates")
+# ADR 0027: the official dokploy CLI is the token-lane transport, and it is
+# Node code — the installer grows the runtime it needs (Ubuntu 24.04 ships
+# Node 18+, the CLI's engines floor). The pin rides the shared constant in
+# cli_client so the upgrade checklist moves both together.
+DOKPLOY_CLI_APT_PACKAGES = ("nodejs", "npm")
 DOCKER_APT_PACKAGES = (
     "docker-ce",
     "docker-ce-cli",
@@ -90,6 +95,10 @@ class HostPrerequisiteBackend(Protocol):
 
     def ensure_docker_daemon(self) -> None: ...
 
+    def dokploy_cli_ready(self) -> bool: ...
+
+    def install_dokploy_cli(self) -> None: ...
+
 
 class UbuntuAptHostPrerequisiteBackend:
     """Default subprocess-backed prerequisite detector for Ubuntu 24.04 hosts."""
@@ -108,6 +117,7 @@ class UbuntuAptHostPrerequisiteBackend:
             )
         if self._forced_docker_installed is None:
             self._forced_docker_installed = _optional_bool(values, "HOST_DOCKER_INSTALLED")
+        self._forced_dokploy_cli = _optional_bool(values, "HOST_PREREQ_DOKPLOY_CLI_READY")
         self._forced_docker_daemon = _optional_bool(values, "HOST_PREREQ_DOCKER_DAEMON_REACHABLE")
         if self._forced_docker_daemon is None:
             self._forced_docker_daemon = _optional_bool(values, "HOST_DOCKER_DAEMON_REACHABLE")
@@ -127,6 +137,25 @@ class UbuntuAptHostPrerequisiteBackend:
             text=True,
         )
         return result.returncode == 0 and result.stdout.strip() == "install ok installed"
+
+    def dokploy_cli_ready(self) -> bool:
+        if self._forced_dokploy_cli is not None:
+            return self._forced_dokploy_cli
+        from dokploy_wizard.dokploy.cli_client import resolved_cli_command
+
+        # Same resolver the transport factory uses: a global binary OR the
+        # pinned npx form both count; the apt lane exists for hosts where
+        # neither is available.
+        return resolved_cli_command() is not None
+
+    def install_dokploy_cli(self) -> None:
+        from dokploy_wizard.dokploy.cli_client import DOKPLOY_CLI_VERSION
+
+        self.install_packages(DOKPLOY_CLI_APT_PACKAGES)
+        self._run_privileged_command(
+            ("npm", "install", "-g", f"@dokploy/cli@{DOKPLOY_CLI_VERSION}"),
+            failure_detail=f"installing @dokploy/cli@{DOKPLOY_CLI_VERSION} globally",
+        )
 
     def docker_daemon_reachable(self) -> bool:
         if self._forced_docker_daemon is not None:
@@ -253,6 +282,19 @@ def assess_host_prerequisites(
         if package_check.status == "fail":
             missing_packages.append(package_name)
 
+    cli_ready = backend.dokploy_cli_ready()
+    checks.append(
+        HostPrerequisiteCheck(
+            name="dokploy_cli",
+            status="pass" if cli_ready else "fail",
+            detail=(
+                "official dokploy CLI available"
+                if cli_ready
+                else "official dokploy CLI not installed; remediation installs nodejs+npm"
+            ),
+        )
+    )
+
     docker_cli_check = _docker_cli_check(host_facts)
     checks.append(docker_cli_check)
     docker_daemon_check = _docker_daemon_check(backend)
@@ -263,6 +305,7 @@ def assess_host_prerequisites(
         not missing_packages
         and not docker_bootstrap_required
         and docker_daemon_check.status == "pass"
+        and cli_ready
     ):
         return HostPrerequisiteResult(
             outcome="noop",
@@ -284,6 +327,15 @@ def assess_host_prerequisites(
         )
     if docker_daemon_check.status == "fail":
         notes.append("Docker daemon reachability is required before install can proceed.")
+    if not cli_ready:
+        notes.append(
+            "The official dokploy CLI (ADR 0027) will be installed via nodejs+npm and the"
+            " pinned @dokploy/cli global."
+        )
+    if not cli_ready:
+        missing_packages = [*missing_packages, *(
+            pkg for pkg in DOKPLOY_CLI_APT_PACKAGES if pkg not in missing_packages
+        )]
     install_command = _build_install_command(
         missing_packages=tuple(missing_packages),
         docker_bootstrap_required=docker_bootstrap_required,
@@ -314,6 +366,8 @@ def remediate_host_prerequisites(
         backend.bootstrap_docker_engine()
     if any(check.name == "docker_daemon" and check.status == "fail" for check in assessment.checks):
         backend.ensure_docker_daemon()
+    if any(check.name == "dokploy_cli" and check.status == "fail" for check in assessment.checks):
+        backend.install_dokploy_cli()
 
 
 def _os_support_check(host_facts: HostFacts) -> HostPrerequisiteCheck:

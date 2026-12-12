@@ -2078,6 +2078,12 @@ def test_install_persists_post_auth_target_before_later_failure(
             )
 
     class FakeHostPrereqBackend:
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -4662,6 +4668,12 @@ def test_install_bootstraps_missing_docker_before_strict_preflight_rerun(
     remediation_calls: list[dict[str, object]] = []
 
     class FakeHostPrereqBackend:
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 
@@ -4769,6 +4781,12 @@ def test_install_bootstraps_missing_docker_on_supported_ubuntu_patch_release(
     remediation_calls: list[tuple[str, ...]] = []
 
     class FakeHostPrereqBackend:
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 
@@ -4829,6 +4847,12 @@ def test_install_waits_for_docker_readiness_after_remediation(
     sleep_calls: list[float] = []
 
     class FakeHostPrereqBackend:
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 
@@ -4912,6 +4936,12 @@ def test_install_attempts_docker_service_readiness_before_strict_preflight_rerun
     remediation_calls: list[tuple[str, ...]] = []
 
     class FakeHostPrereqBackend:
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -4981,6 +5011,12 @@ def test_install_leaves_supported_host_prerequisites_as_idempotent_noop(
     preflight_hosts: list[HostFacts] = []
 
     class FakeHostPrereqBackend:
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -5039,6 +5075,7 @@ def test_install_leaves_supported_host_prerequisites_as_idempotent_noop(
         "git",
         "curl",
         "ca_certificates",
+        "dokploy_cli",
         "docker_cli",
         "docker_daemon",
     ]
@@ -5349,6 +5386,12 @@ def test_install_reports_explicit_rerun_with_sudo_guidance_on_apt_privilege_fail
     initial_host = _host_facts(docker_installed=False, docker_daemon_reachable=False)
 
     class FakeHostPrereqBackend:
+        def dokploy_cli_ready(self) -> bool:
+            return True
+
+        def install_dokploy_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 

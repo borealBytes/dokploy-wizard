@@ -175,6 +175,25 @@ const SHOTS = [
     ],
   },
   {
+    // New-feature shot (2026-12-12, ADR 0019 seed addendum): the same tile,
+    // one step further — a brand-new browser walks in with the composer's
+    // Plan/Build agent switcher ALREADY on (the front seeds the browser-local
+    // preference at first load; CSP forces the seed to ride as a same-origin
+    // /dw-seed.js file). This is the visible payoff of the seed lane.
+    shot: 'coder-workspace-opencode-plan-build', area: 'coder', service: 'coder',
+    caption: 'A first-ever visit to the OpenCode tile arrives switcher-ready: Plan and Build side by side in the composer, seeded at birth — flip it once and only your own browser remembers.',
+    steps: [
+      { goto: '/workspaces' }, { wait: 2500 },
+      { click: 'table tbody tr td a' }, { wait: 2000 },
+      // Slug-subdomain shape is Coder's own wildcard routing contract
+      // (box-probed via the hermes tile): deterministic, no href scraping.
+      { goto: 'https://opencode--{ws}--{owner}.{root}/' },
+      { waitForSelector: 'body' }, { wait: 6000 },
+      { optional: true, click: 'text="Create a session"' }, { wait: 2500 },
+      { waitForSelector: 'text=/\\bPlan\\b|\\bBuild\\b/', timeout: 20000 }, { wait: 1500 },
+    ],
+  },
+  {
     shot: 'coder-workspace-hermes', area: 'coder', service: 'coder',
     caption: 'Hermes Desktop in the same workspace — the browser front of the agent desktop, aimed at the box\'s LiteLLM gateway, same person, same session.',
     steps: [
@@ -569,6 +588,25 @@ const SHOTS = [
   },
 
   // ---- Day-2 lifecycle panel ---------------------------------------------------------
+  {
+    shot: 'cli-dokploy', area: 'day2', terminal: true,
+    caption: 'Day 2 has a terminal too: the official dokploy CLI (449 commands from the server’s own OpenAPI spec) reads back the exact roster the wizard owns — and the wizard stays the only writer.',
+    steps: [],
+    terminal: {
+      title: 'npx @dokploy/cli project all --json',
+      lines: [
+        '$ export DOKPLOY_URL=https://dokploy.«root-domain» DOKPLOY_AUTH_TOKEN=$KEY',
+        '$ npx @dokploy/cli project all --json | jq -r .[].environments[].composes[].name',
+        'openmerge-me-shared',
+        'openmerge-me-gitea',
+        'openmerge-me-docuseal',
+        'openmerge-me-coder',
+        'openmerge-me-cloudflared',
+        'openmerge-me-seaweedfs',
+        'openmerge-me-filex',
+      ],
+    },
+  },
   {
     shot: 'cli-modify-noop', area: 'day2', terminal: true,
     caption: 'modify re-runs the whole convergence loop — an unchanged box answers in seconds, mode: noop.',

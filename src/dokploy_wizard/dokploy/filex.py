@@ -37,8 +37,8 @@ from urllib import error as urlerror
 from urllib import parse
 from urllib import request as urlrequest
 
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
-    DokployApiClient,
     DokployApiError,
     DokployComposeRecord,
     DokployCreatedProject,
@@ -377,7 +377,7 @@ class DokployFilexBackend:
         self._oidc_env = dict(oidc_env or {})
         self._casdoor_hostname = casdoor_hostname
         self._casdoor_front_door = casdoor_front_door
-        self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
+        self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._s3_client = s3_client
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False

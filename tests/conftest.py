@@ -15,6 +15,19 @@ from dokploy_wizard.uninstall import executor as _uninstall_executor  # noqa: E4
 
 
 @pytest.fixture(autouse=True)
+def _dokploy_transport_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the suite on the REST lane unless a test opts into the CLI.
+
+    ADR 0027's ``make_token_client`` defaults to ``auto``, which prefers the
+    real ``dokploy`` binary — on a dev box with an npx cache that would make
+    hundreds of pre-CLI tests shell out for real. The CLI transport has its
+    own dedicated coverage (test_dokploy_cli_client.py, which passes the
+    transport explicitly); everything else rides the sealed HTTP seam.
+    """
+    monkeypatch.setenv("DOKPLOY_WIZARD_TRANSPORT", "rest")
+
+
+@pytest.fixture(autouse=True)
 def _no_host_systemctl(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test may make the host's systemctl talk (polkit capture, 2026-12-10).
 

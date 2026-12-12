@@ -250,11 +250,16 @@ runtime). Availability and shapes below were measured on the reference box
   org id, then `POST /api/user.createApiKey` with **`rateLimitEnabled:false`**
   (better-auth's per-key default is 10 req/24h). Hygiene: the CLI can
   create/delete keys but cannot list them (list is session-cookie-only) —
-  capture the key id at creation. **Product lanes are migrating to this CLI**
-  (ADR 0027 CLI-first): the wizard's post-bootstrap Dokploy calls become
-  `dokploy --json` subprocesses; REST survives only at bootstrap (sign-up +
-  first key — the CLI takes a token, it cannot mint one from the admin
-  password) and at measured missing verbs. Hygiene stays: ad-hoc resources
+  capture the key id at creation. **Product lanes now speak this CLI**
+  (ADR 0027 CLI-first, landed 2026-12-12): the wizard's post-bootstrap
+  Dokploy calls are `dokploy --json` subprocesses via
+  `DokployCliApiClient` + `make_token_client` (`DOKPLOY_WIZARD_TRANSPORT`
+  ∈ auto|cli|rest; auto prefers the CLI). The host-prereq lane installs
+  nodejs+npm + the pinned global CLI where no binary answers; REST
+  survives only at bootstrap (sign-up + first key — the CLI takes a
+  token, it cannot mint one from the admin password) and at measured gaps
+  (presence-only booleans cannot carry false; `schedule list` keys on
+  `--id`; compose enumeration via `project all`). Hygiene stays: ad-hoc resources
   created through the CLI are invisible to the ownership ledger (ADR 0006)
   and uninstall will not clean them, so lifecycle writes belong to the
   wizard, whether the wizard speaks CLI or API.

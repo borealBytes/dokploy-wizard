@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
-    DokployApiClient,
     DokployApiError,
     DokployComposeRecord,
     DokployCreatedProject,
@@ -73,7 +73,7 @@ class DokployHeadscaleBackend:
         self._stack_name = stack_name
         self._hostname = hostname
         self._service_name = f"{stack_name}-headscale"
-        self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
+        self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
 
     def get_service(self, resource_id: str) -> HeadscaleResourceRecord | None:

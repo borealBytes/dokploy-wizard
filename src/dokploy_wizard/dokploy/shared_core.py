@@ -28,10 +28,10 @@ from dokploy_wizard.core import (
     SharedCoreResourceRecord,
     SharedPostgresAllocation,
 )
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
     DokployAiProvider,
     DokployAiProviderTestConnectionResult,
-    DokployApiClient,
     DokployApiError,
     DokployComposeRecord,
     DokployCreatedProject,
@@ -200,7 +200,7 @@ class DokploySharedCoreBackend:
         # Pin > env > default was resolved by the caller's chokepoint (same
         # ladder as LITELLM_IMAGE/_TAG); the renderer just reads the pair.
         self._casdoor_env = casdoor_env or {}
-        self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
+        self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
         self._allocation_provisioner = allocation_provisioner

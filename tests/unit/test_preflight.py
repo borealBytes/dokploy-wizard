@@ -169,6 +169,7 @@ def test_missing_docker_fails_with_operator_action() -> None:
     values = dict(raw_env.values)
     values["HOST_DOCKER_INSTALLED"] = "false"
     values["HOST_DOCKER_DAEMON_REACHABLE"] = "false"
+    values["HOST_PREREQ_DOKPLOY_CLI_READY"] = "true"
     host_facts = collect_host_facts(
         type(raw_env)(format_version=raw_env.format_version, values=values)
     )
@@ -298,6 +299,7 @@ def test_host_prerequisites_report_noop_when_baseline_is_already_satisfied() -> 
     values["HOST_PREREQ_CA_CERTIFICATES_INSTALLED"] = "true"
     values["HOST_PREREQ_DOCKER_IO_INSTALLED"] = "true"
     values["HOST_PREREQ_DOCKER_DAEMON_REACHABLE"] = "true"
+    values["HOST_PREREQ_DOKPLOY_CLI_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -314,6 +316,7 @@ def test_host_prerequisites_report_noop_when_baseline_is_already_satisfied() -> 
         ("git", "pass"),
         ("curl", "pass"),
         ("ca_certificates", "pass"),
+        ("dokploy_cli", "pass"),
         ("docker_cli", "pass"),
         ("docker_daemon", "pass"),
     )
@@ -328,6 +331,7 @@ def test_host_prerequisites_report_missing_packages_individually() -> None:
     values["HOST_PREREQ_CA_CERTIFICATES_INSTALLED"] = "false"
     values["HOST_PREREQ_DOCKER_IO_INSTALLED"] = "true"
     values["HOST_PREREQ_DOCKER_DAEMON_REACHABLE"] = "true"
+    values["HOST_PREREQ_DOKPLOY_CLI_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -353,6 +357,7 @@ def test_host_prerequisites_report_single_missing_package_directly() -> None:
     values["HOST_PREREQ_CA_CERTIFICATES_INSTALLED"] = "true"
     values["HOST_PREREQ_DOCKER_IO_INSTALLED"] = "true"
     values["HOST_PREREQ_DOCKER_DAEMON_REACHABLE"] = "true"
+    values["HOST_PREREQ_DOKPLOY_CLI_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -378,6 +383,7 @@ def test_host_prerequisites_report_missing_docker_cli_as_bootstrap_work() -> Non
     values["HOST_PREREQ_DOCKER_IO_INSTALLED"] = "true"
     values["HOST_DOCKER_INSTALLED"] = "false"
     values["HOST_PREREQ_DOCKER_DAEMON_REACHABLE"] = "true"
+    values["HOST_PREREQ_DOKPLOY_CLI_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -417,6 +423,7 @@ def test_host_prerequisites_require_reachable_docker_daemon_for_noop() -> None:
     values["HOST_PREREQ_CA_CERTIFICATES_INSTALLED"] = "true"
     values["HOST_PREREQ_DOCKER_IO_INSTALLED"] = "true"
     values["HOST_PREREQ_DOCKER_DAEMON_REACHABLE"] = "false"
+    values["HOST_PREREQ_DOKPLOY_CLI_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(

@@ -9,6 +9,10 @@ from dokploy_wizard.dokploy.bootstrap_auth import (
     DokployBootstrapAuthError,
     DokployBootstrapAuthResult,
 )
+from dokploy_wizard.dokploy.cli_client import (
+    DokployCliApiClient,
+    make_token_client,
+)
 from dokploy_wizard.dokploy.client import (
     DokployApiClient,
     DokployApiError,
@@ -46,6 +50,7 @@ from dokploy_wizard.dokploy.shared_core import (
 
 __all__ = [
     "DokployApiClient",
+    "DokployCliApiClient",
     "DokployApiError",
     "DokployBootstrapAuthClient",
     "DokployBootstrapAuthError",
@@ -68,6 +73,7 @@ __all__ = [
     "DokployEnvironmentSummary",
     "DokployProjectSummary",
     "DokployScheduleRecord",
+    "make_token_client",
     "DokploySharedCoreBackend",
     "build_litellm_consumer_model_allowlists",
     "parse_collaborator_passwords",

@@ -28,8 +28,8 @@ from urllib import parse
 from urllib import request as urlrequest
 
 from dokploy_wizard.core.models import SharedPostgresAllocation
+from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
-    DokployApiClient,
     DokployApiError,
     DokployComposeRecord,
     DokployCreatedProject,
@@ -269,7 +269,7 @@ class DokployCoderBackend:
         self._state_dir = state_dir
         self._casdoor_seed = casdoor_seed
         self._casdoor_api = casdoor_api
-        self._client = client or DokployApiClient(api_url=api_url, api_key=api_key)
+        self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
         # The exact render the in-process create or a mid-pass re-push sent
