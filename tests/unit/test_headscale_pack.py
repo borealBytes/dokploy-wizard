@@ -679,9 +679,13 @@ def _write_hash_checkpoint(state_dir: Path, *, service_name: str, rendered_compo
 
 
 def test_headscale_compose_bakes_the_casdoor_block() -> None:
-    # ADR 0020 rung F (headscale joins the door): the OIDC override block
-    # renders as plain env lines except the secret pair, which rides the
-    # neutral payload names (compose text is a public artifact).
+    # ADR 0020 rung F (headscale joins the door; roster-5 receipts): the OIDC
+    # block renders as plain env lines except the secret pair, which rides
+    # the neutral payload names (compose text is a public artifact). The key
+    # set is the REAL viper surface at the v0.29.8 pin — scope singular,
+    # email-verified relaxed (casdoor#2568), PKCE on, front-door gate =
+    # allowed_domains. (server_url is the base env's own line, not duplicated
+    # here.)
     rendered_compose = _render_compose_file(
         "wizard-stack-headscale",
         "headscale.example.com",
@@ -691,24 +695,21 @@ def test_headscale_compose_bakes_the_casdoor_block() -> None:
         ),
         oidc_values={
             "HEADSCALE_OIDC_ISSUER": "https://auth.example.com",
-            "HEADSCALE_OIDC_PUBLIC_URL": (
-                "https://headscale.example.com/oidc/2.4.0/callback"
-            ),
             "HEADSCALE_OIDC_CLIENT_ID": "hid",
             "HEADSCALE_OIDC_CLIENT_SECRET": "hsecret",
-            "HEADSCALE_OIDC_SCOPES": "openid profile email",
-            "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM": "preferred_username",
-            "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN": "true",
-            "HEADSCALE_OIDC_EXCEPT_ATTRS": "true",
-            "HEADSCALE_DISABLE_REGULAR_USER_ACCESS": "true",
+            "HEADSCALE_OIDC_SCOPE": "openid profile email",
+            "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED": "false",
+            "HEADSCALE_OIDC_PKCE_ENABLED": "true",
+            "HEADSCALE_OIDC_ALLOWED_DOMAINS": "example.com",
         },
     )
     rendered = rendered_compose.compose_file
 
     assert 'HEADSCALE_OIDC_ISSUER: "https://auth.example.com"' in rendered
-    assert 'HEADSCALE_OIDC_SCOPES: "openid profile email"' in rendered
-    assert 'HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM: "preferred_username"' in rendered
-    assert 'HEADSCALE_DISABLE_REGULAR_USER_ACCESS: "true"' in rendered
+    assert 'HEADSCALE_OIDC_SCOPE: "openid profile email"' in rendered
+    assert 'HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED: "false"' in rendered
+    assert 'HEADSCALE_OIDC_ALLOWED_DOMAINS: "example.com"' in rendered
+    assert "HEADSCALE_SERVER_URL: https://headscale.example.com" in rendered
     # The pair never appears verbatim in compose text; both compose lines
     # interpolate from the placeholder and the spec carries the value.
     assert "hid" not in rendered and "hsecret" not in rendered

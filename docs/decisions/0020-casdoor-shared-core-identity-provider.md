@@ -1250,3 +1250,70 @@ The moodle phase never ran (the pass
 aborted at matrix); the relaunch carries the fix. Headscale's door
 callback and the full portal re-shoot stay open on the checklist until
 the green pass lands.
+
+Roster-5 box receipts, second entry (defect five — INVENTED PRODUCT
+SURFACES; the directive that caught it: research docs before fixing).
+The fall-through fix shipped and the box pass finally proved half the
+theory — headscale REDEPLOYED with its door env (deployment row
+20:27:44Z, eight `HEADSCALE_OIDC_*` keys live in the container) — yet
+`/oidc/2.4.0/callback` answered 404 and Matrix stayed doorless AGAIN.
+Four parallel doc-research passes (element-hq/synapse, juanfont/
+headscale, casdoor, dokploy, all source-verified at the shipped tags)
+found the real failure class, under all of our assumptions:
+
+- **Synapse has no env-config lane.** The official image consumes a
+  fixed env allowlist; `SYNAPSE_<PATH>` overrides never existed (the
+  env-driven mode was deprecated v1.1.0 and REMOVED v1.11.0, 2020),
+  unknown `SYNAPSE_*` vars are silently ignored, and
+  `disable_password_login` names no option at all (the real key is
+  `password_config.enabled`). Worse: the image ENTRYPOINT is
+  `/start.py` with no shell, and the COMPOSE SPEC (not Dokploy) shell-
+  lexes string commands — so even the fixed `command:` needed an
+  explicit `entrypoint: ["sh","-c"]`. The door now rides the ONLY
+  supported lane: the boot script generates the base config, rewrites
+  a wizard-rendered drop-in from container env (secrets included, via
+  `$` expansion — the compose text stays secret-clean), and Synapse
+  runs over both `--config-path`s (documented shallow merge). The
+  provider block also moved to the CURRENT mapping module
+  (`JinjaOidcMappingProvider` templates; `claims:` is dead config at
+  the pin) and forces `user_profile_method: userinfo_endpoint` — with
+  `openid` in scopes Synapse maps id_token-only, and Casdoor's default
+  JWT format names the login `name` there; `/api/userinfo` is where
+  `preferred_username` natively lives.
+- **Seven of eight Headscale keys were phantoms.** At v0.29.8 the real
+  viper surface is issuer/client_id/client_secret (+ `scope` SINGULAR
+  — and env lists are SPACE-separated: viper→cast splits on whitespace,
+  a JSON array arrives as one bogus element). `oidc.enabled` never
+  existed (issuer presence enables the provider);
+  `map_users_by_claims_claim` never existed (users have keyed on
+  iss+sub since 0.15, username comes from `preferred_username`
+  natively); `except_attrs` died with 0.16; `disable_regular_user_access`
+  never lived anywhere — the front-door gate is `oidc.allowed_domains`.
+  The callback has been UNVERSIONED `/oidc/callback` since the feature
+  shipped (2021) — `/oidc/2.4.0/callback` was our own artifact (headscale
+  versions are 0.x), and the measured 400 on the bare GET is the
+  documented missing-code/state route-live signature. Two real traps
+  also surfaced: `email_verified_required` defaults TRUE and Casdoor
+  only flips `emailVerified` after a code verification (casdoor#2568),
+  so the render ships it false until the SMTP batch; and userinfo
+  omits `email_verified` entirely when false.
+- **Dokploy has no dedupe to blame.** `compose.update` is an
+  unconditional DB write; every deploy/redeploy call always creates a
+  deployment row (in-memory FIFO queue, no content hash anywhere) — so
+  the silent Matrix pass means the calls never fired for that app, and
+  the string→argv tokenization is compose-spec behavior reproduced
+  identically on plain `docker compose`.
+- **Casdoor's side verified clean**: the three pinned endpoints match
+  the discovery doc, nonce IS echoed (Synapse's authlib check passes),
+  `tokenFields` title-case spellings are the userinfo whitelist, and
+  the seed's `responseTypes` row is inert at v4 (grantTypes replaced it;
+  ours passes).
+
+Doctrine correction that follows: the roster's contract tests pinned
+OUR constants against OUR catalog — self-consistent fiction passed.
+Every product-surface assertion in the new tests cites the product's
+source or docs (tagged versions), and both images are now PINNED —
+matrixdotorg/synapse:v1.167.0, headscale/headscale:v0.29.8 (Docker Hub
+tag 200-probes at writing time) — because the entire defect class was
+behavior the docs pinned to a version we claimed to follow while
+running `:latest`.

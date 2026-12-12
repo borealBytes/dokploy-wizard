@@ -41,11 +41,17 @@ _CALLBACKS: dict[str, str] = {
     # (docs-verified 2026-12-08, ADR 0018; PROXY_BASE_URL must match the
     # admin hostname for the exchange to complete).
     "litellm": "/sso/callback",
-    # Synapse's fixed OIDC callback (docs, config §3.4) — the path lives on
-    # the homeserver hostname, which is also the issuer Syn reports.
-    "matrix": "/_synapse/oidc/callback",
-    # Headscale's versioned OIDC callback route (docs, latest series).
-    "headscale": "/oidc/2.4.0/callback",
+    # Synapse's canonical OIDC callback (the legacy /_synapse/oidc/callback
+    # still answers, but current Syn derives and sends the client path —
+    # and Casdoor's matcher is exact-URI first). Lives on the homeserver
+    # hostname, which is also the issuer Syn reports.
+    "matrix": "/_synapse/client/oidc/callback",
+    # Headscale's callback — UNversioned since the feature shipped in 2021
+    # (hscontrol/app.go route table, v0.13.0→v0.29.8), derived from
+    # server_url alone. The roster's first "/oidc/2.4.0/callback" was our own
+    # artifact; headscale answered it 404 while /oidc/callback answered 400
+    # (the documented missing-code/state signature).
+    "headscale": "/oidc/callback",
     # Moodle's fixed OAuth2 callback (OAuth2::callback_url, lib/oauthlib.php;
     # the plausible /auth/oauth2/callback.php 404s on every branch 3.4→5.3).
     # Moodle carries no compose env block — the pack lane writes the issuer

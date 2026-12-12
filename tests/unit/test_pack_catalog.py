@@ -57,29 +57,23 @@ def test_catalog_exposes_expected_pack_metadata() -> None:
     # Casdoor OIDC blocks (spellings pinned to casdoor/clients constants by
     # the contract test; import cycles keep the constants out of reach here).
     assert get_pack_definition("matrix").mutable_env_keys == (
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION",
-        "SYNAPSE_ENABLE_OIDC_LOGIN",
-        "SYNAPSE_DISABLE_PASSWORD_LOGIN",
+        "MATRIX_CASDOOR_OIDC_ISSUER",
+        "MATRIX_CASDOOR_OIDC_CLIENT_ID",
+        "MATRIX_CASDOOR_OIDC_CLIENT_SECRET",
+        "MATRIX_CASDOOR_OIDC_AUTHORIZE_URL",
+        "MATRIX_CASDOOR_OIDC_TOKEN_URL",
+        "MATRIX_CASDOOR_OIDC_USERINFO_URL",
+        "MATRIX_CASDOOR_OIDC_SCOPES",
+        "MATRIX_CASDOOR_OIDC_FRONT_DOOR",
     )
     assert get_pack_definition("headscale").mutable_env_keys == (
         "HEADSCALE_OIDC_ISSUER",
-        "HEADSCALE_OIDC_PUBLIC_URL",
         "HEADSCALE_OIDC_CLIENT_ID",
         "HEADSCALE_OIDC_CLIENT_SECRET",
-        "HEADSCALE_OIDC_SCOPES",
-        "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM",
-        "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN",
-        "HEADSCALE_OIDC_EXCEPT_ATTRS",
-        "HEADSCALE_DISABLE_REGULAR_USER_ACCESS",
+        "HEADSCALE_OIDC_SCOPE",
+        "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED",
+        "HEADSCALE_OIDC_PKCE_ENABLED",
+        "HEADSCALE_OIDC_ALLOWED_DOMAINS",
     )
     # The slot system is gone: no surviving pack occupies a mutual-exclusion slot.
     assert all(pack.slot is None for pack in iter_pack_catalog())

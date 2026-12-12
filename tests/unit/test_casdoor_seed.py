@@ -65,9 +65,9 @@ CODER_CALLBACK = "https://coder.example.com/api/v2/users/oidc/callback"
 GITEA_CALLBACK = "https://gitea.example.com/user/oauth2/casdoor/callback"
 FILEX_CALLBACK = "https://filex.example.com/api/auth/oidc/callback"
 LITELLM_CALLBACK = "https://litellm.example.com/sso/callback"
-MATRIX_CALLBACK = "https://matrix.example.com/_synapse/oidc/callback"
+MATRIX_CALLBACK = "https://matrix.example.com/_synapse/client/oidc/callback"
 MOODLE_CALLBACK = "https://moodle.example.com/admin/oauth2callback.php"
-HEADSCALE_CALLBACK = "https://headscale.example.com/oidc/2.4.0/callback"
+HEADSCALE_CALLBACK = "https://headscale.example.com/oidc/callback"
 
 
 def _ok_body(data: Any = None, *, msg: str = "") -> bytes:

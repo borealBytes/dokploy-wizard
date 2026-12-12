@@ -374,7 +374,7 @@ def _render_compose_file(
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
-        "    image: headscale/headscale:latest\n"
+        "    image: headscale/headscale:v0.29.8\n"
         "    restart: unless-stopped\n"
         "    command: ['serve']\n"
         "    environment:\n"

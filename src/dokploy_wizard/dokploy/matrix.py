@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Protocol
 
-from dokploy_wizard.casdoor.clients import MATRIX_OIDC_ENV_ORDER
+from dokploy_wizard.casdoor.clients import (
+    MATRIX_FRONT_DOOR_KEY,
+    MATRIX_OIDC_AUTHORIZE_KEY,
+    MATRIX_OIDC_ENV_ORDER,
+    MATRIX_OIDC_ISSUER_KEY,
+    MATRIX_OIDC_SCOPES_KEY,
+    MATRIX_OIDC_TOKEN_KEY,
+    MATRIX_OIDC_USERINFO_KEY,
+)
 from dokploy_wizard.core.models import PackSharedAllocation
 from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
@@ -456,6 +465,108 @@ def _parse_resource_id(resource_id: str, kind: str) -> str | None:
     return compose_id or None
 
 
+def _sh_config_arg(line: str) -> str:
+    """Shell-quote one YAML drop-in line for the boot-time printf.
+
+    Lines carrying $ must ride in sh DOUBLE quotes so the boot shell expands
+    them (the secret env values); every other line rides single quotes. No
+    line here contains double quotes, backslashes, or backticks, so no
+    further escaping is possible or needed.
+    """
+    if "$" in line:
+        return f'"{line}"'
+    return "'" + line.replace("'", "'\\''") + "'"
+
+
+def _oidc_config_lines(values: Mapping[str, str]) -> list[str]:
+    """Synapse --config-path lines for the Casdoor door (ADR 0020 roster-5).
+
+    The provider claims ride the CURRENT Synapse mapping module
+    (JinjaOidcMappingProvider): the ``claims:`` block this lane first shipped
+    with is dead config at the pin, and with ``openid`` in scopes Synapse maps
+    from the id_token alone unless ``user_profile_method`` forces the
+    userinfo call — Casdoor's /api/userinfo is the endpoint that actually
+    carries ``preferred_username`` (its id_token, in the default JWT format,
+    names the login ``name``). userinfo also makes email_verified observable
+    rather than assumed (research: userinfo omits it when false).
+    """
+    issuer = values.get(MATRIX_OIDC_ISSUER_KEY, "")
+    if issuer == "":
+        return []
+    scopes = ", ".join(values.get(MATRIX_OIDC_SCOPES_KEY, "openid profile email").split())
+    lines = [
+        "oidc_providers:",
+        "- idp_id: casdoor",
+        "  issuer: '" + issuer + "'",
+        "  authorization_endpoint: '"
+        + values.get(MATRIX_OIDC_AUTHORIZE_KEY, "")
+        + "'",
+        "  token_endpoint: '" + values.get(MATRIX_OIDC_TOKEN_KEY, "") + "'",
+        "  userinfo_endpoint: '" + values.get(MATRIX_OIDC_USERINFO_KEY, "") + "'",
+        # Secrets expand from the container env at boot — the compose text
+        # never carries them (ADR 0006 artifact scan).
+        "  client_id: '$MATRIX_CASDOOR_CLIENT_ID'",
+        "  client_secret: '$MATRIX_CASDOOR_CLIENT_SECRET'",
+        "  scopes: [" + scopes + "]",
+        "  user_profile_method: userinfo_endpoint",
+        "  bypass_confirmation: true",
+        "  user_mapping_provider:",
+        "    module: synapse.handlers.oidc.JinjaOidcMappingProvider",
+        "    config:",
+        # Jinja braces ride YAML double quotes: an apostrophe inside an
+        # sh-single-quoted printf arg would need quoting games.
+        '      subject_template: "{{ user.sub }}"',
+        # The one-ID keystone: the door's login name becomes the MXID
+        # localpart (@nina:matrix.<root>) so a roster user is one person
+        # everywhere. preferred_username is native in Casdoor's userinfo.
+        '      localpart_template: "{{ user.preferred_username }}"',
+        '      email_template: "{{ user.email }}"',
+    ]
+    if MATRIX_FRONT_DOOR_KEY in values:
+        # Front-door weld (same posture as Coder/Gitea): no local passwords.
+        # password_config REPLACES wholesale in the shallow merge, and the
+        # generated base file sets no login password we are orphaning.
+        lines.extend(["password_config:", "  enabled: false"])
+    return lines
+
+
+def _start_script(oidc_lines: list[str]) -> str:
+    """One-argv-slot boot script: guard-generate, rewrite drop-in, run both."""
+    config_lines = [
+        # The generated base homeserver.yaml defaults to SQLite; this box
+        # provisioned real Postgres for matrix at shared-core time, and the
+        # shallow merge replaces the database section wholesale.
+        "database:",
+        "  name: psycopg2",
+        "  args:",
+        "    user: '$POSTGRES_USER'",
+        "    password: '$POSTGRES_PASSWORD'",
+        "    database: '$POSTGRES_DB'",
+        "    host: '$POSTGRES_HOST'",
+        "    port: 5432",
+        "    cp_min: 5",
+        "    cp_max: 10",
+        "redis:",
+        "  enabled: true",
+        "  host: '$REDIS_HOST'",
+        "  port: 6379",
+        # Present with or without the door: the seed/registration lane
+        # authenticates with this secret over HTTP even when the UI is welded.
+        "registration_shared_secret: '$SYNAPSE_REGISTRATION_SHARED_SECRET'",
+        "macaroon_secret_key: '$SYNAPSE_MACAROON_SECRET_KEY'",
+    ]
+    rendered = " ".join(
+        _sh_config_arg(line) for line in config_lines + oidc_lines
+    )
+    return (
+        "if [ ! -f /data/homeserver.yaml ]; then /start.py generate; fi"
+        " && printf '%s\\n' "
+        + rendered
+        + " > /data/casdoor-oidc.yaml"
+        " && exec /start.py run -c /data/homeserver.yaml -c /data/casdoor-oidc.yaml"
+    )
+
+
 def _render_compose_file(
     *,
     stack_name: str,
@@ -495,24 +606,30 @@ def _render_compose_file(
         raise MatrixError(
             "Matrix compose rendering requires postgres and redis shared allocations."
         )
+    oidc_lines_text = _oidc_config_lines(oidc_values or {})
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
-        "    image: matrixdotorg/synapse:latest\n"
+        # Roster-5 doc receipts (ADR 0020): pin the image we verified the
+        # config lane against — the env story changed once already (the
+        # generate-config-on-the-fly mode was REMOVED in Synapse v1.11).
+        "    image: matrixdotorg/synapse:v1.167.0\n"
         "    restart: unless-stopped\n"
         '    entrypoint: ["/bin/sh", "-c"]\n'
-        # Single-element flow list, deliberately: Dokploy's compose lane
-        # tokenizes a STRING command into argv, so a folded `>-` scalar
-        # (box-measured, first matrix boot) reached the container as
-        # sh -c 'if' '[ ! -f ...' — dash parsing a bare `if` and dying
-        # with "expecting then" in a restart loop. One list element keeps
-        # the whole script in one argv slot.
-        "    command: ['if [ ! -f /data/homeserver.yaml ]; then /start.py migrate_config; fi &&"
-        " exec /start.py']\n"
+        # Single-element flow list, deliberately: compose itself (not
+        # Dokploy) shell-lexes a STRING command into argv, and the image
+        # ENTRYPOINT is /start.py with no shell — so the script rides one
+        # argv slot to the explicit sh -c entrypoint. The script: generate
+        # the base config on first boot, rewrite the wizard's config drop-in
+        # from the container env on EVERY boot (rotation converges), then
+        # run Synapse over both files — Synapse shallow-merges successive
+        # --config-path arguments, which is the only supported way to move
+        # homeserver.yaml off SQLite and add oidc_providers without a
+        # generic env lane (the image reads a fixed env allowlist only).
+        "    command: [" + json.dumps(_start_script(oidc_lines_text)) + "]\n"
         "    environment:\n"
         f"      SYNAPSE_SERVER_NAME: {hostname}\n"
         "      SYNAPSE_REPORT_STATS: 'no'\n"
-        "      SYNAPSE_NO_TLS: 'yes'\n"
         "      SYNAPSE_CONFIG_PATH: /data/homeserver.yaml\n"
         f"      POSTGRES_HOST: {postgres_service_name}\n"
         f"      POSTGRES_DB: {postgres.database_name}\n"

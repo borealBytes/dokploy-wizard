@@ -187,10 +187,10 @@ def test_front_door_ships_every_surface_together_not_just_the_first(
 
     assert values["GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM"] == "false"
     assert values["GITEA__service__ENABLE_PASSKEY_AUTHENTICATION"] == "false"
-    assert values["SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID"] == "mid"
-    assert values["SYNAPSE_DISABLE_PASSWORD_LOGIN"] == "true"
+    assert values["MATRIX_CASDOOR_OIDC_CLIENT_ID"] == "mid"
+    assert values["MATRIX_CASDOOR_OIDC_FRONT_DOOR"] == "true"
     assert values["HEADSCALE_OIDC_CLIENT_ID"] == "hid"
-    assert values["HEADSCALE_DISABLE_REGULAR_USER_ACCESS"] == "true"
+    assert values["HEADSCALE_OIDC_ALLOWED_DOMAINS"] == "example.com"
 
 
 def test_front_door_flag_swaps_the_form_hide_keys(tmp_path: Path) -> None:
@@ -262,44 +262,40 @@ def test_matrix_and_headscale_surfaces_render_only_with_their_pack_and_hostname(
         enabled_packs=("matrix",),
         matrix_hostname="matrix.example.com",
     )
+    # Roster-5 doc receipts: these are NOT a Synapse env lane (the image
+    # reads a fixed allowlist only) — they are DATA for the compose config
+    # drop-in that dokploy/matrix.py renders into the container boot script.
     assert matrix == {
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER": "https://auth.example.com",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID": "mid",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET": "msecret",
+        "MATRIX_CASDOOR_OIDC_ISSUER": "https://auth.example.com",
+        "MATRIX_CASDOOR_OIDC_CLIENT_ID": "mid",
+        "MATRIX_CASDOOR_OIDC_CLIENT_SECRET": "msecret",
         # The /api-prefixed exchange endpoints (the SPA-shell trap the
         # litellm block documents): NOT the plausible /login/oauth spellings.
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL": (
+        "MATRIX_CASDOOR_OIDC_AUTHORIZE_URL": (
             "https://auth.example.com/login/oauth/authorize"
         ),
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL": (
+        "MATRIX_CASDOOR_OIDC_TOKEN_URL": (
             "https://auth.example.com/api/login/oauth/access_token"
         ),
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI": (
-            "https://auth.example.com/api/userinfo"
-        ),
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES": "openid email profile",
-        # claims.user_id = the door's login name: @nina:matrix.example.com,
-        # the one-ID doctrine in MXID form.
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID": "preferred_username",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL": "email",
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION": "true",
-        "SYNAPSE_ENABLE_OIDC_LOGIN": "true",
+        "MATRIX_CASDOOR_OIDC_USERINFO_URL": "https://auth.example.com/api/userinfo",
+        "MATRIX_CASDOOR_OIDC_SCOPES": "openid profile email",
     }
     headscale = _values(
         tmp_path,
         enabled_packs=("headscale",),
         headscale_hostname="headscale.example.com",
     )
+    # The REAL viper key set at the v0.29.8 pin (the roster's first spellings
+    # — PUBLIC_URL, SCOPES plural, MAP_USERS_*, EXCEPT_ATTRS — were invented
+    # and silently ignored). server_url is the pack base env's own line; the
+    # email-verified relax is casdoor#2568 until the SMTP batch lands.
     assert headscale == {
         "HEADSCALE_OIDC_ISSUER": "https://auth.example.com",
-        # The callback rides headscale's versioned route on the surface host.
-        "HEADSCALE_OIDC_PUBLIC_URL": "https://headscale.example.com/oidc/2.4.0/callback",
         "HEADSCALE_OIDC_CLIENT_ID": "hid",
         "HEADSCALE_OIDC_CLIENT_SECRET": "hsecret",
-        "HEADSCALE_OIDC_SCOPES": "openid profile email",
-        "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM": "preferred_username",
-        "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN": "true",
-        "HEADSCALE_OIDC_EXCEPT_ATTRS": "true",
+        "HEADSCALE_OIDC_SCOPE": "openid profile email",
+        "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED": "false",
+        "HEADSCALE_OIDC_PKCE_ENABLED": "true",
     }
 
     # The front door welds the pre-auth lanes off on both surfaces.
@@ -309,14 +305,16 @@ def test_matrix_and_headscale_surfaces_render_only_with_their_pack_and_hostname(
         matrix_hostname="matrix.example.com",
         front_door=True,
     )
-    assert matrix_door["SYNAPSE_DISABLE_PASSWORD_LOGIN"] == "true"
+    assert matrix_door["MATRIX_CASDOOR_OIDC_FRONT_DOOR"] == "true"
     headscale_door = _values(
         tmp_path,
         enabled_packs=("headscale",),
         headscale_hostname="headscale.example.com",
         front_door=True,
     )
-    assert headscale_door["HEADSCALE_DISABLE_REGULAR_USER_ACCESS"] == "true"
+    # No disable_regular_user_access exists in headscale; the gate is the
+    # allowed-domains list on the root domain.
+    assert headscale_door["HEADSCALE_OIDC_ALLOWED_DOMAINS"] == "example.com"
 
 
 def test_credentials_pass_through_verbatim_under_server_wins(tmp_path: Path) -> None:

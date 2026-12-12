@@ -448,7 +448,7 @@ def test_dokploy_matrix_re_read_beats_a_foreign_build_time_snapshot(
                     app_name="app-matrix",
                     client_id="mx-client",
                     client_secret="mx-secret",
-                    redirect_uris=("https://matrix.example.com/_synapse/oidc/callback",),
+                    redirect_uris=("https://matrix.example.com/_synapse/client/oidc/callback",),
                 ),
             ),
         ),
@@ -476,7 +476,7 @@ def test_dokploy_matrix_re_read_beats_a_foreign_build_time_snapshot(
 
     values = backend._federated_oidc_values()
 
-    assert values["SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID"] == "mx-client"
+    assert values["MATRIX_CASDOOR_OIDC_CLIENT_ID"] == "mx-client"
 
 
 def test_dokploy_matrix_keeps_an_injected_snapshot_without_a_document(
@@ -671,18 +671,25 @@ def test_dokploy_matrix_compose_generates_static_config_on_first_start() -> None
     )
     rendered = rendered_compose.compose_file
 
-    assert 'entrypoint: ["/bin/sh", "-c"]' in rendered
-    assert "migrate_config" in rendered
-    # Box-measured (first matrix boot on the reference box): a folded
-    # `command: >-` STRING is tokenized into argv by Dokploy's compose lane,
-    # so the container ran sh -c 'if' and dash died "expecting then" in a
-    # restart loop. The script must live in exactly one argv slot.
+    entry_line = 'entrypoint: ["/bin/sh", "-c"]'
+    assert entry_line in rendered
+    # Roster-5 doc receipts: the image's run mode NEVER touches the config
+    # (generate-config-on-the-fly was removed in v1.11), so the boot script
+    # generates the base file once and rewrites the wizard's --config-path
+    # drop-in from env on EVERY boot. migrate_config is gone.
+    assert "migrate_config" not in rendered
+    assert "/start.py generate" in rendered
+    assert "> /data/casdoor-oidc.yaml" in rendered
+    assert "exec /start.py run -c /data/homeserver.yaml -c /data/casdoor-oidc.yaml" in rendered
+    assert "user: '$POSTGRES_USER'" in rendered
+    assert "name: psycopg2" in rendered
+    # Box-measured (first matrix boot on the reference box): a string command
+    # is shell-lexed into argv by compose itself (not Dokploy), and the image
+    # ENTRYPOINT is /start.py with no shell — the script must live in exactly
+    # one argv slot (one JSON-style list element).
     assert "command: >-" not in rendered
-    assert (
-        "    command: ['if [ ! -f /data/homeserver.yaml ]; then"
-        " /start.py migrate_config; fi && exec /start.py']" in rendered
-    )
-    assert "SYNAPSE_NO_TLS: 'yes'" in rendered
+    cmd_lines = [ln for ln in rendered.splitlines() if ln.startswith("    command:")]
+    assert len(cmd_lines) == 1 and cmd_lines[0].startswith('    command: ["')
     assert "SYNAPSE_CONFIG_PATH: /data/homeserver.yaml" in rendered
     assert (
         'SYNAPSE_REGISTRATION_SHARED_SECRET: '
@@ -900,39 +907,72 @@ def test_matrix_compose_bakes_the_casdoor_block() -> None:
     local = render()
     federated = render(
         {
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER": "https://auth.example.com",
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID": "mid",
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET": "msecret",
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL": (
+            "MATRIX_CASDOOR_OIDC_ISSUER": "https://auth.example.com",
+            "MATRIX_CASDOOR_OIDC_CLIENT_ID": "mid",
+            "MATRIX_CASDOOR_OIDC_CLIENT_SECRET": "msecret",
+            "MATRIX_CASDOOR_OIDC_AUTHORIZE_URL": (
                 "https://auth.example.com/login/oauth/authorize"
             ),
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL": (
+            "MATRIX_CASDOOR_OIDC_TOKEN_URL": (
                 "https://auth.example.com/api/login/oauth/access_token"
             ),
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI": (
-                "https://auth.example.com/api/userinfo"
-            ),
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES": "openid email profile",
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID": "preferred_username",
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL": "email",
-            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION": "true",
-            "SYNAPSE_ENABLE_OIDC_LOGIN": "true",
+            "MATRIX_CASDOOR_OIDC_USERINFO_URL": "https://auth.example.com/api/userinfo",
+            "MATRIX_CASDOOR_OIDC_SCOPES": "openid profile email",
         }
     )
 
+    def script(text: str) -> str:
+        # The command line is a flow list holding one JSON string by
+        # construction — decode exactly what the container receives.
+        import json as _json
+        line = next(ln for ln in text.splitlines() if ln.startswith("    command: "))
+        decoded = _json.loads(line.strip().removeprefix("command: "))
+        assert isinstance(decoded, list) and len(decoded) == 1
+        argv: str = decoded[0]
+        return argv
+
+    federated_script = script(federated)
     assert "SYNAPSE_OIDC" not in local
-    assert 'SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER: "https://auth.example.com"' in federated
-    assert (
-        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID: \"preferred_username\""
-    ) in federated
-    assert "SYNAPSE_ENABLE_OIDC_LOGIN: \"true\"" in federated
+    assert "casdoor-oidc.yaml" in local  # the db drop-in is door-independent
+    assert 'MATRIX_CASDOOR_OIDC_ISSUER: "https://auth.example.com"' in federated
+    # The provider block rides the boot script (there is no env lane), on the
+    # CURRENT mapping module with userinfo forced — the endpoint where
+    # Casdoor's preferred_username actually lives (its id_token names the
+    # login `name` under the default JWT format).
+    assert "user_profile_method: userinfo_endpoint" in federated_script
+    assert "bypass_confirmation: true" in federated_script
+    assert "JinjaOidcMappingProvider" in federated_script
+    assert 'localpart_template: "{{ user.preferred_username }}"' in federated_script
+    assert "client_secret: '$MATRIX_CASDOOR_CLIENT_SECRET'" in federated_script
     assert "mid" not in federated and "msecret" not in federated
     assert (
         'MATRIX_CASDOOR_CLIENT_ID: '
         '"${MATRIX_CASDOOR_CLIENT_ID:?MATRIX_CASDOOR_CLIENT_ID is required}"'
         in federated
     )
-    assert 'SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID: "${MATRIX_CASDOOR_CLIENT_ID:' in federated
+    assert 'MATRIX_CASDOOR_OIDC_CLIENT_ID: "${MATRIX_CASDOOR_CLIENT_ID:' in federated
+
+    front_door = render(
+        {
+            "MATRIX_CASDOOR_OIDC_ISSUER": "https://auth.example.com",
+            "MATRIX_CASDOOR_OIDC_CLIENT_ID": "mid",
+            "MATRIX_CASDOOR_OIDC_CLIENT_SECRET": "msecret",
+            "MATRIX_CASDOOR_OIDC_AUTHORIZE_URL": (
+                "https://auth.example.com/login/oauth/authorize"
+            ),
+            "MATRIX_CASDOOR_OIDC_TOKEN_URL": (
+                "https://auth.example.com/api/login/oauth/access_token"
+            ),
+            "MATRIX_CASDOOR_OIDC_USERINFO_URL": "https://auth.example.com/api/userinfo",
+            "MATRIX_CASDOOR_OIDC_SCOPES": "openid profile email",
+            "MATRIX_CASDOOR_OIDC_FRONT_DOOR": "true",
+        }
+    )
+    # The weld rides the SAME drop-in: password_config replaces wholesale.
+    front_script = script(front_door)
+    assert "password_config:" in front_script and "enabled: false" in front_script
+    assert "password_config:" not in federated_script
+
     # The door's env lines are additive: the pre-door body still renders whole.
-    for line in ("SYNAPSE_SERVER_NAME", "SYNAPSE_NO_TLS", "REDIS_HOST"):
+    for line in ("SYNAPSE_SERVER_NAME", "SYNAPSE_CONFIG_PATH", "REDIS_HOST"):
         assert line in local and line in federated

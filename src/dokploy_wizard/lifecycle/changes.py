@@ -268,35 +268,33 @@ _FILEX_FEDERATED_ENV_KEYS = {
     # ADR 0020 front-door addendum: the login-page bounce.
     "FILEX_OIDC_AUTO_REDIRECT",
 }
-# ADR 0020 rung F (matrix joins the door): the Synapse env-override block
-# (spelled exactly as the catalog's matrix mutable_env_keys; contract-tested).
-# Synthesized like the coder/gitea/filex keys; the pair maps here so any
-# change — hand-edit or a seed-lane rotation — re-runs the lane that renders it.
+# ADR 0020 rung F (matrix joins the door; roster-5 receipts): the door block
+# for Synapse is DATA for the compose config drop-in (the image has no
+# generic env lane — see casdoor/clients.py), spelled exactly as the catalog's
+# matrix mutable_env_keys and contract-tested. Synthesized like the
+# coder/gitea/filex keys; the pair maps here so any change — hand-edit or a
+# seed-lane rotation — re-runs the lane that renders it.
 _MATRIX_FEDERATED_ENV_KEYS = {
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL",
-    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION",
-    "SYNAPSE_ENABLE_OIDC_LOGIN",
-    "SYNAPSE_DISABLE_PASSWORD_LOGIN",
+    "MATRIX_CASDOOR_OIDC_ISSUER",
+    "MATRIX_CASDOOR_OIDC_CLIENT_ID",
+    "MATRIX_CASDOOR_OIDC_CLIENT_SECRET",
+    "MATRIX_CASDOOR_OIDC_AUTHORIZE_URL",
+    "MATRIX_CASDOOR_OIDC_TOKEN_URL",
+    "MATRIX_CASDOOR_OIDC_USERINFO_URL",
+    "MATRIX_CASDOOR_OIDC_SCOPES",
+    "MATRIX_CASDOOR_OIDC_FRONT_DOOR",
 }
-# ADR 0020 rung F (headscale joins the door): the HEADSCALE_ OIDC block.
+# ADR 0020 rung F (headscale joins the door): the HEADSCALE_ OIDC block —
+# the real viper key set at the v0.29.8 pin (roster-5 receipts; the
+# roster's first spellings were invented and silently ignored).
 _HEADSCALE_FEDERATED_ENV_KEYS = {
     "HEADSCALE_OIDC_ISSUER",
-    "HEADSCALE_OIDC_PUBLIC_URL",
     "HEADSCALE_OIDC_CLIENT_ID",
     "HEADSCALE_OIDC_CLIENT_SECRET",
-    "HEADSCALE_OIDC_SCOPES",
-    "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM",
-    "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN",
-    "HEADSCALE_OIDC_EXCEPT_ATTRS",
-    "HEADSCALE_DISABLE_REGULAR_USER_ACCESS",
+    "HEADSCALE_OIDC_SCOPE",
+    "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED",
+    "HEADSCALE_OIDC_PKCE_ENABLED",
+    "HEADSCALE_OIDC_ALLOWED_DOMAINS",
 }
 # Pack phases whose compose carries the Casdoor OIDC flip (ADR 0020 rung F).
 # FileX reads the same seed document, so a reseed recomposes it too. Moodle is
