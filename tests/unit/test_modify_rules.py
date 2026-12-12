@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -624,6 +625,68 @@ def test_modify_rejects_unmodeled_env_changes() -> None:
             requested_raw=requested_raw,
             requested_desired=resolve_desired_state(requested_raw),
         )
+
+
+def _apply_modify(
+    existing_raw: dict[str, str], requested_raw: dict[str, str]
+) -> Any:
+    existing_desired = resolve_desired_state(_raw(existing_raw))
+    return classify_modify_request(
+        existing_raw=_raw(existing_raw),
+        existing_desired=existing_desired,
+        existing_applied=AppliedStateCheckpoint(
+            format_version=1,
+            desired_state_fingerprint=existing_desired.fingerprint(),
+            completed_steps=(
+                "preflight",
+                "dokploy_bootstrap",
+                "networking",
+                "shared_core",
+            ),
+        ),
+        existing_ledger=OwnershipLedger(format_version=1, resources=()),
+        requested_raw=_raw(requested_raw),
+        requested_desired=resolve_desired_state(_raw(requested_raw)),
+    )
+
+
+def test_modify_treats_preflight_probe_overrides_as_inert() -> None:
+    # The probe overrides (collect_host_facts / HostFacts) declare the
+    # MACHINE, not the stack: the preflight reads them fresh every pass, so
+    # adding or moving one is not a change any phase must model. Box-caused:
+    # a 12 GB-sold host floors to 11 at MemTotal 11.68 GiB and the operator's
+    # HOST_MEMORY_GB=12 declaration must not strand the modify that carries
+    # it. A probe-only delta therefore plans as the same-target noop.
+    base = {"STACK_NAME": "wizard-stack", "ROOT_DOMAIN": "example.com"}
+    plan = _apply_modify(
+        base,
+        {
+            **base,
+            "HOST_MEMORY_GB": "12",
+            "HOST_PORT_443_IN_USE": "false",
+            # ADR 0028: the swap size declarations are plan-neutral for the
+            # same structural reason — the lane converges every pass.
+            "HOST_SWAP_PERCENT": "60",
+            "HOST_SWAP_MAX_GB": "24",
+        },
+    )
+
+    assert plan.mode == "noop"
+    assert plan.phases_to_run == ()
+
+
+def test_probe_override_rides_a_real_modify_without_an_unsupported_rejection() -> None:
+    # The reference-box scenario: PACKS gains matrix while the env file also
+    # declares HOST_MEMORY_GB. The pack gain drives the plan; the probe
+    # declaration must not surface as an unmodeled change.
+    existing = {"STACK_NAME": "wizard-stack", "ROOT_DOMAIN": "example.com"}
+    plan = _apply_modify(
+        existing,
+        {**existing, "PACKS": "matrix", "HOST_MEMORY_GB": "12"},
+    )
+
+    assert "matrix" in plan.phases_to_run
+    assert "shared_core" in plan.phases_to_run
 
 
 def test_modify_ignores_redundant_pack_enable_flags_when_packs_is_authoritative() -> None:

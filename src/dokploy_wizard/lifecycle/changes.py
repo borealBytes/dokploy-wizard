@@ -13,6 +13,7 @@ from dokploy_wizard.packs.catalog import (
     get_pack_definition,
     iter_pack_catalog,
 )
+from dokploy_wizard.preflight import REQUIRED_PORTS
 from dokploy_wizard.state.models import (
     LIFECYCLE_CHECKPOINT_CONTRACT_VERSION,
     AppliedStateCheckpoint,
@@ -84,6 +85,36 @@ _REMOTE_HELPER_RAW_ENV_KEYS = {
     "VPS_HOST",
     "VPS_ROOT_PASSWORD",
 }
+# Preflight's probe overrides (collect_host_facts / HostFacts): these declare
+# the MACHINE the operator is standing up, not the stack's desired state —
+# they are read fresh by the preflight every pass, so a modify must not treat
+# them as "a change no phase models". Box-measured on the roster-verification
+# night: a box sold as 12 GB reports MemTotal 11.68 GiB, _read_memory_gb
+# floor-divides to 11, and the Full Pack Set gate (matrix+coder, 12 GB) misses
+# on the floor rather than on silicon — exactly the case the operator-side
+# HOST_MEMORY_GB declaration exists to correct.
+_PREFLIGHT_PROBE_ENV_KEYS = {
+    "HOST_ENVIRONMENT",
+    "HOST_HOSTNAME",
+    "HOST_OS_ID",
+    "HOST_OS_VERSION_ID",
+    "HOST_CPU_COUNT",
+    "HOST_MEMORY_GB",
+    "HOST_DISK_GB",
+    "HOST_DISK_PATH",
+    "HOST_DOCKER_INSTALLED",
+    "HOST_DOCKER_DAEMON_REACHABLE",
+    *(f"HOST_PORT_{port}_IN_USE" for port in REQUIRED_PORTS),
+}
+# ADR 0028: the swap lane's size declarations. Not probes (they steer a
+# writer, not a reader) but plan-neutral for the same structural reason: the
+# lane converges EVERY pass and reads the env fresh, so a HOST_SWAP_* delta
+# is never a change some phase must model — the next pass simply converges
+# toward the new number.
+_HOST_SWAP_ENV_KEYS = {
+    "HOST_SWAP_PERCENT",
+    "HOST_SWAP_MAX_GB",
+}
 _IGNORED_INSTALL_RAW_ENV_KEYS = {
     "CLOUDFLARE_API_TOKEN",
     "DOKPLOY_API_URL",
@@ -100,7 +131,7 @@ _IGNORED_INSTALL_RAW_ENV_KEYS = {
     # had them). The modify ignore list has always carried these two.
     "DOCKER_USERNAME",
     "DOCKER_PAT",
-} | _REMOTE_HELPER_RAW_ENV_KEYS
+} | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS
 _IGNORED_MODIFY_RAW_ENV_KEYS = {
     "DOKPLOY_API_URL",
     "DOKPLOY_API_KEY",
@@ -108,7 +139,7 @@ _IGNORED_MODIFY_RAW_ENV_KEYS = {
     "DOKPLOY_MOCK_API_MODE",
     "DOCKER_USERNAME",
     "DOCKER_PAT",
-} | _REMOTE_HELPER_RAW_ENV_KEYS
+} | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS
 _SUPPORTED_MODIFY_KEYS = (
     _SUPPORTED_AUTH_KEYS
     | _SUPPORTED_DOKPLOY_ADMIN_KEYS

@@ -61,6 +61,7 @@ from dokploy_wizard.host_prereqs import (
     assess_host_prerequisites,
     remediate_host_prerequisites,
 )
+from dokploy_wizard.host_swap import converge_host_swap
 from dokploy_wizard.lifecycle import (
     LifecycleBackends,
     LifecycleDriftError,
@@ -1719,6 +1720,14 @@ def _run_lifecycle_flow(
             dry_run=dry_run,
         )
     host_facts = collect_host_facts(raw_env)
+    # ADR 0028: the swap lane runs on EVERY real pass (install, rerun, modify,
+    # including the noop ones that still read this far) — percent-of-RAM OOM
+    # insurance, plan-neutral by construction, loud but never fatal.
+    host_swap_summary = converge_host_swap(
+        raw_env=raw_env,
+        host_facts=host_facts,
+        dry_run=dry_run,
+    ).to_dict()
     host_prerequisite_summary: dict[str, Any] | None = None
     if remediate_install_host_prereqs and _host_supports_prerequisite_remediation(host_facts):
         host_facts, host_prerequisite_summary = _prepare_install_host_prerequisites(
@@ -1971,6 +1980,7 @@ def _run_lifecycle_flow(
             summary["disable_teardown"]["executed"] = disable_execution
     if host_prerequisite_summary is not None:
         summary["host_prerequisites"] = host_prerequisite_summary
+    summary["host_swap"] = host_swap_summary
     summary["state_dir"] = str(state_dir)
     return summary
 
