@@ -653,10 +653,13 @@ class DemoProp:
         want_v1 = len(SHARED_ACT_V1)
         want_all = want_v1 + len(SHARED_ACT_V2)
         write(a, SHARED_ACT_V1, ">")
-        # v1 must be readable back through the WRITER's mount before the
-        # second author appends — otherwise demo's read-modify-rewrite
-        # rides a stale base and silently squashes v1's content.
+        # BOTH writers must see the fresh 70B base before the second author
+        # appends. A truncation only proves anything once it reads back
+        # (rclone's VFS cache is write-back, and a peer's cached file drops
+        # on its remote-poll interval — box-measured: appending while demo's
+        # mount still held the previous run's 134B cache wrote 198B).
         wait_size(a, want_v1, timeout=240)
+        wait_size(b, want_v1, timeout=300)
         write(b, SHARED_ACT_V2, ">>")
         # Convergence on demo's own view proves the merged object (and both
         # S3 version rows — what filex-versions shoots) is server-side.
