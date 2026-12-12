@@ -85,7 +85,8 @@ fixtures-seed: demo-seed
 	docker run --rm --dns 1.1.1.1 --dns 8.8.8.8 -v $(ROOT):/repo -v $(ENV_DIR):/host \
 	  -v $(ROOT)/screenshots/studio/upload-office-seed.mjs:/studio/upload-office-seed.mjs:ro \
 	  $(STUDIO_IMAGE) upload-office-seed.mjs --install-env /host/$(notdir $(ENV_FILE)) \
-	  --fixture /repo/screenshots/studio/fixtures/kickoff-checklist.docx --snapshot --replace
+	  --fixture /repo/screenshots/studio/fixtures/kickoff-checklist.docx --snapshot --replace \
+	  --snapshot-row shared-act.txt
 
 demo-teardown:
 	uv run $(ROOT)/screenshots/demo_prop.py teardown --env-file $(ENV_DIR)/$(notdir $(ENV_FILE))

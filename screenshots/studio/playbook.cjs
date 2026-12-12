@@ -422,9 +422,12 @@ const SHOTS = [
     // toolbar button aria-label="Details", and the drawer's role=tab
     // "Activity" reveals Versions rows as "Version N · timestamp · size ·
     // Restore" — no author text on the row, which is why the caption speaks
-    // of mounts, not authors. The two version rows here are real: clayton's
-    // v1 and demo's distinct-bytes v2, each written through its own
-    // workspace's FUSE mount.
+    // of mounts, not authors. The two rows are real bytes: v1 is the
+    // deployer's own write through the workspace mount; v2 is the state
+    // merged by demo's second-mount append, minted through the product's
+    // own snapshot verb (upload-office-seed.mjs --snapshot-row) because a
+    // raw S3 flush rows up only by race — gen-3 box measured: bucket
+    // merged, DB row never came.
     steps: [
       { goto: '/admin/home' }, { wait: 2500 },
       { click: 'text="Shared" >> nth=0' },

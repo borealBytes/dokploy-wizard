@@ -11,6 +11,11 @@
 //   --snapshot           after upload, mint one Version row through the
 //                        file's own Activity pane ("Snapshot current
 //                        state") so the office-versions shot has a real row
+//   --snapshot-row NAME  repeat the snapshot lane for another row (the
+//                        shared-act.txt fixture: the two-person merged
+//                        bytes are snapshotted so the filex-versions pane
+//                        carries its history deterministically — raw S3
+//                        flushes only row up by race, gen-3 box measured)
 // Box-measured lanes this uses: the first-run tour (.fe-tour) must be walked
 // away; a single row click SELECTS (toolbar gains Delete); the Details
 // drawer's Activity tab renders "Snapshot current state".
@@ -186,6 +191,43 @@ try {
       .click();
     await page.waitForTimeout(3000);
     console.log('SNAPSHOTTED');
+  }
+  if (hasFlag('--snapshot-row')) {
+    // The shared-act.txt lineage for the filex-versions frame. The second
+    // author's append DOES land in the bucket (cross-mount byte proof in
+    // demo_prop seed_fixtures), but the raw S3 flush only becomes a DB
+    // version row by race (gen-2 box: recorded; gen-3 box: bucket merged,
+    // DB never gained the row). Snapshotting the merged state is the
+    // deterministic versioning verb — the same lane the office row uses —
+    // so the frame's two rows are v1 bytes and the two-person merged bytes.
+    const target = argValue('--snapshot-row');
+    await page.goto(base + '/admin/home', { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(2500);
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(500);
+    await page.click('text="Shared" >> nth=0');
+    await page.waitForSelector(`text=/${target.replace('.', '\\.')}/`, { timeout: 30000 });
+    await page.click(`span.fe-list__name:has-text("${target}")`);
+    await page.waitForTimeout(1500);
+    // The Details toolbar button is a TOGGLE (measured: with the docx
+    // drawer still open the first click dismissed it, and the Activity tab
+    // then never appeared). Click, and click again if the tab is not up.
+    const details = page.locator('[aria-label="Details"], [title="Details"]').first();
+    await details.click();
+    const activityTab = page.locator('text="Activity"');
+    try {
+      await activityTab.waitFor({ timeout: 5000 });
+    } catch {
+      await details.click();
+      await activityTab.waitFor({ timeout: 10000 });
+    }
+    await activityTab.click();
+    await page.waitForTimeout(2000);
+    await page.locator('button').filter({ hasText: /snapshot/i }).first().click();
+    await page.waitForTimeout(3000);
+    const rows = await page.locator('text=/Version \\d+/').count();
+    console.log(`SNAPSHOT-ROW ${target}: ${rows} version row(s)`);
+    if (rows < 2) throw new Error(`${target}: expected >=2 version rows after snapshot`);
   }
   await page.screenshot({ path: '/repo/screenshots/raw/upload-prep.png' });
 } finally {
