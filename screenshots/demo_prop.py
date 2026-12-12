@@ -583,7 +583,7 @@ class DemoProp:
         ws = self.root.replace(".", "") + "-workspace"
         return f"coder-{login}-{ws}"
 
-    def _wait_mount(self, container: str, timeout: int = 300) -> None:
+    def _wait_mount(self, container: str, timeout: int = 600) -> None:
         # A just-created workspace boots for minutes (apt stage) before the
         # rclone FUSE mount is live; writes into an unmounted ~ /shared land
         # in the image layer and vanish — so wait for the mount, not the
@@ -652,6 +652,11 @@ class DemoProp:
 
         want_v1 = len(SHARED_ACT_V1)
         want_all = want_v1 + len(SHARED_ACT_V2)
+        # Delete first so the file's version lineage starts clean: the
+        # two rows the filex-versions frame shoots are then exactly the two
+        # authors (an in-place truncation would stack churn rows on top and
+        # muddy the two-person story).
+        _run(self.client, f"docker exec {a} bash -lc 'rm -f ~/shared/shared-act.txt; echo rc=$?'")
         write(a, SHARED_ACT_V1, ">")
         # BOTH writers must see the fresh 70B base before the second author
         # appends. A truncation only proves anything once it reads back
@@ -661,15 +666,17 @@ class DemoProp:
         wait_size(a, want_v1, timeout=240)
         wait_size(b, want_v1, timeout=300)
         write(b, SHARED_ACT_V2, ">>")
-        # Convergence on demo's own view proves the merged object (and both
-        # S3 version rows — what filex-versions shoots) is server-side.
         wait_size(b, want_all, timeout=240)
-        # The deployer's read view lags by rclone's dir-cache-time (minutes
-        # default); cosmetic for the receipts, so poll best-effort.
-        merged = size(a)
+        # The decisive proof is the OTHER mount reading the merged bytes:
+        # demo's own view comes from its write-back cache and is true even
+        # when nothing left the container (box-measured — the append died
+        # in cache when teardown removed the workspace, and the versions
+        # pane never gained the second-author row). The deployer can only
+        # see 134B once the server has it; dir-cache-time bounds the wait.
+        wait_size(a, want_all, timeout=420)
         print(
-            f"shared-act.txt: {want_all}B through demo's mount; deployer view "
-            f"{merged}B (expect {want_all} once its dir-cache turns)"
+            f"shared-act.txt: {want_all}B confirmed through BOTH mounts "
+            f"(two version rows, two authors)"
         )
 
     def status(self) -> dict[str, list[str]]:
