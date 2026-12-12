@@ -237,7 +237,15 @@ runtime). Availability and shapes below were measured on the reference box
 - **`cf`** — the official Cloudflare CLI (v1.0.0-beta.28, `~/.local/bin/cf`)
   for verifying zone records, tunnel mappings, and Access policies the wizard
   creates. Authenticate with `cf auth` or `CLOUDFLARE_API_TOKEN`. Wrangler is
-  only needed for Workers projects, not for wizard flows.
+  only needed for Workers projects, not for wizard flows. Measured 2026-12-12
+  (ADR 0027 cf-audit addendum): tunnel/dns/ssl/zone/access-app/IdP verbs exist
+  but app-scoped Access policy CRUD has no cf verb (`... applications
+  policies` is make-reusable only; `cf schema` answers "Schema not found"),
+  there is no `cf api` passthrough, and no `--json`/`--output` flag anywhere
+  (piped output = `result_info:` header + JSON array). So the wizard's
+  networking lane stays on the API — cf is the operator lane. Discover verbs
+  with `cf cli search` (anonymous queries only; the CLI blocks exploratory
+  --help chains).
 - **`dokploy`** — the official Dokploy CLI (`npx -y @dokploy/cli`, bin
   `dokploy`; v0.30.7 box-measured) is the operator terminal lane for the
   control plane (ADR 0026): `dokploy project all`, `compose one`,

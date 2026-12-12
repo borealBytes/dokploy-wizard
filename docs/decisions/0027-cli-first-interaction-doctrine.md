@@ -109,3 +109,38 @@ Verification Plan status: call-site table + test battery — done;
 the box proof exercising migrated lanes runs against the reference box
 this night (expect the nodejs lane to fire once, then all runtime lanes
 to speak CLI).
+
+## Addendum (2026-12-12, cf verb audit — the Cloudflare lane's turn)
+
+Measured against `cf` 1.0.0-beta.28 with a live API token (anonymous help
+queries; one authenticated `zones list` read to prove non-interactive
+token auth works via `CLOUDFLARE_API_TOKEN`):
+
+- **Verb coverage — our lane's shapes that DO exist**: `cf tunnels
+  create|get|list|edit|delete`, `cf tunnels token get`,
+  `cf tunnels config get|update` (the PUT-configuration lane),
+  `cf dns records create|get|list|edit|delete|batch`,
+  `cf ssl certificate-packs create|get|list|edit|delete` (the
+  cert-order lane), `cf zones list|get`,
+  `cf zero-trust access applications create|get|list|update|delete`,
+  `cf zero-trust identity-providers create|get|list|update|delete`.
+- **Measured gap (exception 4)**: app-scoped Access POLICY CRUD —
+  our `_resolve_access_policy`/teardown lane's
+  `POST/GET/DELETE /access/apps/{id}/policies` — has NO cf verbs:
+  `cf zero-trust access applications policies` exposes only
+  `make-reusable`, and `cf schema zero-trust access applications
+  policies create|list` answers "Schema not found". The `cf access`
+  group itself is utilities-only (curl/login/tcp/token). No `cf api`
+  passthrough exists ("Unknown command: api"), so the policy sub-lane
+  cannot be expressed in the CLI at this version.
+- **Machine output gap**: no `--json`/`--output` flag anywhere (grep of
+  global and leaf helps: zero); piped output is a `result_info:` header
+  line followed by a JSON array — parseable but an undocumented shape,
+  unlike dokploy's explicit `--json` contract.
+- Verdict: a cf migration slice would split the one networking client
+  into CLI-covered (tunnels/dns/ssl/zones/apps/idps) and API-exempt
+  (app-scoped policies) halves against an undocumented output shape.
+  The lane stays on the API — same class of reasoning that keeps
+  casdoor on `CasdoorClient` — and `cf` remains the operator verify
+  lane. Re-audit when `cf` grows `access applications policies` CRUD
+  or a machine-output flag; the gateway/tunnel era may flip this.
