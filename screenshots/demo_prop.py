@@ -622,14 +622,51 @@ class DemoProp:
             if "rc=0" not in out:
                 raise RuntimeError(f"{container} write failed: {out[:200]}")
 
+        def size(container: str) -> int:
+            out = _run(
+                self.client,
+                f"docker exec {container} bash -lc "
+                "'wc -c < ~/shared/shared-act.txt 2>/dev/null || echo -1'",
+            )
+            try:
+                return int(out.strip().splitlines()[-1])
+            except ValueError:
+                return -1
+
+        def wait_size(container: str, want: int, timeout: int) -> int:
+            # A fixed sleep raced the mounts twice on the fresh-box pass
+            # (rclone's VFS cache is write-back, and the reader's view
+            # lags by dir-cache-time): rc=0 proves the bytes hit the local
+            # cache, not the bucket — so poll until the bytes come back.
+            deadline = time.monotonic() + timeout
+            seen = -1
+            while time.monotonic() < deadline:
+                seen = size(container)
+                if seen == want:
+                    return seen
+                time.sleep(10)
+            raise RuntimeError(
+                f"{container}: ~/shared/shared-act.txt stuck at {seen}B, "
+                f"expected {want}B after {timeout}s"
+            )
+
+        want_v1 = len(SHARED_ACT_V1)
+        want_all = want_v1 + len(SHARED_ACT_V2)
         write(a, SHARED_ACT_V1, ">")
-        time.sleep(6)  # let the version row land before the second author
+        # v1 must be readable back through the WRITER's mount before the
+        # second author appends — otherwise demo's read-modify-rewrite
+        # rides a stale base and silently squashes v1's content.
+        wait_size(a, want_v1, timeout=240)
         write(b, SHARED_ACT_V2, ">>")
-        time.sleep(6)
-        size = _run(self.client, f"docker exec {a} bash -lc 'wc -c ~/shared/shared-act.txt'")
+        # Convergence on demo's own view proves the merged object (and both
+        # S3 version rows — what filex-versions shoots) is server-side.
+        wait_size(b, want_all, timeout=240)
+        # The deployer's read view lags by rclone's dir-cache-time (minutes
+        # default); cosmetic for the receipts, so poll best-effort.
+        merged = size(a)
         print(
-            f"shared-act.txt: {size.strip()} (expect "
-            f"{len(SHARED_ACT_V1) + len(SHARED_ACT_V2)} for two version rows)"
+            f"shared-act.txt: {want_all}B through demo's mount; deployer view "
+            f"{merged}B (expect {want_all} once its dir-cache turns)"
         )
 
     def status(self) -> dict[str, list[str]]:
