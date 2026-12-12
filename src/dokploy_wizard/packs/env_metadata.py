@@ -57,6 +57,11 @@ _SENSITIVE_ENV_KEYS = frozenset(
         "GITEA__openid-connect__casdoor__CLIENT_SECRET",
         "FILEX_OIDC_CLIENT_ID",
         "FILEX_OIDC_CLIENT_SECRET",
+        # ADR 0020 rung F (matrix + headscale join the door).
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID",
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET",
+        "HEADSCALE_OIDC_CLIENT_ID",
+        "HEADSCALE_OIDC_CLIENT_SECRET",
     }
 )
 _REQUIRED_ENV_KEYS: frozenset[str] = frozenset()
@@ -162,6 +167,43 @@ _FILEX_OIDC_KEYS = (
 _GITEA_OIDC_PLACEHOLDER_NAMES = {
     "GITEA__openid-connect__casdoor__CLIENT_ID": "GITEA_CASDOOR_CLIENT_ID",
     "GITEA__openid-connect__casdoor__CLIENT_SECRET": "GITEA_CASDOOR_CLIENT_SECRET",
+}
+# ADR 0020 rung F (matrix + headscale join the door): the Synapse env-override
+# block (dotted yaml paths ride the docs' double-underscore env spelling) and
+# the Headscale HEADSCALE_ config-override block. The client pairs ride
+# neutral payload names — the same names dokploy/casdoor_env.py emits.
+_MATRIX_OIDC_KEYS = (
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION",
+    "SYNAPSE_ENABLE_OIDC_LOGIN",
+    "SYNAPSE_DISABLE_PASSWORD_LOGIN",
+)
+_MATRIX_OIDC_PLACEHOLDER_NAMES = {
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID": "MATRIX_CASDOOR_CLIENT_ID",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET": "MATRIX_CASDOOR_CLIENT_SECRET",
+}
+_HEADSCALE_OIDC_KEYS = (
+    "HEADSCALE_OIDC_ISSUER",
+    "HEADSCALE_OIDC_PUBLIC_URL",
+    "HEADSCALE_OIDC_CLIENT_ID",
+    "HEADSCALE_OIDC_CLIENT_SECRET",
+    "HEADSCALE_OIDC_SCOPES",
+    "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM",
+    "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN",
+    "HEADSCALE_OIDC_EXCEPT_ATTRS",
+    "HEADSCALE_DISABLE_REGULAR_USER_ACCESS",
+)
+_HEADSCALE_OIDC_PLACEHOLDER_NAMES = {
+    "HEADSCALE_OIDC_CLIENT_ID": "HEADSCALE_CASDOOR_CLIENT_ID",
+    "HEADSCALE_OIDC_CLIENT_SECRET": "HEADSCALE_CASDOOR_CLIENT_SECRET",
 }
 
 
@@ -452,6 +494,21 @@ _PACK_ENV_METADATA: tuple[PackEnvMetadata, ...] = (
         _FILEX_OIDC_KEYS,
         owner="filex",
         target_service_suffixes=("filex",),
+    ),
+    # ADR 0020 rung F (matrix + headscale join the door).
+    *_oidc_pack_entries(
+        "matrix",
+        _MATRIX_OIDC_KEYS,
+        owner="matrix",
+        target_service_suffixes=("matrix",),
+        placeholder_names=_MATRIX_OIDC_PLACEHOLDER_NAMES,
+    ),
+    *_oidc_pack_entries(
+        "headscale",
+        _HEADSCALE_OIDC_KEYS,
+        owner="headscale",
+        target_service_suffixes=("headscale",),
+        placeholder_names=_HEADSCALE_OIDC_PLACEHOLDER_NAMES,
     ),
 )
 

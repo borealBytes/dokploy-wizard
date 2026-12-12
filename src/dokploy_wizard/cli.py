@@ -2484,6 +2484,18 @@ def _build_headscale_backend(
             state_dir=state_dir,
             stack_name=desired_state.stack_name,
             hostname=hostname,
+            # ADR 0020 rung F (headscale joins the door): same one chokepoint
+            # as gitea — empty here is the pre-seed fresh install, and the
+            # backend re-reads the document at compose render time.
+            oidc_env=_federated_pack_env_values(
+                desired_state=desired_state, state_dir=state_dir
+            ),
+            casdoor_hostname=(
+                desired_state.shared_core.casdoor.hostname
+                if desired_state.shared_core.casdoor is not None
+                else ""
+            ),
+            casdoor_front_door=desired_state.casdoor_front_door,
             client=_build_dokploy_api_client(
                 raw_env=raw_env,
                 api_url=api_url,
@@ -2528,6 +2540,17 @@ def _build_matrix_backend(
         shared_allocation=allocation,
         postgres_service_name=desired_state.shared_core.postgres.service_name,
         redis_service_name=desired_state.shared_core.redis.service_name,
+        # ADR 0020 rung F (matrix joins the door): the Synapse env-override
+        # block, same chokepoint as gitea/headscale.
+        oidc_env=_federated_pack_env_values(
+            desired_state=desired_state, state_dir=state_dir
+        ),
+        casdoor_hostname=(
+            desired_state.shared_core.casdoor.hostname
+            if desired_state.shared_core.casdoor is not None
+            else ""
+        ),
+        casdoor_front_door=desired_state.casdoor_front_door,
         secret_refs=(
             f"{desired_state.stack_name}-matrix-registration-shared-secret",
             f"{desired_state.stack_name}-matrix-macaroon-secret-key",
@@ -2577,6 +2600,15 @@ def _build_moodle_backend(
         smtp_host=None if mail_relay is None else mail_relay.service_name,
         smtp_port=None if mail_relay is None else mail_relay.smtp_port,
         smtp_from_address=None if mail_relay is None else mail_relay.from_address,
+        # ADR 0020 rung F (moodle joins the door): the issuer lane reads the
+        # seed document itself; these carry the door's public origin and the
+        # login-form weld into the SQL.
+        casdoor_hostname=(
+            desired_state.shared_core.casdoor.hostname
+            if desired_state.shared_core.casdoor is not None
+            else ""
+        ),
+        casdoor_front_door=desired_state.casdoor_front_door,
         client=_build_dokploy_api_client(
             raw_env=raw_env,
             api_url=api_url,
@@ -2715,6 +2747,8 @@ def _federated_pack_env_values(
         enabled_packs=desired_state.enabled_packs,
         filex_hostname=desired_state.hostnames.get("filex") or "",
         front_door=desired_state.casdoor_front_door,
+        matrix_hostname=desired_state.hostnames.get("matrix") or "",
+        headscale_hostname=desired_state.hostnames.get("headscale") or "",
     )
 
 

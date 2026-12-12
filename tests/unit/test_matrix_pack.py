@@ -760,3 +760,82 @@ def _write_empty_checkpoint(state_dir: Path) -> None:
             completed_steps=("matrix",),
         ),
     )
+
+
+def test_matrix_compose_bakes_the_casdoor_block() -> None:
+    # ADR 0020 rung F (matrix joins the door): Synapse reads its provider via
+    # env overrides of homeserver.yaml; the dotted `claims:` sub-keys ride the
+    # docs' double-underscore spelling, and the secret pair rides the neutral
+    # payload names (compose text is a public artifact).
+    desired_state = resolve_desired_state(
+        RawEnvInput(
+            format_version=1,
+            values={
+                "STACK_NAME": "wizard-stack",
+                "ROOT_DOMAIN": "example.com",
+                "ENABLE_MATRIX": "true",
+            },
+        )
+    )
+    allocation = next(
+        item for item in desired_state.shared_core.allocations if item.pack_name == "matrix"
+    )
+    assert desired_state.shared_core.postgres is not None
+    assert desired_state.shared_core.redis is not None
+    postgres_service_name = desired_state.shared_core.postgres.service_name
+    redis_service_name = desired_state.shared_core.redis.service_name
+
+    def render(oidc_values: dict[str, str] | None = None) -> str:
+        rendered_compose = _render_compose_file(
+            stack_name=desired_state.stack_name,
+            hostname=desired_state.hostnames["matrix"],
+            shared_allocation=allocation,
+            postgres_service_name=postgres_service_name,
+            redis_service_name=redis_service_name,
+            secret_refs=(
+                "wizard-stack-matrix-registration-shared-secret",
+                "wizard-stack-matrix-macaroon-secret-key",
+            ),
+            oidc_values=oidc_values,
+        )
+        return rendered_compose.compose_file
+
+    local = render()
+    federated = render(
+        {
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER": "https://auth.example.com",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID": "mid",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET": "msecret",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL": (
+                "https://auth.example.com/login/oauth/authorize"
+            ),
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL": (
+                "https://auth.example.com/api/login/oauth/access_token"
+            ),
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI": (
+                "https://auth.example.com/api/userinfo"
+            ),
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES": "openid email profile",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID": "preferred_username",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL": "email",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION": "true",
+            "SYNAPSE_ENABLE_OIDC_LOGIN": "true",
+        }
+    )
+
+    assert "SYNAPSE_OIDC" not in local
+    assert 'SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER: "https://auth.example.com"' in federated
+    assert (
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID: \"preferred_username\""
+    ) in federated
+    assert "SYNAPSE_ENABLE_OIDC_LOGIN: \"true\"" in federated
+    assert "mid" not in federated and "msecret" not in federated
+    assert (
+        'MATRIX_CASDOOR_CLIENT_ID: '
+        '"${MATRIX_CASDOOR_CLIENT_ID:?MATRIX_CASDOOR_CLIENT_ID is required}"'
+        in federated
+    )
+    assert 'SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID: "${MATRIX_CASDOOR_CLIENT_ID:' in federated
+    # The door's env lines are additive: the pre-door body still renders whole.
+    for line in ("SYNAPSE_SERVER_NAME", "SYNAPSE_NO_TLS", "REDIS_HOST"):
+        assert line in local and line in federated

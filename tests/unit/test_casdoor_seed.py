@@ -65,6 +65,9 @@ CODER_CALLBACK = "https://coder.example.com/api/v2/users/oidc/callback"
 GITEA_CALLBACK = "https://gitea.example.com/user/oauth2/casdoor/callback"
 FILEX_CALLBACK = "https://filex.example.com/api/auth/oidc/callback"
 LITELLM_CALLBACK = "https://litellm.example.com/sso/callback"
+MATRIX_CALLBACK = "https://matrix.example.com/_synapse/oidc/callback"
+MOODLE_CALLBACK = "https://moodle.example.com/admin/oauth2callback.php"
+HEADSCALE_CALLBACK = "https://headscale.example.com/oidc/2.4.0/callback"
 
 
 def _ok_body(data: Any = None, *, msg: str = "") -> bytes:
@@ -893,13 +896,22 @@ def test_build_returns_none_when_casdoor_is_opted_out() -> None:
 
 
 def test_build_mints_one_client_per_enabled_surface_with_exact_callbacks() -> None:
-    config = _build(_seed_env())
+    config = _build(
+        _seed_env(ENABLE_MATRIX="true", ENABLE_HEADSCALE="true", ENABLE_MOODLE="true")
+    )
     assert config is not None
 
+    # ADR 0020 rung F (matrix + headscale + moodle join the door): one client
+    # row per enabled surface, in catalog order, each with its product-fixed
+    # callback. Moodle's row carries the client pair only — the issuer lives
+    # in Moodle's own database (no compose env block).
     assert config.clients == (
         CasdoorSurfaceClient(surface="coder", redirect_uris=(CODER_CALLBACK,)),
         CasdoorSurfaceClient(surface="gitea", redirect_uris=(GITEA_CALLBACK,)),
         CasdoorSurfaceClient(surface="filex", redirect_uris=(FILEX_CALLBACK,)),
+        CasdoorSurfaceClient(surface="matrix", redirect_uris=(MATRIX_CALLBACK,)),
+        CasdoorSurfaceClient(surface="headscale", redirect_uris=(HEADSCALE_CALLBACK,)),
+        CasdoorSurfaceClient(surface="moodle", redirect_uris=(MOODLE_CALLBACK,)),
     )
     assert config.organization == "wizard-stack"
     assert config.display_name == "example.com"

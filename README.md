@@ -36,9 +36,13 @@ lives in [docs/TOUR.md](docs/TOUR.md).
 
 ### The one door
 
-The whole stack has exactly one password prompt. Coder, FileX, Gitea, and
-LiteLLM all bounce unauthenticated visitors to the same Casdoor screen — and
-Coder offers nothing else: no email form, no password field, one button.
+The whole stack has exactly one password prompt. Coder, FileX, Gitea,
+LiteLLM, Matrix (Synapse), Headscale, and Moodle all bounce unauthenticated
+visitors to the same Casdoor screen — and Coder offers nothing else: no email
+form, no password field, one button. Dokploy stays local (the break-glass
+anchor); DocuSeal's free image is the one measured gap — its SAML lane lives
+in the private Pro image, so its login stays local and Cloudflare Access is
+the optional front there (ADR 0020 addendum, 2026-12-12).
 
 | The Casdoor sign-in — the stack's only password prompt | Coder's login page under the door |
 |---|---|
@@ -96,7 +100,8 @@ where a token must first be minted and at two measured flag-shape gaps.
 - fresh-VPS install, rerun, and inspect-state flows are part of the validation path
 - SeaweedFS, Matrix, Moodle, DocuSeal, FileX, Gitea, and Coder are all part of the wizard-managed path
 - FileX ships with a bundled ONLYOFFICE editing sidecar on its own hostname (JWT on every hop), and the Coder phase installs the on-host identity timer that reconciles Gitea, FileX, and gateway accounts
-- The Casdoor identity layer (ADR 0020) and the front door (`CASDOOR_FRONT_DOOR`, default OFF) ship; the door is box-validated end to end — the four federated surfaces (Coder, FileX, Gitea, LiteLLM) each hold browser-proven through-the-door logins on the reference box, including the Gitea login weld (no linking hoop), the adopted-LiteLLM-identity pair, and the pre-authorized tea workspace battery; the rung-K entitlement groups ship with their claim-shape verdicts recorded as pending in the workspec §K table
+- The Casdoor identity layer (ADR 0020) and the front door (`CASDOOR_FRONT_DOOR`, default OFF) ship; the door is box-validated end to end — the four original federated surfaces (Coder, FileX, Gitea, LiteLLM) each hold browser-proven through-the-door logins on the reference box, including the Gitea login weld (no linking hoop), the adopted-LiteLLM-identity pair, and the pre-authorized tea workspace battery; the rung-K entitlement groups ship with their claim-shape verdicts recorded as pending in the workspec §K table
+- The remaining app packs joined the door on 2026-12-12: Matrix (Synapse env overrides, `claims.user_id=preferred_username` so MXIDs are the door's login names), Headscale (versioned OIDC callback, claim-mapped nodes), and Moodle (issuer rows written to Moodle's own database — the API IS the rows: no CLI, no webservice). DocuSeal is the one measured gap: its free image ships no omniauth/saml gem at all (SAML arrives only with the private Pro image), so it stays local-auth behind the optional Access gate — recorded in ADR 0020's roster addendum with box receipts
 - Uninstall tears the box down physically, not just in the ledger: Dokploy `compose.remove` per owned project, Coder workspace teardown, the zone footprint (tunnel, DNS, any Access app), then a quiescence wait that fails loudly on survivors — the destroy→from-zero round trip is part of the validation path
 - Unchanged healthy services skip Dokploy update/deploy on rerun through compose artifact hash tracking
 
@@ -290,7 +295,7 @@ Casdoor ships as shared-core infrastructure (ADR 0020): one compose service in `
 
 The service is default ON; `CASDOOR_ENABLED=0` is the opt-out for minimal boxes, and `CASDOOR_SUBDOMAIN` overrides the `auth` hostname root. The image is pinned exactly like LiteLLM: the state-backed pin `casdoor-image-pin.json` outranks `CASDOOR_IMAGE`/`CASDOOR_IMAGE_TAG` env, and rotation rides `upgrade --casdoor v4.x.y` (majors need `--allow-major`; apply snapshots the state directory and `pg_dumpall`s the shared core first — that dump already covers the `casdoor` database).
 
-Every fresh install seeds the org named for the stack and one admin from `DOKPLOY_ADMIN_EMAIL`: bcrypt-stored, email verified, password taken from `DOKPLOY_ADMIN_PASSWORD` at seed time — afterwards the password lives in Casdoor and no rerun resets it. One OIDC client is created per enabled surface (Coder, Gitea, FileX, plus the LiteLLM admin when `LITELLM_SSO_ENABLED=1`), each PKCE code-flow and SSO-affiliated, so a single sign-in at `auth.<root-domain>` is adopted by every surface. Self-signup is OFF: accounts arrive through the wizard's lanes, not the open door. Casdoor has no static API tokens upstream, so the seed lane honestly rides the same login door humans use — it signs in as the image's built-in admin over `/api/login` and converges everything inside that session.
+Every fresh install seeds the org named for the stack and one admin from `DOKPLOY_ADMIN_EMAIL`: bcrypt-stored, email verified, password taken from `DOKPLOY_ADMIN_PASSWORD` at seed time — afterwards the password lives in Casdoor and no rerun resets it. One OIDC client is created per enabled surface (Coder, Gitea, FileX, Matrix, Headscale, Moodle, plus the LiteLLM admin when `LITELLM_SSO_ENABLED=1`), each PKCE code-flow and SSO-affiliated, so a single sign-in at `auth.<root-domain>` is adopted by every surface. Self-signup is OFF: accounts arrive through the wizard's lanes, not the open door. Casdoor has no static API tokens upstream, so the seed lane honestly rides the same login door humans use — it signs in as the image's built-in admin over `/api/login` and converges everything inside that session.
 
 `CASDOOR_SMTP_*` wires an optional SMTP provider — invites and password resets go out that door, and Cloudflare Email Sending is the intended fit behind any SMTP host. `CASDOOR_GOOGLE_CLIENT_ID`/`CASDOOR_GOOGLE_CLIENT_SECRET` and `CASDOOR_GITHUB_CLIENT_ID`/`CASDOOR_GITHUB_CLIENT_SECRET` add optional social sign-in linked by verified email, and `CASDOOR_REQUIRE_MFA=1` requires an Email/TOTP second factor org-wide at sign-in. Collaborator passwords declared with `CODER_COLLABORATOR_PASSWORD_*` are carried into the org as normal verified users, so the roster is complete before anyone's first sign-in. What the server ends up carrying is recorded beside the pin: `casdoor-clients.json` holds each surface's server-won credentials plus the cert fingerprint baseline that a lost data volume would break, and `casdoor-provisioner.json` records the built-in admin's init password. `modify` re-converges: SMTP, social, and MFA env edits re-run the shared-core lane and refresh the rows; human passwords do not get reset. On Cloudflare Access OTP boxes the IdP console gets its own Access application, gated by Cloudflare's own email OTP, so gating the IdP never creates a circular dependency.
 

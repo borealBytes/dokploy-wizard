@@ -628,3 +628,72 @@ def _write_hash_checkpoint(state_dir: Path, *, service_name: str, rendered_compo
             },
         ),
     )
+
+
+def test_headscale_compose_bakes_the_casdoor_block() -> None:
+    # ADR 0020 rung F (headscale joins the door): the OIDC override block
+    # renders as plain env lines except the secret pair, which rides the
+    # neutral payload names (compose text is a public artifact).
+    rendered_compose = _render_compose_file(
+        "wizard-stack-headscale",
+        "headscale.example.com",
+        (
+            "wizard-stack-headscale-admin-api-key",
+            "wizard-stack-headscale-noise-private-key",
+        ),
+        oidc_values={
+            "HEADSCALE_OIDC_ISSUER": "https://auth.example.com",
+            "HEADSCALE_OIDC_PUBLIC_URL": (
+                "https://headscale.example.com/oidc/2.4.0/callback"
+            ),
+            "HEADSCALE_OIDC_CLIENT_ID": "hid",
+            "HEADSCALE_OIDC_CLIENT_SECRET": "hsecret",
+            "HEADSCALE_OIDC_SCOPES": "openid profile email",
+            "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM": "preferred_username",
+            "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN": "true",
+            "HEADSCALE_OIDC_EXCEPT_ATTRS": "true",
+            "HEADSCALE_DISABLE_REGULAR_USER_ACCESS": "true",
+        },
+    )
+    rendered = rendered_compose.compose_file
+
+    assert 'HEADSCALE_OIDC_ISSUER: "https://auth.example.com"' in rendered
+    assert 'HEADSCALE_OIDC_SCOPES: "openid profile email"' in rendered
+    assert 'HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM: "preferred_username"' in rendered
+    assert 'HEADSCALE_DISABLE_REGULAR_USER_ACCESS: "true"' in rendered
+    # The pair never appears verbatim in compose text; both compose lines
+    # interpolate from the placeholder and the spec carries the value.
+    assert "hid" not in rendered and "hsecret" not in rendered
+    assert (
+        'HEADSCALE_CASDOOR_CLIENT_ID: '
+        '"${HEADSCALE_CASDOOR_CLIENT_ID:?HEADSCALE_CASDOOR_CLIENT_ID is required}"'
+        in rendered
+    )
+    assert 'HEADSCALE_OIDC_CLIENT_ID: "${HEADSCALE_CASDOOR_CLIENT_ID:' in rendered
+    specs = {spec.name: spec for spec in rendered_compose.env_specs}
+    assert specs["HEADSCALE_CASDOOR_CLIENT_ID"].value == "hid"
+    assert specs["HEADSCALE_CASDOOR_CLIENT_SECRET"].value == "hsecret"
+    assert specs["HEADSCALE_CASDOOR_CLIENT_ID"].owner == "headscale"
+
+
+def test_headscale_compose_local_render_is_pre_door_bytes() -> None:
+    # Empty values (casdoor off / pre-seed): byte-identical to the old render.
+    base = _render_compose_file(
+        "wizard-stack-headscale",
+        "headscale.example.com",
+        (
+            "wizard-stack-headscale-admin-api-key",
+            "wizard-stack-headscale-noise-private-key",
+        ),
+    )
+    with_empty = _render_compose_file(
+        "wizard-stack-headscale",
+        "headscale.example.com",
+        (
+            "wizard-stack-headscale-admin-api-key",
+            "wizard-stack-headscale-noise-private-key",
+        ),
+        oidc_values={},
+    )
+    assert base.compose_file == with_empty.compose_file
+    assert len(base.env_specs) == len(with_empty.env_specs)

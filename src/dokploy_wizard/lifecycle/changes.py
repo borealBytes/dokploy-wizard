@@ -237,9 +237,44 @@ _FILEX_FEDERATED_ENV_KEYS = {
     # ADR 0020 front-door addendum: the login-page bounce.
     "FILEX_OIDC_AUTO_REDIRECT",
 }
+# ADR 0020 rung F (matrix joins the door): the Synapse env-override block
+# (spelled exactly as the catalog's matrix mutable_env_keys; contract-tested).
+# Synthesized like the coder/gitea/filex keys; the pair maps here so any
+# change — hand-edit or a seed-lane rotation — re-runs the lane that renders it.
+_MATRIX_FEDERATED_ENV_KEYS = {
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL",
+    "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION",
+    "SYNAPSE_ENABLE_OIDC_LOGIN",
+    "SYNAPSE_DISABLE_PASSWORD_LOGIN",
+}
+# ADR 0020 rung F (headscale joins the door): the HEADSCALE_ OIDC block.
+_HEADSCALE_FEDERATED_ENV_KEYS = {
+    "HEADSCALE_OIDC_ISSUER",
+    "HEADSCALE_OIDC_PUBLIC_URL",
+    "HEADSCALE_OIDC_CLIENT_ID",
+    "HEADSCALE_OIDC_CLIENT_SECRET",
+    "HEADSCALE_OIDC_SCOPES",
+    "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM",
+    "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN",
+    "HEADSCALE_OIDC_EXCEPT_ATTRS",
+    "HEADSCALE_DISABLE_REGULAR_USER_ACCESS",
+}
 # Pack phases whose compose carries the Casdoor OIDC flip (ADR 0020 rung F).
-# FileX reads the same seed document, so a reseed recomposes it too.
-_FEDERATED_PACK_PHASES = frozenset({"coder", "gitea", "filex"})
+# FileX reads the same seed document, so a reseed recomposes it too. Moodle is
+# listed for the same reason although its compose carries no env block: the
+# issuer lives in Moodle's database and the phase's apply re-bakes those rows
+# from the document (a rotation must not wait for an unrelated env edit).
+_FEDERATED_PACK_PHASES = frozenset(
+    {"coder", "gitea", "filex", "matrix", "headscale", "moodle"}
+)
 _LITELLM_SHARED_CONFIG_ENV_KEYS = {
     "AI_DEFAULT_API_KEY",
     "AI_DEFAULT_BASE_URL",
@@ -513,6 +548,18 @@ def classify_modify_request(
     ):
         # ADR 0020 rung F part 3: the FileX compose carries the provider block.
         phases_to_run.add("filex")
+    if (
+        effective_changed_keys & _MATRIX_FEDERATED_ENV_KEYS
+        and "matrix" in requested_desired.enabled_packs
+    ):
+        # ADR 0020 rung F: the Synapse compose carries the env-override block.
+        phases_to_run.add("matrix")
+    if (
+        effective_changed_keys & _HEADSCALE_FEDERATED_ENV_KEYS
+        and "headscale" in requested_desired.enabled_packs
+    ):
+        # ADR 0020 rung F: the Headscale compose carries the override block.
+        phases_to_run.add("headscale")
     if (effective_changed_keys & _LITELLM_SHARED_CONFIG_ENV_KEYS) or litellm_desired_projection_changed:
         phases_to_run.add(_LITELLM_PHASE)
         phases_to_run.update(

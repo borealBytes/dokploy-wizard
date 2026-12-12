@@ -41,6 +41,16 @@ _CALLBACKS: dict[str, str] = {
     # (docs-verified 2026-12-08, ADR 0018; PROXY_BASE_URL must match the
     # admin hostname for the exchange to complete).
     "litellm": "/sso/callback",
+    # Synapse's fixed OIDC callback (docs, config §3.4) — the path lives on
+    # the homeserver hostname, which is also the issuer Syn reports.
+    "matrix": "/_synapse/oidc/callback",
+    # Headscale's versioned OIDC callback route (docs, latest series).
+    "headscale": "/oidc/2.4.0/callback",
+    # Moodle's fixed OAuth2 callback (OAuth2::callback_url, lib/oauthlib.php;
+    # the plausible /auth/oauth2/callback.php 404s on every branch 3.4→5.3).
+    # Moodle carries no compose env block — the pack lane writes the issuer
+    # rows (dokploy/moodle.py); this row only mints the client pair.
+    "moodle": "/admin/oauth2callback.php",
 }
 
 
@@ -58,7 +68,7 @@ def build_casdoor_seed_config(
         return None
 
     clients: list[CasdoorSurfaceClient] = []
-    for surface in ("coder", "gitea", "filex"):
+    for surface in ("coder", "gitea", "filex", "matrix", "headscale", "moodle"):
         hostname = desired_state.hostnames.get(surface)
         if hostname is None:
             continue

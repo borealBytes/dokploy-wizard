@@ -328,7 +328,8 @@ applicable federated pack into one plan.
   and displayed as the root domain. `built-in` is only the sign-in home — the
   form door the seed lane itself rides — never where people live.
 - Consumers get per-surface application rows: `app-coder`, `app-filex`,
-  `app-gitea`, plus `app-litellm` only when `LITELLM_SSO_ENABLED=1`. A row's
+  `app-gitea`, `app-matrix`, `app-headscale`, `app-moodle`, plus
+  `app-litellm` only when `LITELLM_SSO_ENABLED=1`. A row's
   `organization` field is its login scope (the server normalizes every app
   owner to `admin` — measured at v4.35.0), and the rows exist before their
   packs deploy: Dokploy → Casdoor → everything else, so fresh installs are
@@ -354,11 +355,17 @@ graph TB
     EDGE --> FX["FileX"]
     EDGE --> GT["Gitea"]
     EDGE --> LT["LiteLLM"]
+    EDGE --> MTX["Matrix"]
+    EDGE --> HS["Headscale"]
+    EDGE --> MD["Moodle"]
     EDGE --> AU["Casdoor — auth.#lt;root-domain#gt;, the one door"]
     CD -.->|"OIDC · app-coder"| AU
     FX -.->|"OIDC · app-filex"| AU
     GT -.->|"OIDC · app-gitea"| AU
     LT -.->|"OIDC · app-litellm, optional"| AU
+    MTX -.->|"OIDC · app-matrix"| AU
+    HS -.->|"OIDC · app-headscale"| AU
+    MD -.->|"OIDC · app-moodle"| AU
     AU --> PG[("shared-core Postgres")]
     CD --> PG
     GT --> PG
@@ -412,6 +419,45 @@ graph TB
   the door stops rendering them and the in-container CLI stays sole owner of
   the provider row. Password basic auth (API, git-over-HTTPS) is independent
   of the form and keeps working.
+- **Matrix (Synapse).** The provider rides the compose as `SYNAPSE_*` env
+  overrides of `homeserver.yaml` (the docs' own env-override lane — no
+  rendered file to diff), the callback is Synapse's fixed
+  `/_synapse/oidc/callback`, and the exchange endpoints pin to the same
+  `/api`-prefixed spellings the LiteLLM block documents (the plausible
+  `/login/oauth/*` answers are the Casdoor SPA shell at HTTP 200).
+  `claims.user_id = preferred_username` is the one-ID keystone: a door
+  login becomes the MXID itself (`@nina:matrix.<root-domain>`), and
+  `bypass_confirmation` skips the link screen because there is nothing to
+  link against — the door is the sole identity source. Under the front door
+  `disable_password_login` welds the welcome-page password lane; the admin
+  API lanes ride access tokens and are untouched.
+- **Headscale.** First-class OIDC (`oidc.issuer` + the versioned
+  `/oidc/2.4.0/callback`), claim-mapped by `preferred_username` read from
+  the signed id_token, `except_attrs` so a first-time door identity can
+  register a node instead of bouncing on an ACL that cannot exist yet. Under
+  the front door `disable_regular_user_access` closes the pre-shared-key
+  lane — the CLI rides the unix socket and the admin API key, which the door
+  does not touch.
+- **Moodle.** The odd one: there is no OIDC env block — issuer provisioning
+  has no admin CLI and no webservice, so **the rows are the API**
+  (`mdl_oauth2_issuer` + one `mdl_oauth2_endpoint` per `<type>_endpoint` +
+  `mdl_oauth2_user_field_mapping`, measured against the pinned branch). The
+  pack writes them on the shared Postgres over the same psql lane the Coder
+  login-type conversion uses: `requireconfirmation=0` is the silent
+  link/create rule (an existing manual account adopts by email on first OIDC
+  login; an unknown door user is born confirmed), the claim map reads the
+  `userinfo` response (never the id_token — MDL-75039 is still open), and
+  the callback is Moodle's fixed `/admin/oauth2callback.php` — NOT the
+  plausible `/auth/oauth2/callback.php`, which 404s on every branch from 3.4
+  to 5.3. The plugin enablement appends `oauth2` to `$CFG->auth` (guarded,
+  idempotent), and under the front door the manual password form hides
+  (`showloginform=0`, break-glass one `cfg.php` away).
+- **DocuSeal.** The one **measured gap**: the free self-hosted image ships
+  no omniauth/saml gem at all — SAML arrives only in the private Pro image
+  (`ee.docuseal.com`, license-checked), configured UI-only, and there is no
+  OIDC lane. DocuSeal therefore keeps its local password login; the optional
+  Cloudflare Access gate is the practical free front there (ADR 0020 roster
+  addendum).
 - **Casdoor itself.** Consumer app rows carry the real single-login pair
   (`enableSigninSession` + `enableAutoSignin`) and each row's `homepageUrl`
   points at its own surface, so the portal at `auth.<root-domain>` is a

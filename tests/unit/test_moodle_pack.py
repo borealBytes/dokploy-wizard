@@ -24,7 +24,9 @@ from dokploy_wizard.dokploy import (
 )
 from dokploy_wizard.dokploy.client import DokployScheduleRecord
 from dokploy_wizard.dokploy.moodle import (
+    _MOODLE_OIDC_CALLBACK_PATH,
     DokployMoodleApi,
+    _casdoor_issuer_statements,
     _local_https_health_check,
     _render_compose_file,
 )
@@ -1202,3 +1204,188 @@ def _write_hash_checkpoint(state_dir: Path, *, service_key: str, rendered_compos
             },
         ),
     )
+
+
+# --- Casdoor OIDC issuer lane (ADR 0020 rung F, moodle joins the door) --------
+
+
+def _issuer_statements(**overrides: Any) -> list[str]:
+    kwargs: dict[str, Any] = {
+        "client_id": "mid",
+        "client_secret": "msecret",
+        "origin": "https://auth.example.com",
+        "redirect_uri": "https://moodle.example.com/admin/oauth2callback.php",
+        "front_door": False,
+        "admin_username": "stack-admin",
+    }
+    kwargs.update(overrides)
+    return _casdoor_issuer_statements(**kwargs)
+
+
+def test_moodle_callback_matches_the_seed_contract() -> None:
+    # The SQL callback constant and the seed-registered redirect URI must be
+    # the same product-fixed path (one contract, two homes).
+    from dokploy_wizard.casdoor.seed_config import _CALLBACKS
+
+    assert _MOODLE_OIDC_CALLBACK_PATH == _CALLBACKS["moodle"]
+
+
+def test_issuer_statements_converge_the_rows_and_stay_idempotent() -> None:
+    joined = "\n".join(_issuer_statements()).lower()
+
+    # Issuer row: guarded insert then converge; LOGINONLY button, silent
+    # requireconfirmation=0, the measured lowercase claim pair mapped from
+    # the userinfo response (id_token claims are never read — MDL-75039).
+    assert "insert into mdl_oauth2_issuer" in joined
+    assert "where not exists" in joined
+    assert "update mdl_oauth2_issuer set" in joined
+    assert "requireconfirmation = 0" in joined
+    assert "showonloginpage = 2" in joined
+    assert "clientid = 'mid'" in joined and "clientsecret = 'msecret'" in joined
+    # Endpoints: the /api-prefixed exchange pair (SPA-shell trap), authorize
+    # rides /login/oauth/authorize; all three pinned, no discovery at boot.
+    assert "'authorization_endpoint', 'https://auth.example.com/login/oauth/authorize'" in joined
+    assert (
+        "insert into mdl_oauth2_endpoint" in joined
+        and "https://auth.example.com/api/login/oauth/access_token" in joined
+        and "https://auth.example.com/api/userinfo" in joined
+    )
+    assert "mdl_oauth2_user_field_mapping" in joined
+    # Enablement: append-only auth list, account creation open, and WITHOUT
+    # the door the manual form stays visible (no showloginform write).
+    assert "update mdl_config set value = case" in joined and "'oauth2'" in joined
+    assert "authpreventaccountcreation" in joined
+    assert "showloginform" not in joined
+
+
+def test_issuer_statements_weld_the_form_under_the_front_door() -> None:
+    joined = "\n".join(_issuer_statements(front_door=True)).lower()
+    assert "showloginform" in joined and "'0'" in joined
+
+
+def test_issuer_lane_skips_without_a_seeded_client(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    backend = SimpleNamespace(
+        _state_dir=tmp_path,
+        _casdoor_hostname="auth.example.com",
+        _casdoor_front_door=False,
+        _postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_moodle",
+            user_name="wizard",
+            password_secret_ref="x",
+        ),
+        _admin_email="ops@example.com",
+    )
+    assert moodle_module.DokployMoodleBackend._ensure_casdoor_issuer(backend, "c") is None
+
+
+def test_issuer_lane_runs_the_statements_on_shared_postgres(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import dokploy_wizard.dokploy.gitea as gitea_module
+    from dokploy_wizard.state import write_casdoor_clients
+    from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
+
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-12T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="moodle",
+                    app_name="app-moodle",
+                    client_id="mid",
+                    client_secret="msecret",
+                    redirect_uris=("https://moodle.example.com/admin/oauth2callback.php",),
+                ),
+            ),
+            cert_fingerprint=None,
+        ),
+    )
+    executed: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        gitea_module, "_find_running_container", lambda name: "pg-container"
+    )
+    monkeypatch.setattr(
+        gitea_module,
+        "_weld_psql",
+        lambda container, database, sql: executed.append((container, database, sql)) or "",
+    )
+    backend = SimpleNamespace(
+        _state_dir=tmp_path,
+        _casdoor_hostname="auth.example.com",
+        _casdoor_front_door=True,
+        _stack_name="wizard-stack",
+        _postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_moodle",
+            user_name="wizard",
+            password_secret_ref="x",
+        ),
+        _admin_email="ops@example.com",
+    )
+
+    note = moodle_module.DokployMoodleBackend._ensure_casdoor_issuer(backend, "ignored")
+
+    assert note is not None and "Baked the Casdoor OIDC issuer" in note
+    assert {item[0] for item in executed} == {"pg-container"}
+    assert {item[1] for item in executed} == {"wizard_stack_moodle"}
+    joined = "\n".join(item[2] for item in executed).lower()
+    assert "showloginform" in joined
+    # The admin FK reference rides the real install admin login.
+    assert "mdl_user where username = 'ops'" in joined
+
+
+def test_issuer_lane_degrades_to_a_note_when_sql_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import dokploy_wizard.dokploy.gitea as gitea_module
+    from dokploy_wizard.state import write_casdoor_clients
+    from dokploy_wizard.state.models import CasdoorClientRecord, CasdoorClientsDocument
+
+    write_casdoor_clients(
+        tmp_path,
+        CasdoorClientsDocument(
+            format_version=1,
+            updated_at="2026-12-12T00:00:00+00:00",
+            clients=(
+                CasdoorClientRecord(
+                    surface="moodle",
+                    app_name="app-moodle",
+                    client_id="mid",
+                    client_secret="msecret",
+                    redirect_uris=("https://moodle.example.com/admin/oauth2callback.php",),
+                ),
+            ),
+            cert_fingerprint=None,
+        ),
+    )
+
+    def boom(container: str, database: str, sql: str) -> str:
+        raise RuntimeError("psql: relation mdl_oauth2_issuer does not exist")
+
+    monkeypatch.setattr(gitea_module, "_find_running_container", lambda name: "pg-container")
+    monkeypatch.setattr(gitea_module, "_weld_psql", boom)
+    backend = SimpleNamespace(
+        _state_dir=tmp_path,
+        _casdoor_hostname="auth.example.com",
+        _casdoor_front_door=False,
+        _stack_name="wizard-stack",
+        _postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_moodle",
+            user_name="wizard",
+            password_secret_ref="x",
+        ),
+        _admin_email="ops@example.com",
+    )
+
+    note = moodle_module.DokployMoodleBackend._ensure_casdoor_issuer(backend, "ignored")
+
+    # Fail-open like the coder weld: a loud note, never a failed pass — the
+    # local password lane still works, and the next pass retries.
+    assert note is not None and note.startswith("Skipped Moodle Casdoor issuer")

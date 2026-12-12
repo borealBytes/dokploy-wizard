@@ -24,6 +24,12 @@ from dokploy_wizard.casdoor.clients import (
     GITEA_OIDC_ENV_ORDER,
     GITEA_OIDC_PLACEHOLDER_NAMES,
     GITEA_OIDC_SENSITIVE_KEYS,
+    HEADSCALE_OIDC_ENV_ORDER,
+    HEADSCALE_OIDC_PLACEHOLDER_NAMES,
+    HEADSCALE_OIDC_SENSITIVE_KEYS,
+    MATRIX_OIDC_ENV_ORDER,
+    MATRIX_OIDC_PLACEHOLDER_NAMES,
+    MATRIX_OIDC_SENSITIVE_KEYS,
     federated_surface_values,
 )
 from dokploy_wizard.lifecycle.changes import (
@@ -31,6 +37,8 @@ from dokploy_wizard.lifecycle.changes import (
     _FEDERATED_PACK_PHASES,
     _FILEX_FEDERATED_ENV_KEYS,
     _GITEA_FEDERATED_ENV_KEYS,
+    _HEADSCALE_FEDERATED_ENV_KEYS,
+    _MATRIX_FEDERATED_ENV_KEYS,
 )
 from dokploy_wizard.packs.catalog import get_pack_definition
 from dokploy_wizard.packs.env_metadata import get_pack_env_metadata
@@ -203,6 +211,81 @@ def test_front_door_flag_swaps_the_form_hide_keys(tmp_path: Path) -> None:
     }
 
 
+def test_matrix_and_headscale_surfaces_render_only_with_their_pack_and_hostname(
+    tmp_path: Path,
+) -> None:
+    # ADR 0020 rung F (matrix + headscale join the door): the two new surfaces
+    # are hostname-scoped like FileX — the callback rides the surface's own
+    # origin, so a missing hostname (pack off, plan gone) emits nothing.
+    _seed(
+        tmp_path,
+        _record("matrix", client_id="mid", client_secret="msecret"),
+        _record("headscale", client_id="hid", client_secret="hsecret"),
+    )
+    assert _values(tmp_path, enabled_packs=("matrix", "headscale")) == {}
+
+    matrix = _values(
+        tmp_path,
+        enabled_packs=("matrix",),
+        matrix_hostname="matrix.example.com",
+    )
+    assert matrix == {
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER": "https://auth.example.com",
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID": "mid",
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET": "msecret",
+        # The /api-prefixed exchange endpoints (the SPA-shell trap the
+        # litellm block documents): NOT the plausible /login/oauth spellings.
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL": (
+            "https://auth.example.com/login/oauth/authorize"
+        ),
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL": (
+            "https://auth.example.com/api/login/oauth/access_token"
+        ),
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI": (
+            "https://auth.example.com/api/userinfo"
+        ),
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES": "openid email profile",
+        # claims.user_id = the door's login name: @nina:matrix.example.com,
+        # the one-ID doctrine in MXID form.
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID": "preferred_username",
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL": "email",
+        "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION": "true",
+        "SYNAPSE_ENABLE_OIDC_LOGIN": "true",
+    }
+    headscale = _values(
+        tmp_path,
+        enabled_packs=("headscale",),
+        headscale_hostname="headscale.example.com",
+    )
+    assert headscale == {
+        "HEADSCALE_OIDC_ISSUER": "https://auth.example.com",
+        # The callback rides headscale's versioned route on the surface host.
+        "HEADSCALE_OIDC_PUBLIC_URL": "https://headscale.example.com/oidc/2.4.0/callback",
+        "HEADSCALE_OIDC_CLIENT_ID": "hid",
+        "HEADSCALE_OIDC_CLIENT_SECRET": "hsecret",
+        "HEADSCALE_OIDC_SCOPES": "openid profile email",
+        "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM": "preferred_username",
+        "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN": "true",
+        "HEADSCALE_OIDC_EXCEPT_ATTRS": "true",
+    }
+
+    # The front door welds the pre-auth lanes off on both surfaces.
+    matrix_door = _values(
+        tmp_path,
+        enabled_packs=("matrix",),
+        matrix_hostname="matrix.example.com",
+        front_door=True,
+    )
+    assert matrix_door["SYNAPSE_DISABLE_PASSWORD_LOGIN"] == "true"
+    headscale_door = _values(
+        tmp_path,
+        enabled_packs=("headscale",),
+        headscale_hostname="headscale.example.com",
+        front_door=True,
+    )
+    assert headscale_door["HEADSCALE_DISABLE_REGULAR_USER_ACCESS"] == "true"
+
+
 def test_credentials_pass_through_verbatim_under_server_wins(tmp_path: Path) -> None:
     # The document carries what Casdoor actually holds (adoption doctrine):
     # whatever the server won, that exact string is what surfaces compose.
@@ -247,6 +330,11 @@ def test_catalog_spellings_match_the_clients_constants() -> None:
     assert set(CODER_OIDC_ENV_ORDER) <= coder_keys
     assert set(get_pack_definition("gitea").mutable_env_keys) == set(GITEA_OIDC_ENV_ORDER)
     assert set(get_pack_definition("filex").mutable_env_keys) == set(FILEX_OIDC_ENV_ORDER)
+    # ADR 0020 rung F (matrix + headscale join the door).
+    assert set(get_pack_definition("matrix").mutable_env_keys) == set(MATRIX_OIDC_ENV_ORDER)
+    assert set(get_pack_definition("headscale").mutable_env_keys) == set(
+        HEADSCALE_OIDC_ENV_ORDER
+    )
 
 
 def test_env_metadata_coverage_and_sensitivity_match() -> None:
@@ -270,13 +358,28 @@ def test_env_metadata_coverage_and_sensitivity_match() -> None:
         assert metadata.target_service_suffixes == ("filex",)
         # FileX's names are plain SNAKE_CASE: the placeholder is the key.
         assert metadata.canonical_placeholder_name == FILEX_OIDC_PLACEHOLDER_NAMES.get(key, key)
+    for pack, order, sensitive, placeholders in (
+        ("matrix", MATRIX_OIDC_ENV_ORDER, MATRIX_OIDC_SENSITIVE_KEYS, MATRIX_OIDC_PLACEHOLDER_NAMES),
+        ("headscale", HEADSCALE_OIDC_ENV_ORDER, HEADSCALE_OIDC_SENSITIVE_KEYS, HEADSCALE_OIDC_PLACEHOLDER_NAMES),
+    ):
+        # ADR 0020 rung F (matrix + headscale): the secret pair rides neutral
+        # payload names (dokploy/casdoor_env.py), the rest is public.
+        for key in order:
+            metadata = get_pack_env_metadata(pack, key)
+            assert metadata.sensitive is (key in sensitive)
+            assert metadata.owner == pack
+            assert metadata.target_service_suffixes == (pack,)
+            assert metadata.canonical_placeholder_name == placeholders.get(key, key)
 
 
 def test_classifier_folds_the_oidc_keys_to_their_pack_phases() -> None:
     assert set(CODER_OIDC_ENV_ORDER) <= _CODER_RUNTIME_ENV_KEYS
     assert _GITEA_FEDERATED_ENV_KEYS == set(GITEA_OIDC_ENV_ORDER)
     assert _FILEX_FEDERATED_ENV_KEYS == set(FILEX_OIDC_ENV_ORDER)
-    assert _FEDERATED_PACK_PHASES == {"coder", "gitea", "filex"}
+    # ADR 0020 rung F (matrix + headscale join the door).
+    assert _MATRIX_FEDERATED_ENV_KEYS == set(MATRIX_OIDC_ENV_ORDER)
+    assert _HEADSCALE_FEDERATED_ENV_KEYS == set(HEADSCALE_OIDC_ENV_ORDER)
+    assert _FEDERATED_PACK_PHASES == {"coder", "gitea", "filex", "matrix", "headscale", "moodle"}
 
 
 def test_litellm_generic_oidc_block_ships_for_its_row(tmp_path: Path) -> None:

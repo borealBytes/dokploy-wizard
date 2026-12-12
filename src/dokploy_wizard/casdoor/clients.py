@@ -259,6 +259,107 @@ _GITEA_OIDC_EMAIL_CLAIM = "email"
 _GITEA_OIDC_BUTTON_TEXT = "Sign in with Casdoor"
 _GITEA_OIDC_TRUE = "true"
 
+# Matrix (Synapse) — env overrides of homeserver.yaml (docs-matrix-synapse
+# readthedocs, config config file §3.4): a docker env named SYNAPSE_<PATH> in
+# snake_case replaces the same-named yaml key, so the door rides the compose
+# instead of a rendered file. The callback path is Synapse's fixed
+# /_synapse/oidc/callback; /api and /static resource paths are the SPA-shell
+# trap the LiteLLM lane documents (the plausible /login/oauth/* answers are
+# the Casdoor UI at HTTP 200), so they are pinned from the discovery document
+# explicitly — same measured endpoints as the litellm block below.
+MATRIX_OIDC_BLOCK = "SYNAPSE_OIDC_PROVIDERS_CASDOOR"
+MATRIX_OIDC_ISSUER_KEY = f"{MATRIX_OIDC_BLOCK}_ISSUER"
+MATRIX_OIDC_CLIENT_ID_KEY = f"{MATRIX_OIDC_BLOCK}_CLIENT_ID"
+MATRIX_OIDC_CLIENT_SECRET_KEY = f"{MATRIX_OIDC_BLOCK}_CLIENT_SECRET"
+MATRIX_OIDC_AUTHORIZE_KEY = f"{MATRIX_OIDC_BLOCK}_AUTHORIZE_URL"
+MATRIX_OIDC_TOKEN_KEY = f"{MATRIX_OIDC_BLOCK}_TOKEN_URL"
+MATRIX_OIDC_USERINFO_KEY = f"{MATRIX_OIDC_BLOCK}_USERINFO_API_URI"
+MATRIX_OIDC_SCOPES_KEY = f"{MATRIX_OIDC_BLOCK}_SCOPES"
+# claims.user_id (not the pairwise `sub`) is the one-ID keystone: the door's
+# login name becomes the MXID localpart (@nina:matrix.<root>), so a door
+# roster user lands on one account everywhere. ENV nesting is the docs'
+# own double-underscore spelling.
+MATRIX_OIDC_CLAIM_USER_ID_KEY = f"{MATRIX_OIDC_BLOCK}_CLAIMS__USER_ID"
+MATRIX_OIDC_EMAIL_ATTRIBUTE_KEY = f"{MATRIX_OIDC_BLOCK}_MAP_CLAIMS__EMAIL"
+# First-login provisioning with no /link/ consent screen: the door is the
+# sole identity source under the front door (S-5), so there is nothing to
+# confirm linking against.
+MATRIX_OIDC_BYPASS_CONFIRMATION_KEY = f"{MATRIX_OIDC_BLOCK}_BYPASS_CONFIRMATION"
+MATRIX_ENABLE_OIDC_LOGIN_KEY = "SYNAPSE_ENABLE_OIDC_LOGIN"
+# The door welds the welcome page's local-password lane off (front door only,
+# same posture as Coder's password-auth disable and Gitea's hidden form).
+MATRIX_DISABLE_PASSWORD_LOGIN_KEY = "SYNAPSE_DISABLE_PASSWORD_LOGIN"
+
+MATRIX_OIDC_ENV_ORDER: tuple[str, ...] = (
+    MATRIX_OIDC_ISSUER_KEY,
+    MATRIX_OIDC_CLIENT_ID_KEY,
+    MATRIX_OIDC_CLIENT_SECRET_KEY,
+    MATRIX_OIDC_AUTHORIZE_KEY,
+    MATRIX_OIDC_TOKEN_KEY,
+    MATRIX_OIDC_USERINFO_KEY,
+    MATRIX_OIDC_SCOPES_KEY,
+    MATRIX_OIDC_CLAIM_USER_ID_KEY,
+    MATRIX_OIDC_EMAIL_ATTRIBUTE_KEY,
+    MATRIX_OIDC_BYPASS_CONFIRMATION_KEY,
+    MATRIX_ENABLE_OIDC_LOGIN_KEY,
+    MATRIX_DISABLE_PASSWORD_LOGIN_KEY,
+)
+
+# Headscale — first-class OIDC (headscale.dev/docs, latest series): the
+# compose env lane overrides config.yaml with HEADSCALE_<PATH>[_<SUBPATH>]
+# (single underscore per nesting level; dotted yaml keys become one env name).
+# The callback path is headscale's fixed /oidc/2.4.0/callback (versioned
+# route, docs-measured Dec 2026). map_users_by_claims_claim=preferred_username
+# ties nodes to the door's login names; map_users_from_id_token reads the
+# claim from the (signed) id_token instead of a userinfo round trip.
+# except_attrs lets a first-time door identity register a node instead of
+# bouncing on an ACL that cannot exist yet. disable_regular_user_access is
+# the front-door weld: the pre-shared OIDC_KEY lane stops answering.
+HEADSCALE_OIDC_ISSUER_KEY = "HEADSCALE_OIDC_ISSUER"
+HEADSCALE_OIDC_PUBLIC_URL_KEY = "HEADSCALE_OIDC_PUBLIC_URL"
+HEADSCALE_OIDC_CLIENT_ID_KEY = "HEADSCALE_OIDC_CLIENT_ID"
+HEADSCALE_OIDC_CLIENT_SECRET_KEY = "HEADSCALE_OIDC_CLIENT_SECRET"
+HEADSCALE_OIDC_SCOPES_KEY = "HEADSCALE_OIDC_SCOPES"
+HEADSCALE_OIDC_MAP_USERS_CLAIM_KEY = "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM"
+HEADSCALE_OIDC_MAP_USERS_ID_TOKEN_KEY = "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN"
+HEADSCALE_OIDC_EXCEPT_ATTRS_KEY = "HEADSCALE_OIDC_EXCEPT_ATTRS"
+HEADSCALE_DISABLE_REGULAR_USER_ACCESS_KEY = "HEADSCALE_DISABLE_REGULAR_USER_ACCESS"
+
+HEADSCALE_OIDC_ENV_ORDER: tuple[str, ...] = (
+    HEADSCALE_OIDC_ISSUER_KEY,
+    HEADSCALE_OIDC_PUBLIC_URL_KEY,
+    HEADSCALE_OIDC_CLIENT_ID_KEY,
+    HEADSCALE_OIDC_CLIENT_SECRET_KEY,
+    HEADSCALE_OIDC_SCOPES_KEY,
+    HEADSCALE_OIDC_MAP_USERS_CLAIM_KEY,
+    HEADSCALE_OIDC_MAP_USERS_ID_TOKEN_KEY,
+    HEADSCALE_OIDC_EXCEPT_ATTRS_KEY,
+    HEADSCALE_DISABLE_REGULAR_USER_ACCESS_KEY,
+)
+
+_MATRIX_OIDC_SCOPES = "openid email profile"
+_MATRIX_OIDC_USER_ID_CLAIM = "preferred_username"
+_HEADSCALE_OIDC_SCOPES = "openid profile email"
+_HEADSCALE_OIDC_CLAIM = "preferred_username"
+_HEADSCALE_OIDC_CALLBACK_PATH = "/oidc/2.4.0/callback"
+
+# The secret pair rides the Dokploy env payload under neutral names (the
+# artifact scan reads compose text; ADR 0006), same as the Gitea lane.
+HEADSCALE_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
+    {HEADSCALE_OIDC_CLIENT_ID_KEY, HEADSCALE_OIDC_CLIENT_SECRET_KEY}
+)
+HEADSCALE_OIDC_PLACEHOLDER_NAMES: dict[str, str] = {
+    HEADSCALE_OIDC_CLIENT_ID_KEY: "HEADSCALE_CASDOOR_CLIENT_ID",
+    HEADSCALE_OIDC_CLIENT_SECRET_KEY: "HEADSCALE_CASDOOR_CLIENT_SECRET",
+}
+MATRIX_OIDC_SENSITIVE_KEYS: frozenset[str] = frozenset(
+    {MATRIX_OIDC_CLIENT_ID_KEY, MATRIX_OIDC_CLIENT_SECRET_KEY}
+)
+MATRIX_OIDC_PLACEHOLDER_NAMES: dict[str, str] = {
+    MATRIX_OIDC_CLIENT_ID_KEY: "MATRIX_CASDOOR_CLIENT_ID",
+    MATRIX_OIDC_CLIENT_SECRET_KEY: "MATRIX_CASDOOR_CLIENT_SECRET",
+}
+
 # CODER_OIDC_IGNORE_EMAIL_VERIFIED is deliberately LEFT UNSET: Casdoor marks
 # admin-created users' email verified (the S-5 seeding), so Coder's default
 # "trust the email_verified claim" behavior is exactly the one-ID doctrine.
@@ -277,6 +378,8 @@ def federated_surface_values(
     filex_hostname: str = "",
     front_door: bool = False,
     litellm_hostname: str = "",
+    matrix_hostname: str = "",
+    headscale_hostname: str = "",
 ) -> dict[str, str]:
     """Synthesized pack env values for the surfaces this box federates (ADR 0020 rung F).
 
@@ -420,5 +523,40 @@ def federated_surface_values(
         values[GITEA_OIDC_LINK_EXISTING_USER_BY_EMAIL_KEY] = _GITEA_OIDC_TRUE
         values[GITEA_OIDC_AUTO_PROVISION_KEY] = _GITEA_OIDC_TRUE
         values[GITEA_OIDC_BUTTON_TEXT_KEY] = _GITEA_OIDC_BUTTON_TEXT
+
+    matrix = credentials.get("matrix") if "matrix" in enabled_packs else None
+    if matrix is not None and matrix_hostname != "":
+        # Synapse speaks standard OIDC discovery, but the endpoints are
+        # pinned explicitly (the SPA-shell trap the litellm block documents):
+        # authorize rides the /login/oauth path, token and userinfo the
+        # /api-prefixed answers.
+        values[MATRIX_OIDC_ISSUER_KEY] = f"https://{casdoor_hostname}"
+        values[MATRIX_OIDC_CLIENT_ID_KEY] = matrix.client_id
+        values[MATRIX_OIDC_CLIENT_SECRET_KEY] = matrix.client_secret
+        values[MATRIX_OIDC_AUTHORIZE_KEY] = f"https://{casdoor_hostname}/login/oauth/authorize"
+        values[MATRIX_OIDC_TOKEN_KEY] = f"https://{casdoor_hostname}/api/login/oauth/access_token"
+        values[MATRIX_OIDC_USERINFO_KEY] = f"https://{casdoor_hostname}/api/userinfo"
+        values[MATRIX_OIDC_SCOPES_KEY] = _MATRIX_OIDC_SCOPES
+        values[MATRIX_OIDC_CLAIM_USER_ID_KEY] = _MATRIX_OIDC_USER_ID_CLAIM
+        values[MATRIX_OIDC_EMAIL_ATTRIBUTE_KEY] = _GITEA_OIDC_EMAIL_CLAIM
+        values[MATRIX_OIDC_BYPASS_CONFIRMATION_KEY] = _GITEA_OIDC_TRUE
+        values[MATRIX_ENABLE_OIDC_LOGIN_KEY] = _GITEA_OIDC_TRUE
+        if front_door:
+            values[MATRIX_DISABLE_PASSWORD_LOGIN_KEY] = _GITEA_OIDC_TRUE
+
+    headscale = credentials.get("headscale") if "headscale" in enabled_packs else None
+    if headscale is not None and headscale_hostname != "":
+        values[HEADSCALE_OIDC_ISSUER_KEY] = f"https://{casdoor_hostname}"
+        values[HEADSCALE_OIDC_PUBLIC_URL_KEY] = (
+            f"https://{headscale_hostname}{_HEADSCALE_OIDC_CALLBACK_PATH}"
+        )
+        values[HEADSCALE_OIDC_CLIENT_ID_KEY] = headscale.client_id
+        values[HEADSCALE_OIDC_CLIENT_SECRET_KEY] = headscale.client_secret
+        values[HEADSCALE_OIDC_SCOPES_KEY] = _HEADSCALE_OIDC_SCOPES
+        values[HEADSCALE_OIDC_MAP_USERS_CLAIM_KEY] = _HEADSCALE_OIDC_CLAIM
+        values[HEADSCALE_OIDC_MAP_USERS_ID_TOKEN_KEY] = _GITEA_OIDC_TRUE
+        values[HEADSCALE_OIDC_EXCEPT_ATTRS_KEY] = _GITEA_OIDC_TRUE
+        if front_door:
+            values[HEADSCALE_DISABLE_REGULAR_USER_ACCESS_KEY] = _GITEA_OIDC_TRUE
 
     return values

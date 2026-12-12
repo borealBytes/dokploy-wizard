@@ -44,6 +44,136 @@ _DEFAULT_MOODLE_CRON_TIMEZONE = "UTC"
 _DEFAULT_MOODLE_UPGRADE_RETRY_ATTEMPTS = 36
 _DEFAULT_MOODLE_UPGRADE_RETRY_DELAY_SECONDS = 5.0
 _DEFAULT_MOODLE_CONFIG_CACHE = "/var/moodledata/config.php"
+
+# ADR 0020 rung F (moodle joins the door). Measured (MOODLE_405_STABLE):
+# the issuer row set is the API — mdl_oauth2_issuer + one mdl_oauth2_endpoint
+# row per `<type>_endpoint` + mdl_oauth2_user_field_mapping (externalfield is
+# matched against the USERINFO response only; id_token claims are never read,
+# MDL-75039 open). servicetype NULL is the generic ("custom") service class,
+# which speaks plain OIDC. showonloginpage=2 is LOGINONLY: the button shows,
+# the issuer stays out of service pickers. requireconfirmation=0 is the
+# silent link/create lane (no SMTP round). The callback is the fixed
+# /admin/oauth2callback.php (OAuth2::callback_url, lib/oauthlib.php).
+_MOODLE_ISSUER_NAME = "Casdoor"
+_MOODLE_OIDC_CALLBACK_PATH = "/admin/oauth2callback.php"
+_MOODLE_LOGIN_BUTTON_TEXT = "Sign in with Casdoor"
+
+
+def _pg_quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _casdoor_issuer_statements(
+    *,
+    client_id: str,
+    client_secret: str,
+    origin: str,
+    redirect_uri: str,
+    front_door: bool,
+    admin_username: str,
+) -> list[str]:
+    """The converge-first SQL for the Casdoor issuer (Postgres dialect).
+
+    Every statement is a no-op on drift (guarded inserts, idempotent updates)
+    so the lane re-runs from the identity timer and plain modify passes alike.
+    The auth/plugin enablement rides mdl_config directly — set_config's cache
+    invalidation is replaced by the trailing purge_caches.php call appended to
+    the last statement (measured: plain SQL writes skip it).
+    """
+    admin_ref = f"(select id from mdl_user where username = {_pg_quote(admin_username)})"
+    now = "extract(epoch from now())::bigint"
+    issuer_select = (
+        f"select id from mdl_oauth2_issuer where lower(name) = lower({_pg_quote(_MOODLE_ISSUER_NAME)})"
+    )
+    statements = [
+        # The issuer row: create-if-absent, then converge the credential pair
+        # and the login posture (server-wins adoption, same as every surface).
+        (
+            "insert into mdl_oauth2_issuer (timecreated, timemodified, usermodified, name,"
+            " image, baseurl, clientid, clientsecret, loginscopes, loginscopesoffline,"
+            " loginparams, loginparamsoffline, alloweddomains, enabled, showonloginpage,"
+            " basicauth, sortorder, requireconfirmation, servicetype, loginpagename)"
+            f" select {now}, {now}, {admin_ref}, {_pg_quote(_MOODLE_ISSUER_NAME)}, '', '',"
+            f" {_pg_quote(client_id)}, {_pg_quote(client_secret)},"
+            " 'openid profile email', 'openid profile email', '', '', '', 1, 2, 0, 0, 0, NULL,"
+            f" {_pg_quote(_MOODLE_LOGIN_BUTTON_TEXT)}"
+            f" where not exists ({issuer_select})"
+        ),
+        (
+            "update mdl_oauth2_issuer set timemodified = "
+            f"{now}, usermodified = {admin_ref}, clientid = {_pg_quote(client_id)},"
+            " clientsecret = "
+            f"{_pg_quote(client_secret)}, loginscopes = 'openid profile email',"
+            " loginscopesoffline = "
+            "'openid profile email', enabled = 1, showonloginpage = 2, requireconfirmation = 0,"
+            f" loginpagename = {_pg_quote(_MOODLE_LOGIN_BUTTON_TEXT)}"
+            f" where lower(name) = lower({_pg_quote(_MOODLE_ISSUER_NAME)})"
+        ),
+    ]
+    # Endpoint trio pinned explicitly (create-time discovery is one-shot and
+    # update never re-runs it — MDL-61880): the /api-prefixed spellings the
+    # litellm lane measured; the SPA-shell /login/oauth answers would exchange
+    # HTML, not JSON.
+    for name, path in (
+        ("authorization_endpoint", "/login/oauth/authorize"),
+        ("token_endpoint", "/api/login/oauth/access_token"),
+        ("userinfo_endpoint", "/api/userinfo"),
+    ):
+        statements.append(
+            "insert into mdl_oauth2_endpoint (timecreated, timemodified, usermodified,"
+            " issuerid, name, url)"
+            f" select {now}, {now}, {admin_ref}, ({issuer_select}),"
+            f" {_pg_quote(name)}, {_pg_quote(origin + path)}"
+            " where not exists (select 1 from mdl_oauth2_endpoint e"
+            " join mdl_oauth2_issuer i on i.id = e.issuerid"
+            f" where lower(i.name) = lower({_pg_quote(_MOODLE_ISSUER_NAME)})"
+            f" and e.name = {_pg_quote(name)})"
+        )
+        statements.append(
+            "update mdl_oauth2_endpoint set url = "
+            f"{_pg_quote(origin + path)}"
+            " where name = "
+            f"{_pg_quote(name)} and issuerid = ({issuer_select})"
+        )
+    # Claim map: userinfo keys → user fields (externalfield is free-form;
+    # these are the Casdoor answer under the app's Name/Email/Groups
+    # whitelist — correction 13's Title-case contract surfaces them lower-case
+    # on the OIDC lane, same claims every other consumes).
+    for external, internal in (
+        ("email", "email"),
+        ("preferred_username", "username"),
+        ("name", "firstname"),
+    ):
+        statements.append(
+            "insert into mdl_oauth2_user_field_mapping (timecreated, timemodified,"
+            " usermodified, issuerid, externalfield, internalfield)"
+            f" select {now}, {now}, {admin_ref}, ({issuer_select}),"
+            f" {_pg_quote(external)}, {_pg_quote(internal)}"
+            " where not exists (select 1 from mdl_oauth2_user_field_mapping m"
+            " join mdl_oauth2_issuer i on i.id = m.issuerid"
+            f" where lower(i.name) = lower({_pg_quote(_MOODLE_ISSUER_NAME)})"
+            f" and m.internalfield = {_pg_quote(internal)})"
+        )
+    # Enable the plugin (append-only, idempotent) and keep account creation
+    # open; under the front door the manual password form hides — break-glass
+    # stays one `cfg.php --name=showloginform --set=1` away, exactly the
+    # posture the coder weld documents.
+    statements.append(
+        "update mdl_config set value = case when value is null or value = '' then 'oauth2'"
+        " when string_to_array(value, ',') && array['oauth2'] then value"
+        " else value || ',oauth2' end"
+        " where name = 'auth'"
+    )
+    statements.append(
+        "insert into mdl_config (name, value) values ('authpreventaccountcreation', '0')"
+        " on conflict (name) do update set value = '0'"
+    )
+    if front_door:
+        statements.append(
+            "insert into mdl_config (name, value) values ('showloginform', '0')"
+            " on conflict (name) do update set value = '0'"
+        )
+    return statements
 _DEFAULT_MOODLE_DATAROOT = "/var/moodledata/files"
 _DEFAULT_MOODLE_DOCROOT = "/var/www/html"
 _DEFAULT_MOODLE_SOURCE_REF = "MOODLE_500_STABLE"
@@ -156,6 +286,13 @@ class DokployMoodleBackend:
         moodle_cron: str = _DEFAULT_MOODLE_CRON,
         moodle_cron_timezone: str = _DEFAULT_MOODLE_CRON_TIMEZONE,
         state_dir: Path = Path(".dokploy-wizard-state"),
+        # ADR 0020 rung F (moodle joins the door): the issuer row lives in
+        # Moodle's own database, so there is no compose env block here — the
+        # lane below reads the seed document and writes the rows. These two
+        # carry the door's identity into the SQL (issuer origin + the weld
+        # that hides the manual login form).
+        casdoor_hostname: str = "",
+        casdoor_front_door: bool = False,
         client: DokployMoodleApi | None = None,
     ) -> None:
         self._stack_name = stack_name
@@ -171,6 +308,8 @@ class DokployMoodleBackend:
         self._moodle_cron = moodle_cron
         self._moodle_cron_timezone = moodle_cron_timezone
         self._state_dir = state_dir
+        self._casdoor_hostname = casdoor_hostname
+        self._casdoor_front_door = casdoor_front_door
         self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
@@ -304,6 +443,9 @@ class DokployMoodleBackend:
                 from_address=self._smtp_from_address,
             )
             notes.append(f"Configured Moodle outbound mail via '{self._smtp_host}:{self._smtp_port}'.")
+        issuer_note = self._ensure_casdoor_issuer(container_name)
+        if issuer_note is not None:
+            notes.append(issuer_note)
         try:
             self._ensure_moodle_cron_schedule()
         except DokployApiError as error:
@@ -316,6 +458,59 @@ class DokployMoodleBackend:
                 f"Ensured managed Moodle cron schedule '{_cron_schedule_name(self._stack_name)}'."
             )
         return tuple(notes)
+
+    def _ensure_casdoor_issuer(self, container_name: str) -> str | None:
+        """Bake the Casdoor OIDC issuer into Moodle's own database.
+
+        Measured (MOODLE_405_STABLE source, Dec 2026): issuer provisioning has
+        NO admin CLI and NO webservice — the rows ARE the API
+        (`mdl_oauth2_issuer` / `mdl_oauth2_endpoint` / `mdl_oauth2_user_field_
+        mapping`, no JSON columns; the `endpoints`-JSON layout is the never-
+        shipped MDL-39593 proposal). The callback is /admin/oauth2callback.php
+        (NOT the plausible /auth/oauth2/callback.php — 404 on every branch
+        3.4→5.3). requireconfirmation=0 is the silent lane: an existing manual
+        account links by email on first OIDC login, an unknown door user gets
+        a confirmed `auth='oauth2'` account on the spot — no SMTP confirm
+        round needed. Endpoint URLs ride the door's public HTTPS origin
+        (validators demand https; the exchange leaves the container through
+        the tunnel edge, same lane as the other surfaces). Same psql-on-
+        shared-postgres channel the coder door-conversion weld runs.
+        """
+        from dokploy_wizard.casdoor.clients import surface_credentials
+
+        credential = surface_credentials(self._state_dir).get("moodle")
+        if credential is None or self._casdoor_hostname == "":
+            return None
+        redirect_uris = credential.redirect_uris or ()
+        if not redirect_uris:
+            return None
+        from dokploy_wizard.dokploy.gitea import _find_running_container, _weld_psql
+
+        service_name = f"{self._stack_name}-shared-postgres"
+        container_id = _find_running_container(service_name)
+        if container_id is None:
+            return (
+                "Skipped Moodle Casdoor issuer: no running container for "
+                f"'{service_name}'."
+            )
+        origin = f"https://{self._casdoor_hostname}"
+        statements = _casdoor_issuer_statements(
+            client_id=credential.client_id,
+            client_secret=credential.client_secret,
+            origin=origin,
+            redirect_uri=redirect_uris[0],
+            front_door=self._casdoor_front_door,
+            admin_username=_moodle_admin_username_from_email(self._admin_email),
+        )
+        try:
+            for statement in statements:
+                _weld_psql(container_id, self._postgres.database_name, statement)
+        except RuntimeError as error:
+            return f"Skipped Moodle Casdoor issuer: {error}"
+        return (
+            "Baked the Casdoor OIDC issuer into Moodle "
+            f"(callback {redirect_uris[0]}, userinfo {origin}/api/userinfo)."
+        )
 
     def _find_compose_locator(self) -> _ComposeLocator | None:
         if self._applied_locator is not None:

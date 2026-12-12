@@ -50,7 +50,21 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
                 env_key="HEADSCALE_SUBDOMAIN",
             ),
         ),
-        mutable_env_keys=(),
+        # ADR 0020 rung F (headscale joins the door): the Casdoor OIDC
+        # override block rides the compose env (literals pinned by the
+        # contract test in test_casdoor_clients.py; the constants live in
+        # casdoor/clients.py — import cycles keep them out of reach here).
+        mutable_env_keys=(
+            "HEADSCALE_OIDC_ISSUER",
+            "HEADSCALE_OIDC_PUBLIC_URL",
+            "HEADSCALE_OIDC_CLIENT_ID",
+            "HEADSCALE_OIDC_CLIENT_SECRET",
+            "HEADSCALE_OIDC_SCOPES",
+            "HEADSCALE_OIDC_MAP_USERS_CLAIMS_CLAIM",
+            "HEADSCALE_OIDC_MAP_USERS_FROM_ID_TOKEN",
+            "HEADSCALE_OIDC_EXCEPT_ATTRS",
+            "HEADSCALE_DISABLE_REGULAR_USER_ACCESS",
+        ),
         mutable_resource_keys=(),
         enabled_features=("headscale",),
         resource_profile="core",
@@ -70,7 +84,23 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
                 env_key="MATRIX_SUBDOMAIN",
             ),
         ),
-        mutable_env_keys=(),
+        # ADR 0020 rung F (matrix joins the door): the Synapse env-override
+        # block for the Casdoor provider (literals pinned by the contract
+        # test; constants in casdoor/clients.py).
+        mutable_env_keys=(
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_ISSUER",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_ID",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLIENT_SECRET",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_AUTHORIZE_URL",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_TOKEN_URL",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_USERINFO_API_URI",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_SCOPES",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_CLAIMS__USER_ID",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_MAP_CLAIMS__EMAIL",
+            "SYNAPSE_OIDC_PROVIDERS_CASDOOR_BYPASS_CONFIRMATION",
+            "SYNAPSE_ENABLE_OIDC_LOGIN",
+            "SYNAPSE_DISABLE_PASSWORD_LOGIN",
+        ),
         mutable_resource_keys=(),
         enabled_features=(),
         resource_profile="recommended",

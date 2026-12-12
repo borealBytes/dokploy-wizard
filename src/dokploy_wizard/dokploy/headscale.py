@@ -6,8 +6,9 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 
+from dokploy_wizard.casdoor.clients import HEADSCALE_OIDC_ENV_ORDER
 from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
     DokployApiError,
@@ -67,6 +68,15 @@ class DokployHeadscaleBackend:
         state_dir: Path,
         stack_name: str,
         hostname: str,
+        # ADR 0020 rung F (headscale joins the door): synthesized Casdoor
+        # OIDC env values (casdoor/clients.federated_surface_values). Empty
+        # at construction is the NORMAL fresh-install case — the seed lane
+        # runs inside shared-core, which applies before every pack — so the
+        # map is re-read from state at compose render time and the flip
+        # bakes in the same pass (the coder/gitea/filex pattern).
+        oidc_env: Mapping[str, str] | None = None,
+        casdoor_hostname: str = "",
+        casdoor_front_door: bool = False,
         client: DokployHeadscaleApi | None = None,
     ) -> None:
         self._state_dir = state_dir
@@ -75,6 +85,31 @@ class DokployHeadscaleBackend:
         self._service_name = f"{stack_name}-headscale"
         self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
+        self._oidc_env = dict(oidc_env or {})
+        self._casdoor_hostname = casdoor_hostname
+        self._casdoor_front_door = casdoor_front_door
+
+    def _federated_oidc_values(self) -> Mapping[str, str]:
+        if not self._oidc_env:
+            from dokploy_wizard.casdoor.clients import federated_surface_values
+
+            self._oidc_env = federated_surface_values(
+                self._state_dir,
+                casdoor_planned=self._casdoor_hostname != "",
+                casdoor_hostname=self._casdoor_hostname,
+                root_domain=self._root_domain(),
+                enabled_packs=("headscale",),
+                front_door=self._casdoor_front_door,
+                headscale_hostname=self._hostname,
+            )
+        return self._oidc_env
+
+    def _root_domain(self) -> str:
+        # The headscale hostname is <sub>.<root>; the email-domain pin wants
+        # the tail (Coder-only pin today, kept honest for whatever renders).
+        _, _, tail = self._hostname.partition(".")
+        return tail or self._hostname
+
 
     def get_service(self, resource_id: str) -> HeadscaleResourceRecord | None:
         locator = self._lookup_locator(resource_id)
@@ -147,7 +182,12 @@ class DokployHeadscaleBackend:
         return None
 
     def _ensure_compose_applied(self, *, secret_refs: tuple[str, ...]) -> _ComposeLocator:
-        compose_file = _render_compose_file(self._service_name, self._hostname, secret_refs)
+        compose_file = _render_compose_file(
+            self._service_name,
+            self._hostname,
+            secret_refs,
+            oidc_values=self._federated_oidc_values(),
+        )
         try:
             projects = self._client.list_projects()
             for project in projects:
@@ -301,11 +341,29 @@ def _pick_environment(project: DokployProjectSummary) -> DokployEnvironmentSumma
 
 
 def _render_compose_file(
-    service_name: str, hostname: str, secret_refs: tuple[str, ...]
+    service_name: str,
+    hostname: str,
+    secret_refs: tuple[str, ...],
+    *,
+    oidc_values: Mapping[str, str] | None = None,
 ) -> RenderedCompose:
     admin_secret_ref, noise_secret_ref = secret_refs
     admin_env = _env_name_from_secret_ref(admin_secret_ref)
     noise_env = _env_name_from_secret_ref(noise_secret_ref)
+    from dokploy_wizard.casdoor.clients import (
+        HEADSCALE_OIDC_PLACEHOLDER_NAMES,
+        HEADSCALE_OIDC_SENSITIVE_KEYS,
+    )
+    from dokploy_wizard.dokploy.casdoor_env import render_casdoor_env
+
+    oidc_lines, oidc_specs, _ = render_casdoor_env(
+        owner="headscale",
+        values=oidc_values or {},
+        env_order=HEADSCALE_OIDC_ENV_ORDER,
+        sensitive_keys=HEADSCALE_OIDC_SENSITIVE_KEYS,
+        placeholder_names=HEADSCALE_OIDC_PLACEHOLDER_NAMES,
+        target_services=(service_name,),
+    )
     volume_name = f"{service_name}-data"
     compose_file = (
         "services:\n"
@@ -331,6 +389,7 @@ def _render_compose_file(
         "      HEADSCALE_DNS_MAGIC_DNS: 'false'\n"
         f"      HEADSCALE_ADMIN_API_KEY: \"{_required_placeholder(admin_env)}\"\n"
         f"      HEADSCALE_NOISE_PRIVATE_KEY: \"{_required_placeholder(noise_env)}\"\n"
+        + oidc_lines +
         "    labels:\n"
         '      traefik.enable: "true"\n'
         f'      traefik.http.routers.{service_name}.entrypoints: "websecure"\n'
@@ -365,6 +424,7 @@ def _render_compose_file(
                 target_services=(service_name,),
                 source="headscale-noise-private-key",
             ),
+            *oidc_specs,
         ),
     )
 

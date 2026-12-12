@@ -6,8 +6,9 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 
+from dokploy_wizard.casdoor.clients import MATRIX_OIDC_ENV_ORDER
 from dokploy_wizard.core.models import PackSharedAllocation
 from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
@@ -69,6 +70,15 @@ class DokployMatrixBackend:
         postgres_service_name: str,
         redis_service_name: str,
         secret_refs: tuple[str, ...],
+        # ADR 0020 rung F (matrix joins the door): synthesized Casdoor OIDC
+        # env values (casdoor/clients.federated_surface_values). Empty at
+        # construction is the NORMAL fresh-install case — the seed lane runs
+        # inside shared-core, which applies before every pack — so the map is
+        # re-read from state at compose render time and the flip bakes in the
+        # same pass (the coder/gitea/filex pattern).
+        oidc_env: Mapping[str, str] | None = None,
+        casdoor_hostname: str = "",
+        casdoor_front_door: bool = False,
         client: DokployMatrixApi | None = None,
     ) -> None:
         self._state_dir = state_dir
@@ -82,6 +92,25 @@ class DokployMatrixBackend:
         self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._applied_locator: _ComposeLocator | None = None
         self._created_in_process = False
+        self._oidc_env = dict(oidc_env or {})
+        self._casdoor_hostname = casdoor_hostname
+        self._casdoor_front_door = casdoor_front_door
+
+    def _federated_oidc_values(self) -> Mapping[str, str]:
+        if not self._oidc_env:
+            from dokploy_wizard.casdoor.clients import federated_surface_values
+
+            _, _, tail = self._hostname.partition(".")
+            self._oidc_env = federated_surface_values(
+                self._state_dir,
+                casdoor_planned=self._casdoor_hostname != "",
+                casdoor_hostname=self._casdoor_hostname,
+                root_domain=tail or self._hostname,
+                enabled_packs=("matrix",),
+                front_door=self._casdoor_front_door,
+                matrix_hostname=self._hostname,
+            )
+        return self._oidc_env
 
     def get_service(self, resource_id: str) -> MatrixResourceRecord | None:
         compose_id = _parse_resource_id(resource_id, "service")
@@ -257,6 +286,7 @@ class DokployMatrixBackend:
             postgres_service_name=self._postgres_service_name,
             redis_service_name=self._redis_service_name,
             secret_refs=self._secret_refs,
+            oidc_values=self._federated_oidc_values(),
         )
         try:
             projects = self._client.list_projects()
@@ -428,10 +458,25 @@ def _render_compose_file(
     postgres_service_name: str,
     redis_service_name: str,
     secret_refs: tuple[str, ...],
+    oidc_values: Mapping[str, str] | None = None,
 ) -> RenderedCompose:
     registration_secret_ref, macaroon_secret_ref = secret_refs
     service_name = _service_name(stack_name)
     data_name = _data_name(stack_name)
+    from dokploy_wizard.casdoor.clients import (
+        MATRIX_OIDC_PLACEHOLDER_NAMES,
+        MATRIX_OIDC_SENSITIVE_KEYS,
+    )
+    from dokploy_wizard.dokploy.casdoor_env import render_casdoor_env
+
+    oidc_lines, oidc_specs, _ = render_casdoor_env(
+        owner="matrix",
+        values=oidc_values or {},
+        env_order=MATRIX_OIDC_ENV_ORDER,
+        sensitive_keys=MATRIX_OIDC_SENSITIVE_KEYS,
+        placeholder_names=MATRIX_OIDC_PLACEHOLDER_NAMES,
+        target_services=(service_name,),
+    )
     postgres = shared_allocation.postgres
     redis = shared_allocation.redis
     postgres_password_env = (
@@ -466,6 +511,7 @@ def _render_compose_file(
         f"      REDIS_PASSWORD: \"{_required_placeholder(redis_password_env)}\"\n"
         f"      SYNAPSE_REGISTRATION_SHARED_SECRET: \"{_required_placeholder(registration_env)}\"\n"
         f"      SYNAPSE_MACAROON_SECRET_KEY: \"{_required_placeholder(macaroon_env)}\"\n"
+        + oidc_lines +
         "    expose:\n"
         "      - '8008'\n"
         "    healthcheck:\n"
@@ -505,6 +551,7 @@ def _render_compose_file(
                 target_services=(service_name,),
                 source="matrix-macaroon-secret-key",
             ),
+            *oidc_specs,
         ),
     )
 

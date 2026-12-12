@@ -1132,3 +1132,68 @@ receipt, independently verified absent on the operator CLI lane afterward.
 Corollary for operator runbooks: any door-backed automation that drives a
 fresh browser context must run after the first post-install modify, or it
 is testing the Access wall, not the door.
+
+### Addendum (2026-12-12, closing the optional-app roster): Matrix, Headscale, and Moodle take their app rows; DocuSeal is the measured gap
+
+Operator directive: every optional app gets the door. The three that could
+speak OIDC now do; the one that could not is recorded honestly.
+
+- **Matrix (Synapse)** federates through the docker env-override lane
+  (`SYNAPSE_<PATH>` replaces the same-named yaml key — no rendered
+  homeserver.yaml to diff), the callback pinned to Synapse's fixed
+  `/_synapse/oidc/callback`, `claims.user_id = preferred_username` so the
+  door's login name IS the MXID localpart (the one-ID doctrine, rung F
+  style), `bypass_confirmation: true` (the door is the sole identity
+  source; there is nothing to confirm linking against), and
+  `disable_password_login` under the front door. The exchange endpoints
+  reuse the correction-13-verified `/api`-prefixed spellings; the plausible
+  `/login/oauth/token` answers are the SPA shell at HTTP 200 and are NOT
+  used. Synapse stays `matrixdotorg/synapse:latest` (no pin yet — see
+  pending).
+- **Headscale** federates through its first-class `oidc:` config, rendered
+  as `HEADSCALE_OIDC_*` env overrides (single-underscore nesting per the
+  headscale env docs; box to measure), callback `oidc.redirect_uri` =
+  `<public>/oidc/2.4.0/callback` (the versioned route literal from the
+  docs), `map_users_by_claims_claim: preferred_username` +
+  `map_users_from_id_token: true` (claim read from the signed id_token, no
+  userinfo round trip), `except_attrs: true` so a first-time door identity
+  registers a node instead of bouncing on a not-yet-existing ACL, and
+  `disable_regular_user_access` under the front door (the pre-shared
+  OIDC_KEY lane stops answering; the CLI rides the socket and the admin API
+  key, untouched).
+- **Moodle** carries NO compose env — measured (MOODLE_405_STABLE source):
+  OAuth2 issuer provisioning has **no admin CLI and no webservice**; the
+  rows ARE the API: `mdl_oauth2_issuer` (no JSON columns — the
+  `endpoints`-JSON layout is the never-shipped MDL-39593 proposal), one
+  `mdl_oauth2_endpoint` row per `<type>_endpoint`, and
+  `mdl_oauth2_user_field_mapping` (externalfield matched against the
+  USERINFO response only; id_token claims are never read — MDL-75039 open).
+  The callback is `/admin/oauth2callback.php` (OAuth2::callback_url; the
+  plausible `/auth/oauth2/callback.php` 404s on every branch 3.4→5.3).
+  The pack lane writes the rows over the same psql-on-shared-postgres weld
+  the coder login-type conversion uses: guarded insert + converge update
+  (server-wins on the credential pair), `requireconfirmation=0` (silent
+  email-link / instant confirmed account, no SMTP round),
+  `showonloginpage=2` (LOGINONLY) + `loginpagename` "Sign in with Casdoor",
+  append-only `$CFG->auth` update, and `showloginform=0` under the front
+  door (break-glass one `cfg.php` away). The lane is a loud-note
+  fail-open, not a failed pass — the password lane still works and the next
+  pass retries.
+- **DocuSeal is the roster's measured gap.** The free `docuseal/docuseal`
+  image (v3.4.2) ships **no omniauth and no ruby-saml gem** — SSO is not
+  disabled, it is absent; the login view's SSO partial is a 0-byte file.
+  SAML arrives only with the private Pro image (`ee.docuseal.com`, license
+  server over 443), configured UI-only (encrypted `saml_configs` DB row,
+  no env, no API, no user endpoints), with matching by pre-existing email.
+  The free feature request (docusealco/docuseal#436) is open with no
+  maintainer commitment. DocuSeal keeps local password auth; the optional
+  Cloudflare Access gate is the practical free front. No `app-docuseal` row
+  is seeded (the seed emits rows only for surfaces that can consume them).
+
+Box-verification checklist (reference box, same night): `PACKS` gains
+`headscale,matrix,moodle`; one `modify` converges — expect app-matrix /
+app-headscale / app-moodle rows in the portal, three recomposed composes,
+the Moodle issuer SQL applied (login page button renders; `showloginform`
+follows the flag), Synapse answering `/_synapse/oidc/auth` with a door
+redirect, and Headscale 302ing its callback path to the door. Screenshots
+land with the gallery refresh.
