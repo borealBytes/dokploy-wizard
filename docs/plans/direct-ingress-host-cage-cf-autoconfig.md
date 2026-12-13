@@ -1,0 +1,207 @@
+# Direct ingress + host cage + cf-CLI auto-config (ADR-0029 research)
+
+Plan of record for the Cloudflare Tunnel retirement, the host cage ADR-0023
+promised, and the domain-only Cloudflare bootstrap. Cites ADR-0002
+(superseded here), ADR-0023 (completed here), ADR-0029 (assigned), ADR-0027
+(CLI-first — this is its networking application). All product facts below
+are from official documentation or measured command output on 2026-12-13;
+community material is labeled.
+
+## Measured exposure tonight (the finding that makes this urgent)
+
+The tunnel-era doctrine ("the box publishes no service ports") was not the
+truth on the box — probed from outside the box, the first time:
+
+| Fact | Receipt |
+|---|---|
+| UFW `Status: inactive` | `ufw status verbose` on the reference box |
+| :80, :443, :3000 public on 0.0.0.0 | external TCP connect from laptop; `ss -tlnp` shows docker-proxy binds; :3000 answers the Dokploy panel |
+| Traefik answers bare-IP plain HTTP with 404 | `curl http://<box-ip>/` → 404 |
+| DOCKER-USER empty | `iptables -L DOCKER-USER` — no chain entries |
+| Traefik dashboard (8080) NOT published | external probe: filtered ✓ |
+
+Dokploy publishes Traefik 80/443(+443/udp HTTP3) and panel 3000 as
+`mode=host` swarm publishes on all interfaces; it has **no loopback-publish
+option** and warns out-of-band bind changes get recreated away — the
+documented control point is the firewall layer
+(docs.dokploy.com/docs/core/web-server, /core/manual-installation,
+/core/guides/production-hardening). Docker official: published-port
+packets bypass UFW's INPUT chains entirely
+(docs.docker.com/engine/network/packet-filtering-firewalls/ —
+"effectively ignoring your firewall configuration").
+
+## Decisions (decided 2026-12-13, recorded by ADR-0029)
+
+1. **Hard replace** the tunnel ingress (no `INGRESS_MODE` flag): one
+   ingress path; `modify` migrates existing boxes convergence-first.
+2. **Grey-cloud**: Cloudflare becomes DNS-only. The 100 MB body cap is a
+   property of the proxy, not the tunnel, so grey is the only variant that
+   lifts FileX's limit (CF free plan).
+3. **Cloudflare Access OTP is retired**, executing ADR 0020's no-Access
+   doctrine addendum (teardown lanes already exist in
+   `networking/planner.py`).
+4. **The wizard speaks the `cf` CLI** for all Cloudflare-side work
+   (ADR-0027), and the operator supplies only `ROOT_DOMAIN` — the
+   credential bootstraps via the OAuth device flow and a wizard-minted
+   account token.
+5. **Gitea SSH stays tailnet-only** for the first direct release
+   (`expose: 2222`, never host-published — today's truth, unchanged).
+6. Both fail2ban jails (sshd + Traefik auth-fail) ship; recidive later.
+
+## cf CLI facts (measured on v1.0.0-beta.28 + developers.cloudflare.com/cf)
+
+- Device flow is the DEFAULT of `cf auth login`; headless idiom is
+  `cf auth login --device --no-browser` — prints
+  `https://dash.cloudflare.com/oauth2/device/verify` + 8-char code to
+  **stderr**, "You have 5 minutes" (CLI cap `DEVICE_FLOW_MAX_DURATION_SECONDS=300`),
+  polls (RFC 8628), honors `slow_down`/`authorization_pending`.
+- **Gotchas**: with `CLOUDFLARE_API_TOKEN` exported, `login` no-ops
+  (exit 0) — bootstrap must unset it; deny/expire/timeouts are all exit 1
+  with distinct messages; account resolution without `CLOUDFLARE_ACCOUNT_ID`
+  fails non-interactively when >1 account ("unable to select one in
+  non-interactive mode", /cf/ci/); `-z <domain>` form needs account-read
+  on the token (zone-ID form does not).
+- Scopes: `--scopes` validates against cf's registered catalog; the
+  default login granted 476 scopes on the operator account (measured
+  `cf auth whoami`-adjacent profile), incl. `account_api_tokens:create`.
+- Credential files: `~/.config/cloudflare/config/<profile>.json` (0600;
+  `oauth_token`, `refresh_token`, `scopes[]`); keyring OPTIONAL (Linux
+  backend is `secret-tool`; headless falls back to plaintext 0600 with one
+  warning). There is **no `CLOUDFLARE_API_TOKEN_FILE`** — the systemd
+  timer lane feeds `EnvironmentFile=` with `CLOUDFLARE_API_TOKEN` +
+  `CLOUDFLARE_ACCOUNT_ID` (documented CI lane, zero persisted state, no
+  keyring dependency).
+- Token minting (`cf accounts tokens create`): `--name` +
+  `--policies '[{"effect":"allow","permission_groups":[{"id":"<uuid>"}],
+  "resources":{"com.cloudflare.api.account.zone.<zone-id-hex>":"*"}}]'`
+  (+ `--expires-on` optional; omitted = never). The secret is
+  `result.value` on the CREATE response ONLY (`cfat_` prefix; list/get
+  expose prefix/suffix). Account tokens are CF's documented shape for
+  durable service principals (/fundamentals/api/get-started/account-owned-tokens).
+  Permission-group UUIDs: fetch at bootstrap via
+  `cf accounts tokens permission-groups list` (values NOT captured tonight —
+  the dev token lacked read; do it with the OAuth session).
+- DNS: `cf dns records list -z <id|domain>` (filters incl. `--name
+  ends_with:<domain>` operator grammar measured); create/edit/update are
+  **--body-only** (`'{"type":"A","name":"filex","content":"<ip>","proxied":false,"ttl":1}'`);
+  delete needs `--force` (non-interactive without it = exit 1 `Aborted.`);
+  `cf zones list --name <domain>` finds the zone (exact + operators measured).
+- Scripting: stdout = JSON (object or array), stderr = everything else
+  incl. `result_info: {...}` pagination line; `-q/--quiet` suppresses it;
+  no `--json/--output` global; `--dry-run` resolves the request without
+  credentials; `CF_SEND_TELEMETRY=false` for the box; errors are box-drawn
+  on stderr, exit 1.
+- Limits: 1200 req/5min per token; 500 account tokens/account.
+
+## Dokploy facts (docs.dokploy.com + CLI v0.30.7 openapi enumeration)
+
+- Direct public ingress on grey A records + Let's Encrypt **is** the
+  documented happy path (/core/domains/cloudflare, /core/domains/others);
+  the warning to order DNS-before-domain for cert issuance applies to our
+  cutover sequencing.
+- The shipped Traefik static config already carries
+  `certificatesResolvers.letsencrypt.acme` (httpChallenge on `web`,
+  `storage: /etc/dokploy/traefik/dynamic/acme.json` — host-mounted,
+  survives recreates; Dokploy chmods 600) but with placeholder
+  `email: test@localhost.com` against the PRODUCTION CA. The wizard must
+  patch the email (and point `caServer` at
+  `https://acme-staging-v02.api.letsencrypt.org/directory` during the
+  cutover proof — LE "highly recommend"; 5 certs/identifier-set/7d will
+  bite a flappy proof). No per-field CLI: whole-file
+  `settings update-traefik-config --traefikConfig '<yaml>'` (or file edit
+  + `docker restart dokploy-traefik`, the documented manual flow).
+- Our compose-label routing is the documented "Method 2 (manual)";
+  Dokploy's redeploy label-stripping is SCOPED to its own
+  `<appName>-<key>-*` router/service prefixes (code
+  `utils/docker/domain.ts removeDomainLabels`) — our short router names
+  can't collide. `.tls: "true"` + the entrypoint's default
+  `certResolver: letsencrypt` = certs mint automatically once :80 serves.
+- HTTP→HTTPS post-cutover: replace our XFP-header drop-in with the
+  Traefik-native `entryPoints.web.http.redirections.entryPoint` (the ACME
+  challenge router is priority-MaxInt and auto-excluded; direct clients
+  carry no X-Forwarded-Proto, and forwardedHeaders trust must be DROPPED
+  so rate-limit + logs see the real RemoteAddr — doc.traefik.io
+  entrypoints + acme pages).
+- TLS floor via `entryPoints.websecure.http.tls.options` +
+  `tls.options.<name>.minVersion` (no Dokploy UI — static file).
+- Access-log lane for fail2ban: Dokploy's "Requests" toggle writes JSON
+  access.log into the dynamic dir BUT its cleanup cron trims to 1000
+  entries — run our own `accessLog.filePath` + logrotate (USR1 reopen),
+  with `filters.statusCodes: ["401","403"]` to shrink volume. v3 field
+  names: `ClientHost`, `RouterName`, `DownstreamStatus` (v2-era community
+  filters reference renamed fields — write our own).
+- Panel: keep :3000 closed (recovery: `docker service update --publish-add
+  published=3000,target=3000,mode=host dokploy`); dashboard toggle stays
+  off; Dokploy ships its own checker we can cite as a gate:
+  **`dokploy server security`**.
+- Daemon posture from Dokploy's own hardening guide:
+  `/etc/docker/daemon.json` `"live-restore": true, "userland-proxy": false`.
+
+## fail2ban/UFW facts (noble package files + official wiki + manpages)
+
+- Layout: overrides ONLY in `jail.local` / `jail.d/*.local` (shipped
+  jail.conf header + man jail.conf(5) merge order). MUST override
+  Debian's `jail.d/defaults-debian.conf` (forces `banaction=nftables` —
+  a separate inet table on INPUT only, blind to Docker's FORWARD path —
+  and `backend=systemd` globally).
+- **sshd jail trap (measured class)**: noble's failure lines carry
+  `_SYSTEMD_UNIT=ssh.service` + `_COMM=sshd-session` (OpenSSH 9.8+), but
+  the shipped filter matches `sshd.service` literally → 0 records. Fix:
+  `journalmatch = _SYSTEMD_UNIT=ssh.service` in our .local.
+- UFW action: only `ufw` exists (no ufw-multiport). Bans become ordinary
+  persisted UFW rules (survive reload/reboot, visible in `ufw status`);
+  all-ports host-wide; live sessions of a banned IP ride ESTABLISHED —
+  use `banaction = ufw[kill-mode=ss]` (`iproute2 ss -K`).
+- Traefik jail: per-jail `chain = DOCKER-USER` on the iptables lane
+  (official wiki Fail2Ban-and-Docker: single instance, per-jail chain,
+  f2b jump lands at top of DOCKER-USER). Docker official confirms
+  DOCKER-USER is jumped to BEFORE Docker's own chains (covers
+  DOCKER-INGRESS too) and sees post-DNAT packets (match original dst via
+  `-m conntrack --ctorigdst/--ctorigdstport`); moby source (golden files):
+  DOCKER-USER created empty, first FORWARD jump, never flushed by Docker;
+  UFW's MANAGE_BUILTINS=no keeps the jump across ufw reload (deb-verified
+  ufw-framework(8)).
+- **Official docs never state swarm-ingress bans work** (community
+  reports only) → the pass includes a 10-second live proof: temp
+  `iptables -I DOCKER-USER -s <probe-ip> -j DROP`, off-box curl :443,
+  remove.
+- Lockout ordering (man ufw(8) REMOTE MANAGEMENT): add allows BEFORE
+  `ufw --force enable`; `ufw limit ssh/tcp` (6/30s documented);
+  `ignoreip = 127.0.0.0/8 ::1 100.64.0.0/10` (space/comma CIDRs, man
+  documented; /10 is a trivial in-memory check); provider VNC console
+  verified BEFORE enabling.
+- unattended-upgrades (noble deb + Ubuntu docs): drop
+  `/etc/apt/apt.conf.d/20auto-upgrades` (Update-Package-Lists +
+  Unattended-Upgrade "1") + `52unattended-upgrades-local` override idiom
+  (sort after 50), Allowed-Origins `${distro_id}:${distro_codename}-security`
+  set ships in the template; verify
+  `unattended-upgrade --dry-run --debug`; keep Automatic-Reboot off.
+  cloud-init `ssh_ufw_install` does NOT exist on noble (deb-verified) —
+  our cage is the authority.
+- Persistence: dbfile /var/lib/fail2ban/fail2ban.sqlite3 + raised
+  `dbpurgeage`; recidive jail ships disabled (enable later, not v1).
+
+## The ladder (execution order, each row one gated commit/step)
+
+| # | Step | Gate |
+|---|---|---|
+| B1 | ADR-0029 lands (supersedes 0002; closes 0023; cites no-Access); scrub the "UFW blocks host→overlay" comments (coder/filex/gitea) — UFW is inactive on the box today | doc review + grep |
+| B2 | host_prereqs: pinned cf binary (digest, ADR-0005), `CF_SEND_TELEMETRY=false` env, fail2ban + unattended-upgrades install | package state |
+| B3 | The cage: Contabo-console precondition → daemon.json posture → `ufw allow 22/tcp` + limit + tailscale → `ufw --force enable` → allow 80,443 → DOCKER-USER rules (drop-3000-always; conntrack-scoped 80/443 except ACME) → fail2ban jails as above → **live swarm-ingress ban proof** | config renders + off-box sweep (panel gone, doors up) |
+| B4 | Ingress recut: delete cloudflared pack + tunnel API lane; Access lane deleted; DNS → `cf dns records` A-records grey (upsert by name); acme email + staging-CA-for-cutover patch via `settings update-traefik-config`; native redirect entrypoint replaces edge_https drop-in; forwardedHeaders trust stripped; accessLog lane of our own | all hostnames serve real LE certs on :443; staging receipt |
+| B5 | Auto-config bootstrap: install-step `cf auth login --device --no-browser` (unset env token first!) → zone/account discovery (`cf zones list --name <domain>`, `cf accounts list`) → mint `cfat_` `{stack}-wizard` zone-scoped token (permission-groups UUIDs listed live at bootstrap) → state dir `cloudflare/token` 0600 + `config.json` + ledger row `account:{id}:api-token:{stack}-wizard`; token verify guard on every pass; rotate-on-stale; uninstall deletes | fresh install with ONLY ROOT_DOMAIN + device pin; second pass no-ops |
+| B6 | Lifecycle: uninstall/inspect-state updated (tunnel+Access teardown paths, DNS teardown, token teardown); CLOUDFLARE_TUNNEL_TOKEN retired from env contract | uninstall → reinstall proof |
+| B7 | ADR-0025 two-path validation: fresh-box `proof` (direct from zero, device bootstrap) + reference-box `modify` migration | both green |
+| B8 | `dokploy server security` receipt + external nmap sweep + ADR checklist closure + gallery/docs refresh | receipts in ADR |
+
+## Open questions carried into B1
+
+- LE cert story for the FIRST cutover pass: staging CA first (recommended,
+  one extra restart) vs straight to production.
+- ACME on the wildcard coder surface (`*.coder.*` needs DNS-01 — the
+  documented lego env lane via `settings write-traefik-env`; v1 may keep
+  the coder wildcard on a single wildcard-less SAN set or accept the
+  per-workspace cert limit — decide at B1).
+- Whether the wizard-minted token ALSO gets Zero Trust read for the
+  transition teardown (Access deletion via the OLD hand-made token happens
+  once at cutover; the minted token needs DNS+Zone only thereafter).
