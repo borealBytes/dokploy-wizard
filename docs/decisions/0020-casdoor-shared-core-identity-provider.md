@@ -1408,3 +1408,26 @@ gate — a pack render that consumes shared core must OWN its network
 join, verified against a pack that works, not against its own test
 fixtures — and a pack with a public hostname must OWN its edge router,
 verified against a pack that answers.
+
+Roster-9 box receipts (defect nine — the collation clause). Roster-9 ran
+HONEST: the gate held its 180-second grace and the phase went RED while
+Synapse crashed one layer deeper — `IncorrectDatabaseSetup: Database has
+incorrect collation 'en_US.utf8'. Should be 'C'`, read straight off the
+pinned container's `check_database` (collation and ctype both hard-
+required; `allow_unsafe_locale` the only opt-out). Root cause was never
+matrix-specific: both of shared-core's database-creation sites rendered
+`CREATE DATABASE <name> OWNER <user>;` with no locale clause, so every
+pack DB inherited the cluster's en_US.utf8 (measured: all seven on the
+box) — only Synapse is strict about it, and it checks BEFORE schema
+prep, so the empty matrix database cost no data. Both lanes now create
+with `TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`
+(the recipe from Synapse's own docs/postgres.md; C is deterministic
+byte-order and safe for every consumer — Moodle's hard requirement is
+the UTF8 encoding, which the clause preserves). The lane stays
+non-destructive: locale cannot be ALTERed, so an existing wrong-collation
+database is an operator repair, not a silent drop — on the box the
+wizard-owned, empty `openmerge_me_matrix` gets a one-shot DROP so the
+reconciler re-provisions it correct. Doctrine: a per-pack symptom can
+have a shared-core root cause — chase the crash to the deepest layer
+before deciding where the fix lives, and never let a creation-time
+constraint ride on a cluster default.

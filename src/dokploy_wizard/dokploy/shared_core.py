@@ -2485,7 +2485,15 @@ def _render_postgres_init_script(allocations: tuple[SharedPostgresAllocation, ..
                 f'{password_env}_SQL=$(escape_sql_literal "$${{{password_env}}}")',
                 f'run_sql "DO {dollar_quote} BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = \'{_sql_literal(allocation.user_name)}\') THEN CREATE ROLE {user_name} WITH LOGIN PASSWORD \'${password_env}_SQL\'; END IF; END {dollar_quote};"',
                 f'run_sql "ALTER ROLE {user_name} WITH LOGIN PASSWORD \'${password_env}_SQL\';"',
-                f'run_sql "SELECT \'CREATE DATABASE {database_name} OWNER {user_name}\' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = \'{_sql_literal(allocation.database_name)}\')" | grep -q "CREATE DATABASE" && run_sql "CREATE DATABASE {database_name} OWNER {user_name};" || true',
+                # TEMPLATE template0 + explicit C collation/ctype: Synapse
+                # v1.167.0 refuses databases whose datcollate is not 'C'
+                # (box crash, roster-9), and deterministic byte-order
+                # collation is the safe default for every consumer — the
+                # cluster default here is en_US.utf8 and the locale can
+                # only be chosen at CREATE DATABASE time. ENCODING stays
+                # UTF8 (Moodle's hard requirement is the encoding, not
+                # the collation; Synapse checks the encoding too).
+                f'run_sql "SELECT \'CREATE DATABASE {database_name} OWNER {user_name}\' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = \'{_sql_literal(allocation.database_name)}\')" | grep -q "CREATE DATABASE" && run_sql "CREATE DATABASE {database_name} OWNER {user_name} TEMPLATE template0 ENCODING \'UTF8\' LC_COLLATE \'C\' LC_CTYPE \'C\';" || true',
                 f'run_sql "ALTER DATABASE {database_name} OWNER TO {user_name};"',
                 f'run_sql "GRANT ALL PRIVILEGES ON DATABASE {database_name} TO {user_name};"',
                 "",
@@ -2674,7 +2682,11 @@ def _ensure_postgres_database(container_name: str, database_name: str, owner_nam
     if exists != "1":
         _run_psql(
             container_name,
-            f'CREATE DATABASE "{_sql_ident(database_name)}" OWNER "{_sql_ident(owner_name)}";',
+            # Locale is only choosable at CREATE DATABASE time; C collation
+            # is what Synapse's startup check hard-requires (box crash,
+            # roster-9) and the deterministic default for every consumer.
+            f'CREATE DATABASE "{_sql_ident(database_name)}" OWNER "{_sql_ident(owner_name)}" '
+            "TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C';",
         )
         return
     _run_psql(
