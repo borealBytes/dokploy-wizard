@@ -18,8 +18,8 @@ what the box demonstrably does.
 | DocuSeal | OIDC | `forms.openmerge.me` | login redirect | ✅ prior sessions |
 | LiteLLM | OIDC (`generic_has_mfa: false` rule) | `models.openmerge.me` | internal-user lane + auto-claim | ✅ prior sessions |
 | Matrix | CAS + Matrix SSO (`m2025` only) | `matrix.openmerge.me` | `/versions` 200; login flows advertise `m.login.sso → oidc-casdoor`; spec route → 302 to Casdoor w/ wizard client + PKCE S256 + `nonce-[0-9a-f]{6}` | ✅ box-proven (2026-12-13) |
-| Moodle | OIDC via auth OIDC plugin | `moodle.openmerge.me` | login page: Casdoor button only (+ guest's hidden input pair — manual form gone, ADR 0028 correction) | ⬜ verify login redirect end-to-end (walk) |
-| Headscale | OIDC node login | `headscale.openmerge.me` | register 302 → Casdoor ✅ (grey-DNS prereq, defect twelve) | ⬜ walk: callback → confirm form → POST → "Node registered" + tailnet IP |
+| Moodle | OIDC via auth OIDC plugin | `moodle.openmerge.me` | login page: Casdoor button only (+ guest's hidden input pair — manual form gone); **button walked**: `/auth/oauth2/login.php?id=1&sesskey=…` → `303 → auth.openmerge.me/login/oauth/authorize?client_id=dw-19b5…&redirect_uri=…/admin/oauth2callback.php` (the sesskey must ride a real session — a fresh-sesskey probe answers Moodle's 404 error page) | ✅ box-proven (2026-12-13) |
+| Headscale | OIDC node login | `headscale.openmerge.me` | full walk ✅: register 302 (PKCE S256 + nonce) → Casdoor login → callback 303 → confirm interstitial → POST → `Headscale - Node Registered`, node `wizardproof` **online at 100.64.0.1, user `clayton`** (claim-mapped) | ✅ box-proven (2026-12-13) |
 | Tailscale panel | tailnet-only | `tailscale.openmerge.me` | tailnet access only, no public record | ✅ (by design) |
 | SeaweedFS console | bind-only | — | `127.0.0.1:9333` | ✅ (by design) |
 | Casdoor admin UI | built-in org | `door.openmerge.me` | is_admin row | ✅ |
@@ -31,19 +31,21 @@ targets, `/versions`, matrix login flows + spec-route, headscale register
 (LE vs Traefik default), DNS public view (grey A expected for headscale,
 proxied for the rest).
 
-## B. Node walk (the last unproven doors)
+## B. Node walk — DONE (box, 2026-12-13)
 
-1. `walk_node.sh` (drafted at `/tmp/opencode/walk_node.sh`): fresh key via
-   CLI, browser container, register 302 capture, follow into Casdoor, form
-   login (redacted), callback, confirm form parsed from real bytes (hidden
-   field `headscale_register_confirm`), POST.
-2. Expectations pinned at v0.29.8 (source-verified): callback = 303 → GET
-   confirm page; POST → success page containing "Node registered";
-   `headscale nodes list` shows the node with a tailnet IP.
-3. Then `tailscale up` (auth-key) + `headscale users create clayton` +
-   `nodes backfill` + route advertisement check → tailscale-status shot truth.
-4. Playbook patch: replace the drafted landing bytes in the `headscale-oidc`
-   frame with the captured real strings (login button label + landing line).
+`walk_node.sh` (on-box at `/root/walk_node.sh`), with the CSRF fix (the
+input renders `name=… type=… value=…` — match the tag first, then the
+value; and strip the closing quote from the form action): casdoor form
+login ok → register URL from the hs-node logs → 302 (measured query order:
+access_type, client_id, code_challenge, code_challenge_method, **nonce**,
+redirect_uri, response_type, scope, state) → callback 303 → confirm page
+(`Headscale - Confirm node registration`, button `Confirm registration`)
+→ POST → 200 `Headscale - Node Registered` / "Node registered /
+Registered as clayton" → `nodes list`: id 1, wizardproof, user clayton,
+100.64.0.1, online. The playbook `headscale-oidc` frame now carries these
+exact bytes. `hs-node` stays up for the tailscale-status/gallery pass
+(its state dir is tmpfs, so a box reboot retires the container; the
+registered node row persists — cleanup note for the final pass).
 
 ## C. Shot pass (studio)
 
@@ -107,13 +109,15 @@ auto-config):
 
 ## E. Rollout ladder (in order)
 
-1. ⬜ defect twelve (direct-DNS lane for headscale + backend record-type
-   support + prune guard by id) → gates → commit/push.
-2. ⬜ `modify --force-phase headscale` on the box → converge; verify the
-   container env lost `HEADSCALE_OIDC_ALLOWED_DOMAINS` (defect eleven
-   receipt) and the grey A adopted into the ledger.
-3. ⬜ node walk (B) → Moodle redirect check → playbook landing patch.
-4. ⬜ finals probe (A) green.
+1. ✅ defect twelve — pushed as `fd0cb87` (direct-DNS lane, backend
+   `record_type`, prune by ledger id, six planner pins + fixture updates).
+2. ✅ rollout — `--force-phase networking` re-pointed the ledger row to the
+   rehearsal grey A (`daa898…`) and `--force-phase headscale` landed the
+   env: the container now carries the real viper set with no
+   ALLOWED_DOMAINS, and the second pass converged (no re-point note →
+   owned reuse).
+3. ✅ node walk + Moodle redirect + playbook landing patch.
+4. ⬜ finals probe (A) green (`/tmp/opencode/probe_doors.py` v3).
 5. ⬜ shot pass (C) + gallery rebuild.
 6. ⬜ ADR-0020 checklist closure + README status flip.
 7. ⬜ docs surgery (D).
