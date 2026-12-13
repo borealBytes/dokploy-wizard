@@ -28,6 +28,45 @@ def _dokploy_transport_rest(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_host_prereqs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep install-flow prereq checks off this machine's package table.
+
+    Install-flow tests run the real ``UbuntuAptHostPrerequisiteBackend``, and
+    its dpkg/npm probes (git, …, cf) were reading the dev box itself — the
+    answer started lying the moment ADR 0029 added fail2ban to the required
+    set. Default every ``HOST_PREREQ_*`` override to "true"; an env that pins
+    its own value (like the docker-bootstrap tests' false pins) still wins,
+    and tests that replace the backend class entirely are untouched because
+    their monkeypatch lands after this one.
+    """
+    from dokploy_wizard import cli as _cli
+    from dokploy_wizard.host_prereqs import UbuntuAptHostPrerequisiteBackend
+    from dokploy_wizard.state import RawEnvInput
+
+    _keys = (
+        "HOST_PREREQ_GIT_INSTALLED",
+        "HOST_PREREQ_CURL_INSTALLED",
+        "HOST_PREREQ_CA_CERTIFICATES_INSTALLED",
+        "HOST_PREREQ_FAIL2BAN_INSTALLED",
+        "HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED",
+        "HOST_PREREQ_DOCKER_IO_INSTALLED",
+        "HOST_PREREQ_DOCKER_DAEMON_REACHABLE",
+        "HOST_PREREQ_DOKPLOY_CLI_READY",
+        "HOST_PREREQ_CF_CLI_READY",
+    )
+
+    def _hermetic_backend(raw_env: RawEnvInput) -> UbuntuAptHostPrerequisiteBackend:
+        values = dict(raw_env.values)
+        for key in _keys:
+            values.setdefault(key, "true")
+        return UbuntuAptHostPrerequisiteBackend(
+            RawEnvInput(format_version=raw_env.format_version, values=values)
+        )
+
+    monkeypatch.setattr(_cli, "UbuntuAptHostPrerequisiteBackend", _hermetic_backend)
+
+
+@pytest.fixture(autouse=True)
 def _no_host_systemctl(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test may make the host's systemctl talk (polkit capture, 2026-12-10).
 

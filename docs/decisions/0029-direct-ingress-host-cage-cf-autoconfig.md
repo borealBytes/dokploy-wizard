@@ -91,3 +91,35 @@ Replace, not feature-flag:
   against — the audit's one permanent finding).
 - Rollout order is B1-B8 in the plan doc; B3.0 (the cage) lands while
   `:3000` is still naked, before anything moves.
+
+## Addendum (2026-12-13, B2 lands): the cf CLI is npm-only, so the lane grows Node 22
+
+The ladder line assumed a "pinned cf binary (digest)". Implementation
+measured otherwise: the official CLI ships as the npm package `cf` — the
+cloudflare/cf GitHub release carries ZERO assets (checked against cf@1.1.0,
+published 2026-12-10) — and its launcher refuses engines
+`^22.23.0 || ^24.22.0 || ^26.12.0`, while noble's apt nodejs is 18.19. The
+ADR-0005 rails land as an exact version pin plus the integrity sha512 npm
+verifies at install.
+
+The lane ships (this commit):
+
+- `HOST_CAGE_APT_PACKAGES = ("fail2ban", "unattended-upgrades")` — the B3
+  cage's package floor, checked through the same dpkg lane with
+  `HOST_PREREQ_FAIL2BAN_INSTALLED` / `HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED`
+  test hooks;
+- a `cf_cli` check and `install_cf_cli` remediation: when the host's Node is
+  below the floor the lane adds the NodeSource `node_22.x` apt repository
+  first — its key ships ASCII-armored (release fingerprint
+  0FA5ECC8C0CA58863C0AC5867E955B26) and noble's apt consumes it directly as
+  `signed-by`, the same no-gpg lane as the Docker repo — then
+  `npm install -g cf@1.1.0`;
+- `CF_SEND_TELEMETRY=false` is a call-site env (B5's subprocess wrapper),
+  not host state.
+
+Verb re-verification at 1.1.0 (against the beta.28 the ADR 0027 audit
+pinned): the `dns records`, `auth login`, and `accounts tokens create`
+shapes are stable; `auth login --force` now breaks the already-logged-in
+no-op trap the facts line warned about; `dns records bulk-apply` exists
+(a batch-upsert candidate for B4); and the new stderr banner confirms the
+stdout-only JSON parsing rule.

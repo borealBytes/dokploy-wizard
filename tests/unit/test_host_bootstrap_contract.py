@@ -8,13 +8,18 @@ from dataclasses import dataclass, field
 from dokploy_wizard.host_prereqs import (
     APT_LOCK_RETRY_DELAY_SECONDS,
     APT_LOCK_TIMEOUT_SECONDS,
+    CF_CLI_VERSION,
     DOCKER_APT_PACKAGES,
     DOCKER_APT_REPOSITORY_URL,
     DOCKER_APT_SOURCE_PATH,
     DOKPLOY_CLI_APT_PACKAGES,
+    HOST_CAGE_APT_PACKAGES,
+    NODESOURCE_APT_SOURCE_PATH,
+    NODESOURCE_REPO_URL,
     UbuntuAptHostPrerequisiteBackend,
     _apt_get_command,
     _docker_apt_source_line,
+    _nodesource_apt_source_line,
     assess_host_prerequisites,
     remediate_host_prerequisites,
 )
@@ -39,11 +44,16 @@ def _lock_failure() -> FakeRun:
     )
 
 
+# A host whose packages satisfy every non-CLI check (baseline + ADR 0029 cage).
+FULLY_PACKAGED = {"git", "curl", "ca-certificates", *HOST_CAGE_APT_PACKAGES}
+
+
 @dataclass
 class FakeHostPrereqBackend:
     installed_packages: set[str] = field(default_factory=set)
     docker_daemon_ready: bool = False
     dokploy_cli_ready_flag: bool = True
+    cf_cli_ready_flag: bool = True
     calls: list[tuple[str, object]] = field(default_factory=list)
 
     def package_installed(self, package_name: str) -> bool:
@@ -64,13 +74,19 @@ class FakeHostPrereqBackend:
     def install_dokploy_cli(self) -> None:
         self.calls.append(("install_dokploy_cli", DOKPLOY_CLI_APT_PACKAGES))
 
+    def cf_cli_ready(self) -> bool:
+        return self.cf_cli_ready_flag
+
+    def install_cf_cli(self) -> None:
+        self.calls.append(("install_cf_cli", f"cf@{CF_CLI_VERSION}"))
+
     def ensure_docker_daemon(self) -> None:
         self.calls.append(("ensure_docker_daemon", "docker"))
 
 
 def test_fresh_ubuntu_24_04_host_requires_official_docker_apt_bootstrap() -> None:
     host_facts = _host_facts(docker_installed=False, docker_daemon_reachable=False)
-    backend = FakeHostPrereqBackend(installed_packages={"git", "curl", "ca-certificates"})
+    backend = FakeHostPrereqBackend(installed_packages=set(FULLY_PACKAGED))
 
     result = assess_host_prerequisites(host_facts=host_facts, backend=backend)
 
@@ -83,7 +99,10 @@ def test_fresh_ubuntu_24_04_host_requires_official_docker_apt_bootstrap() -> Non
         ("git", "pass"),
         ("curl", "pass"),
         ("ca_certificates", "pass"),
+        ("fail2ban", "pass"),
+        ("unattended_upgrades", "pass"),
         ("dokploy_cli", "pass"),
+        ("cf_cli", "pass"),
         ("docker_cli", "fail"),
         ("docker_daemon", "fail"),
     )
@@ -102,10 +121,15 @@ def test_remediation_runs_baseline_packages_then_docker_bootstrap_then_daemon_en
     assessment = assess_host_prerequisites(host_facts=host_facts, backend=backend)
     remediate_host_prerequisites(assessment=assessment, backend=backend)
 
-    assert assessment.missing_packages == ("curl", "ca-certificates")
+    assert assessment.missing_packages == (
+        "curl",
+        "ca-certificates",
+        "fail2ban",
+        "unattended-upgrades",
+    )
     assert assessment.docker_bootstrap_required is True
     assert backend.calls == [
-        ("install_packages", ("curl", "ca-certificates")),
+        ("install_packages", ("curl", "ca-certificates", "fail2ban", "unattended-upgrades")),
         ("bootstrap_docker_engine", DOCKER_APT_PACKAGES),
         ("ensure_docker_daemon", "docker"),
     ]
@@ -129,10 +153,36 @@ def test_docker_apt_source_line_uses_concrete_architecture_token(
     assert "$(dpkg --print-architecture)" not in source_line
     install_command = assess_host_prerequisites(
         host_facts=_host_facts(docker_installed=False, docker_daemon_reachable=False),
-        backend=FakeHostPrereqBackend(installed_packages={"git", "curl", "ca-certificates"}),
+        backend=FakeHostPrereqBackend(installed_packages=set(FULLY_PACKAGED)),
     )
     assert install_command.install_command is not None
     assert f"sudo tee {DOCKER_APT_SOURCE_PATH}" in install_command.install_command
+    # ADR 0029: the cf lane's NodeSource repo renders the same shape (nodistro).
+    assert _nodesource_apt_source_line() == (
+        "deb [arch=arm64 signed-by=/etc/apt/keyrings/nodesource.asc] "
+        "https://deb.nodesource.com/node_22.x nodistro main"
+    )
+
+
+def test_cf_cli_lane_bootstraps_nodesource_and_pinned_global() -> None:
+    """ADR 0029: a host missing cf gets the NodeSource repo + cf@pin global."""
+    host_facts = _host_facts(docker_installed=True, docker_daemon_reachable=True)
+    backend = FakeHostPrereqBackend(
+        installed_packages=set(FULLY_PACKAGED),
+        docker_daemon_ready=True,
+        cf_cli_ready_flag=False,
+    )
+
+    result = assess_host_prerequisites(host_facts=host_facts, backend=backend)
+    assert result.outcome == "missing_prerequisites"
+    assert ("cf_cli", "fail") in [(c.name, c.status) for c in result.checks]
+    assert result.install_command is not None
+    assert NODESOURCE_REPO_URL in result.install_command
+    assert f"sudo tee {NODESOURCE_APT_SOURCE_PATH}" in result.install_command
+    assert f"sudo npm install -g cf@{CF_CLI_VERSION}" in result.install_command
+
+    remediate_host_prerequisites(assessment=result, backend=backend)
+    assert ("install_cf_cli", f"cf@{CF_CLI_VERSION}") in backend.calls
 
 
 def test_apt_get_command_uses_dpkg_lock_timeout() -> None:
@@ -220,7 +270,7 @@ def test_cli_lane_adds_nodejs_runtime_and_pinned_global() -> None:
     """ADR 0027: a host missing the official CLI gets nodejs+npm + the pin."""
     host_facts = _host_facts(docker_installed=True, docker_daemon_reachable=True)
     backend = FakeHostPrereqBackend(
-        installed_packages={"git", "curl", "ca-certificates", "nodejs", "npm"},
+        installed_packages={*FULLY_PACKAGED, "nodejs", "npm"},
         docker_daemon_ready=True,
         dokploy_cli_ready_flag=False,
     )
@@ -238,7 +288,7 @@ def test_cli_lane_adds_nodejs_runtime_and_pinned_global() -> None:
 def test_cli_lane_does_not_disturb_the_noop_answer() -> None:
     host_facts = _host_facts(docker_installed=True, docker_daemon_reachable=True)
     backend = FakeHostPrereqBackend(
-        installed_packages={"git", "curl", "ca-certificates"},
+        installed_packages=set(FULLY_PACKAGED),
         docker_daemon_ready=True,
     )
     result = assess_host_prerequisites(host_facts=host_facts, backend=backend)

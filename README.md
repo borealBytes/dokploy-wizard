@@ -1,6 +1,6 @@
 # Dokploy Wizard
 
-Dokploy Wizard is a Python-first installer for standing up a real self-hosted stack on a fresh Ubuntu VPS with Dokploy, Cloudflare ingress, opt-in Tailscale host access, and a set of opinionated application packs. Public ingress today rides the Cloudflare Tunnel, with one shipped exception — headscale's control hostname resolves direct (grey cloud), because the proxy hop cannot carry its node login or its certificates — and ADR 0029 (proposed, decided) replaces the tunnel wholesale with direct ingress behind a host cage.
+Dokploy Wizard is a Python-first installer for standing up a real self-hosted stack on a fresh Ubuntu VPS with Dokploy, Cloudflare ingress, opt-in Tailscale host access, and a set of opinionated application packs. Public ingress today rides the Cloudflare Tunnel, with one shipped exception — headscale's control hostname resolves direct (grey cloud), because the proxy hop cannot carry its node login or its certificates — and ADR 0029 (accepted, executing) replaces the tunnel wholesale with direct ingress behind a host cage.
 
 Today this repo is not a scaffold or mock planner. It performs real deployment, real rerun/modify/uninstall flows, and has been validated on fresh VPS rebuilds.
 
@@ -10,7 +10,7 @@ Today this repo is not a scaffold or mock planner. It performs real deployment, 
 - **Cloudflare ingress** for public hostnames — proxied tunnel records
   today; direct grey-cloud A records for hostnames the proxy can't serve
   (headscale, ADR 0020's direct-DNS lane) and for the whole zone under
-  ADR 0029 (proposed), where a host cage (UFW + DOCKER-USER + fail2ban)
+  ADR 0029 (accepted), where a host cage (UFW + DOCKER-USER + fail2ban)
   takes the tunnel's place
 - **Cloudflare Access** OTP — pre-door insurance or explicit opt-in; every
   wizard gate came down once the Casdoor door shipped (ADR 0020 correction
@@ -481,7 +481,7 @@ Future architecture options:
 
 1. Keep the current fallback: lowest risk and already working. Coder app hosts look like `app--workspace--user.<root-domain>`.
 2. Use `*.coder.<root-domain>` with Cloudflare Advanced Certificate Manager: closest to the Coder docs and cleanest hostname model, but requires ACM on the zone.
-3. Keep `*.coder.<root-domain>` but move Coder off Cloudflare Tunnel: terminate public TLS directly in Dokploy/Traefik using DNS-01 wildcard certificates. This avoids the ACM fee but changes the ingress architecture for Coder — measured support arrived with the direct-DNS lane: an unproxied wizard hostname issues a real Let's Encrypt certificate through Traefik's existing resolver in minutes, and every proxied hostname that looked 'self-signed' was in fact sitting in ACME 429 backoff behind the tunnel (ADR 0020's 2026-12-13 addendum). ADR 0029 (proposed) takes this option zone-wide.
+3. Keep `*.coder.<root-domain>` but move Coder off Cloudflare Tunnel: terminate public TLS directly in Dokploy/Traefik using DNS-01 wildcard certificates. This avoids the ACM fee but changes the ingress architecture for Coder — measured support arrived with the direct-DNS lane: an unproxied wizard hostname issues a real Let's Encrypt certificate through Traefik's existing resolver in minutes, and every proxied hostname that looked 'self-signed' was in fact sitting in ACME 429 backoff behind the tunnel (ADR 0020's 2026-12-13 addendum). ADR 0029 (accepted) takes this option zone-wide.
 4. Convert selected Coder apps to path-based routing: works without wildcard subdomain TLS, but app compatibility is weaker than subdomain routing and usually requires template-specific base-path work.
 
 Operational note:
@@ -716,7 +716,7 @@ twelve): headscale's hostname gets an unproxied grey A record on `VPS_HOST`
 — the proxy hop drops its TS2021 upgrade POST and its ACME HTTP-01 challenge
 (both measured; the box's first real Let's Encrypt certificate arrived
 minutes after that single record went grey) — and the planner adopts,
-retargets, or creates the record every pass. ADR 0029 (proposed) generalizes
+retargets, or creates the record every pass. ADR 0029 (accepted) generalizes
 this to the whole zone behind a UFW/DOCKER-USER/fail2ban cage. This also protects
 origin apps whose login flow pins its CSRF origin to the `https://` URL
 (Dokploy rejects an `http://` sign-in as "Invalid origin").
@@ -799,7 +799,7 @@ is optional, defaulted, or wizard-generated:
 |---|---|
 | `ROOT_DOMAIN` | Zone apex; every hostname and the default `STACK_NAME` derive from it |
 | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_ZONE_ID` | The one account and zone hosting the stack |
-| `CLOUDFLARE_API_TOKEN` | Zone DNS Edit + account Tunnel Edit (plus Access Apps/Policies Write when OTP is on). Direct-ingress hostnames need `VPS_HOST` to be the box's IPv4 — the grey A records resolve to it; ADR 0029 (proposed) replaces this hand-minted token with a cf-CLI device flow that mints its own zone-scoped token |
+| `CLOUDFLARE_API_TOKEN` | Zone DNS Edit + account Tunnel Edit (plus Access Apps/Policies Write when OTP is on). Direct-ingress hostnames need `VPS_HOST` to be the box's IPv4 — the grey A records resolve to it; ADR 0029 (accepted) replaces this hand-minted token with a cf-CLI device flow that mints its own zone-scoped token |
 | `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD` | The one operator password every surface shares |
 | `PACKS` | Comma list from `moodle,docuseal,seaweedfs,filex,gitea,coder,matrix,headscale`; `filex`/`gitea` imply `seaweedfs` |
 

@@ -2084,6 +2084,12 @@ def test_install_persists_post_auth_target_before_later_failure(
         def install_dokploy_cli(self) -> None:
             return None
 
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -2190,6 +2196,11 @@ def test_install_retry_accepts_stale_state_when_only_dokploy_api_url_differs(
         lambda **kwargs: kwargs["raw_env"],
     )
     monkeypatch.setattr(cli, "validate_preserved_phases", lambda **_: None)
+    monkeypatch.setattr(
+        cli,
+        "_prepare_install_host_prerequisites",
+        lambda **kwargs: (kwargs["host_facts"], {}),
+    )
     monkeypatch.setattr(cli, "write_target_state", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli, "ShellTailscaleBackend", lambda _: cast(Any, object()))
     monkeypatch.setattr(cli, "CloudflareApiBackend", lambda _: cast(Any, object()))
@@ -2307,6 +2318,11 @@ def test_install_retry_accepts_cloudflare_token_rotation(
     )
     monkeypatch.setattr(cli, "_ensure_dokploy_api_auth", lambda **kwargs: kwargs["raw_env"])
     monkeypatch.setattr(cli, "validate_preserved_phases", lambda **_: None)
+    monkeypatch.setattr(
+        cli,
+        "_prepare_install_host_prerequisites",
+        lambda **kwargs: (kwargs["host_facts"], {}),
+    )
     monkeypatch.setattr(cli, "write_target_state", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli, "ShellTailscaleBackend", lambda _: cast(Any, object()))
     monkeypatch.setattr(cli, "CloudflareApiBackend", lambda _: cast(Any, object()))
@@ -2362,6 +2378,11 @@ def test_install_restarts_from_empty_scaffold_when_saved_env_drifted(
     )
     monkeypatch.setattr(cli, "collect_host_facts", lambda _: _host_facts())
     monkeypatch.setattr(cli, "validate_preserved_phases", lambda **_: None)
+    monkeypatch.setattr(
+        cli,
+        "_prepare_install_host_prerequisites",
+        lambda **kwargs: (kwargs["host_facts"], {}),
+    )
     monkeypatch.setattr(cli, "write_target_state", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli, "ShellTailscaleBackend", lambda _: cast(Any, object()))
     monkeypatch.setattr(cli, "CloudflareApiBackend", lambda _: cast(Any, object()))
@@ -2466,6 +2487,11 @@ def test_install_resume_tolerates_required_ports_used_by_existing_dokploy_stack(
         lambda _: _host_facts(docker_installed=True, docker_daemon_reachable=True),
     )
     monkeypatch.setattr(cli, "validate_preserved_phases", lambda **_: None)
+    monkeypatch.setattr(
+        cli,
+        "_prepare_install_host_prerequisites",
+        lambda **kwargs: (kwargs["host_facts"], {}),
+    )
     monkeypatch.setattr(cli, "write_target_state", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli, "ShellTailscaleBackend", lambda _: cast(Any, object()))
     monkeypatch.setattr(cli, "CloudflareApiBackend", lambda _: cast(Any, object()))
@@ -2532,6 +2558,11 @@ def test_install_fresh_state_tolerates_required_ports_when_dokploy_is_already_he
         encoding="utf-8",
     )
     _stub_install_flow_after_preflight(monkeypatch)
+    monkeypatch.setattr(
+        cli,
+        "_prepare_install_host_prerequisites",
+        lambda **kwargs: (kwargs["host_facts"], {}),
+    )
     monkeypatch.setattr(
         cli,
         "collect_host_facts",
@@ -2622,6 +2653,11 @@ def test_install_rehydrates_guided_retry_keys_from_persisted_state(
 
     monkeypatch.setattr(cli, "collect_host_facts", lambda _: _host_facts())
     monkeypatch.setattr(cli, "validate_preserved_phases", lambda **_: None)
+    monkeypatch.setattr(
+        cli,
+        "_prepare_install_host_prerequisites",
+        lambda **kwargs: (kwargs["host_facts"], {}),
+    )
     monkeypatch.setattr(cli, "write_target_state", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli, "ShellTailscaleBackend", lambda _: cast(Any, object()))
     monkeypatch.setattr(cli, "CloudflareApiBackend", lambda _: cast(Any, object()))
@@ -4117,6 +4153,11 @@ def test_install_retry_accepts_temp_env_without_dokploy_admin_creds(
     )
     monkeypatch.setattr(cli, "_ensure_dokploy_api_auth", lambda **kwargs: kwargs["raw_env"])
     monkeypatch.setattr(cli, "validate_preserved_phases", lambda **_: None)
+    monkeypatch.setattr(
+        cli,
+        "_prepare_install_host_prerequisites",
+        lambda **kwargs: (kwargs["host_facts"], {}),
+    )
     _stub_install_flow_after_preflight(monkeypatch)
 
     summary = cli.run_install_flow(
@@ -4674,6 +4715,12 @@ def test_install_bootstraps_missing_docker_before_strict_preflight_rerun(
         def install_dokploy_cli(self) -> None:
             return None
 
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 
@@ -4787,6 +4834,12 @@ def test_install_bootstraps_missing_docker_on_supported_ubuntu_patch_release(
         def install_dokploy_cli(self) -> None:
             return None
 
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 
@@ -4851,6 +4904,12 @@ def test_install_waits_for_docker_readiness_after_remediation(
             return True
 
         def install_dokploy_cli(self) -> None:
+            return None
+
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
             return None
 
         def package_installed(self, package_name: str) -> bool:
@@ -4942,6 +5001,12 @@ def test_install_attempts_docker_service_readiness_before_strict_preflight_rerun
         def install_dokploy_cli(self) -> None:
             return None
 
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -5017,6 +5082,12 @@ def test_install_leaves_supported_host_prerequisites_as_idempotent_noop(
         def install_dokploy_cli(self) -> None:
             return None
 
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
+            return None
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -5075,7 +5146,10 @@ def test_install_leaves_supported_host_prerequisites_as_idempotent_noop(
         "git",
         "curl",
         "ca_certificates",
+        "fail2ban",
+        "unattended_upgrades",
         "dokploy_cli",
+        "cf_cli",
         "docker_cli",
         "docker_daemon",
     ]
@@ -5390,6 +5464,12 @@ def test_install_reports_explicit_rerun_with_sudo_guidance_on_apt_privilege_fail
             return True
 
         def install_dokploy_cli(self) -> None:
+            return None
+
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
             return None
 
         def package_installed(self, package_name: str) -> bool:

@@ -27,11 +27,30 @@ APT_LOCK_RETRY_ATTEMPTS = 20
 APT_LOCK_RETRY_DELAY_SECONDS = 15.0
 _APT_LOCK_MARKERS = ("could not get lock", "unable to lock")
 UBUNTU_BASELINE_PACKAGES = ("git", "curl", "ca-certificates")
+# ADR 0029 (cage): the host-cage packages ship in the same lane that installs the
+# baseline tools — fail2ban serves the SSH and edge jails (overrides live in
+# jail.d/*.local; see docs/plans/direct-ingress-host-cage-cf-autoconfig.md) and
+# unattended-upgrades is the security-patch lane the ADR-0023 hardening promised.
+HOST_CAGE_APT_PACKAGES = ("fail2ban", "unattended-upgrades")
 # ADR 0027: the official dokploy CLI is the token-lane transport, and it is
 # Node code — the installer grows the runtime it needs (Ubuntu 24.04 ships
 # Node 18+, the CLI's engines floor). The pin rides the shared constant in
 # cli_client so the upgrade checklist moves both together.
 DOKPLOY_CLI_APT_PACKAGES = ("nodejs", "npm")
+# ADR 0029 (cf CLI): the official Cloudflare CLI ships ONLY as the npm package
+# `cf` (the cloudflare/cf GitHub release carries zero assets — measured
+# 2026-12-13) and its launcher refuses Node below 22.23, while noble's apt
+# nodejs is 18.19. So the lane grows a NodeSource node-22 deb (same signed-by
+# apt-repo pattern as Docker's above) when the host's own Node is too old,
+# then installs the pinned global package; npm verifies the registry sha512 at
+# install, which is the ADR-0005 pin-the-artifact rails in package-manager
+# clothes. The pin moves with the upgrade checklist.
+CF_CLI_VERSION = "1.1.0"
+CF_CLI_MIN_NODE_MAJOR = 22
+NODESOURCE_REPO_URL = "https://deb.nodesource.com/node_22.x"
+NODESOURCE_GPG_URL = "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
+NODESOURCE_GPG_KEYRING_PATH = "/etc/apt/keyrings/nodesource.asc"
+NODESOURCE_APT_SOURCE_PATH = "/etc/apt/sources.list.d/nodesource.list"
 DOCKER_APT_PACKAGES = (
     "docker-ce",
     "docker-ce-cli",
@@ -99,6 +118,10 @@ class HostPrerequisiteBackend(Protocol):
 
     def install_dokploy_cli(self) -> None: ...
 
+    def cf_cli_ready(self) -> bool: ...
+
+    def install_cf_cli(self) -> None: ...
+
 
 class UbuntuAptHostPrerequisiteBackend:
     """Default subprocess-backed prerequisite detector for Ubuntu 24.04 hosts."""
@@ -109,6 +132,10 @@ class UbuntuAptHostPrerequisiteBackend:
             "git": _optional_bool(values, "HOST_PREREQ_GIT_INSTALLED"),
             "curl": _optional_bool(values, "HOST_PREREQ_CURL_INSTALLED"),
             "ca-certificates": _optional_bool(values, "HOST_PREREQ_CA_CERTIFICATES_INSTALLED"),
+            "fail2ban": _optional_bool(values, "HOST_PREREQ_FAIL2BAN_INSTALLED"),
+            "unattended-upgrades": _optional_bool(
+                values, "HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"
+            ),
         }
         self._forced_docker_installed = _optional_bool(values, "HOST_PREREQ_DOCKER_INSTALLED")
         if self._forced_docker_installed is None:
@@ -118,6 +145,7 @@ class UbuntuAptHostPrerequisiteBackend:
         if self._forced_docker_installed is None:
             self._forced_docker_installed = _optional_bool(values, "HOST_DOCKER_INSTALLED")
         self._forced_dokploy_cli = _optional_bool(values, "HOST_PREREQ_DOKPLOY_CLI_READY")
+        self._forced_cf_cli = _optional_bool(values, "HOST_PREREQ_CF_CLI_READY")
         self._forced_docker_daemon = _optional_bool(values, "HOST_PREREQ_DOCKER_DAEMON_REACHABLE")
         if self._forced_docker_daemon is None:
             self._forced_docker_daemon = _optional_bool(values, "HOST_DOCKER_DAEMON_REACHABLE")
@@ -155,6 +183,72 @@ class UbuntuAptHostPrerequisiteBackend:
         self._run_privileged_command(
             ("npm", "install", "-g", f"@dokploy/cli@{DOKPLOY_CLI_VERSION}"),
             failure_detail=f"installing @dokploy/cli@{DOKPLOY_CLI_VERSION} globally",
+        )
+
+    def cf_cli_ready(self) -> bool:
+        if self._forced_cf_cli is not None:
+            return self._forced_cf_cli
+        cf_binary = shutil.which("cf")
+        if cf_binary is None:
+            return False
+        # A too-old Node makes the launcher itself exit non-zero, so one
+        # version probe covers presence and floor together.
+        result = subprocess.run(
+            [cf_binary, "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return result.returncode == 0
+
+    def install_cf_cli(self) -> None:
+        """Install the pinned cf global (ADR 0029), growing Node 22 when needed.
+
+        The npm package refuses Node below 22.23; noble's apt nodejs is 18.19,
+        so when the host's Node floor is not met the lane bootstraps the
+        NodeSource node-22 deb first (it ships npm too).
+        """
+        if _node_major() < CF_CLI_MIN_NODE_MAJOR:
+            self.bootstrap_nodesource_node()
+        self._run_privileged_command(
+            ("npm", "install", "-g", f"cf@{CF_CLI_VERSION}"),
+            failure_detail=f"installing cf@{CF_CLI_VERSION} globally",
+        )
+
+    def bootstrap_nodesource_node(self) -> None:
+        """Install the NodeSource node-22 deb (npm included) for the cf CLI floor.
+
+        The NodeSource key ships ASCII-armored (verified 2026-12-13: armor
+        head, release fingerprint 0FA5ECC8C0CA58863C0AC5867E955B26), so noble's
+        apt consumes it directly as ``signed-by`` — the same no-gpg lane as the
+        Docker repository below.
+        """
+        self._run_privileged_command(
+            ("install", "-m", "0755", "-d", "/etc/apt/keyrings"),
+            failure_detail="creating /etc/apt/keyrings for the NodeSource apt repository",
+        )
+        self._run_privileged_command(
+            ("curl", "-fsSL", NODESOURCE_GPG_URL, "-o", NODESOURCE_GPG_KEYRING_PATH),
+            failure_detail="downloading the NodeSource apt repository signing key",
+        )
+        self._run_privileged_command(
+            ("chmod", "a+r", NODESOURCE_GPG_KEYRING_PATH),
+            failure_detail="setting NodeSource apt repository key permissions",
+        )
+        self._run_privileged_command(
+            ("tee", NODESOURCE_APT_SOURCE_PATH),
+            failure_detail="writing the NodeSource apt repository source list",
+            input_text=_nodesource_apt_source_line() + "\n",
+        )
+        self._run_privileged_command(
+            _apt_get_command("update"),
+            failure_detail=(
+                "refreshing apt package indexes after configuring the NodeSource repository"
+            ),
+        )
+        self._run_privileged_command(
+            _apt_get_command("install", "-y", "nodejs"),
+            failure_detail="installing the NodeSource nodejs package (npm included)",
         )
 
     def docker_daemon_reachable(self) -> bool:
@@ -276,7 +370,7 @@ def assess_host_prerequisites(
 
     checks = [os_check]
     missing_packages: list[str] = []
-    for package_name in UBUNTU_BASELINE_PACKAGES:
+    for package_name in (*UBUNTU_BASELINE_PACKAGES, *HOST_CAGE_APT_PACKAGES):
         package_check = _package_check(package_name, backend)
         checks.append(package_check)
         if package_check.status == "fail":
@@ -294,6 +388,20 @@ def assess_host_prerequisites(
             ),
         )
     )
+    cf_cli_ready = backend.cf_cli_ready()
+    checks.append(
+        HostPrerequisiteCheck(
+            name="cf_cli",
+            status="pass" if cf_cli_ready else "fail",
+            detail=(
+                "official Cloudflare CLI available"
+                if cf_cli_ready
+                else "official Cloudflare CLI not installed; remediation installs the"
+                f" pinned cf@{CF_CLI_VERSION} global (NodeSource node-22 when the"
+                " host's Node is below the package floor)"
+            ),
+        )
+    )
 
     docker_cli_check = _docker_cli_check(host_facts)
     checks.append(docker_cli_check)
@@ -306,6 +414,7 @@ def assess_host_prerequisites(
         and not docker_bootstrap_required
         and docker_daemon_check.status == "pass"
         and cli_ready
+        and cf_cli_ready
     ):
         return HostPrerequisiteResult(
             outcome="noop",
@@ -332,7 +441,13 @@ def assess_host_prerequisites(
             "The official dokploy CLI (ADR 0027) will be installed via nodejs+npm and the"
             " pinned @dokploy/cli global."
         )
-    if not cli_ready:
+    if not cf_cli_ready:
+        notes.append(
+            "The official Cloudflare CLI (ADR 0029) will be installed as the pinned"
+            f" cf@{CF_CLI_VERSION} global, via the NodeSource node-22 repository when the"
+            " host's Node is below the package floor."
+        )
+    if not cli_ready or not cf_cli_ready:
         missing_packages = [*missing_packages, *(
             pkg for pkg in DOKPLOY_CLI_APT_PACKAGES if pkg not in missing_packages
         )]
@@ -340,6 +455,7 @@ def assess_host_prerequisites(
         missing_packages=tuple(missing_packages),
         docker_bootstrap_required=docker_bootstrap_required,
         docker_daemon_unreachable=docker_daemon_check.status == "fail",
+        cf_cli_missing=not cf_cli_ready,
     )
 
     return HostPrerequisiteResult(
@@ -368,6 +484,8 @@ def remediate_host_prerequisites(
         backend.ensure_docker_daemon()
     if any(check.name == "dokploy_cli" and check.status == "fail" for check in assessment.checks):
         backend.install_dokploy_cli()
+    if any(check.name == "cf_cli" and check.status == "fail" for check in assessment.checks):
+        backend.install_cf_cli()
 
 
 def _os_support_check(host_facts: HostFacts) -> HostPrerequisiteCheck:
@@ -450,6 +568,7 @@ def _build_install_command(
     missing_packages: tuple[str, ...],
     docker_bootstrap_required: bool,
     docker_daemon_unreachable: bool,
+    cf_cli_missing: bool = False,
 ) -> str | None:
     commands: list[str] = []
     if missing_packages:
@@ -466,6 +585,22 @@ def _build_install_command(
                 ),
                 "sudo apt-get update",
                 f"sudo apt-get install -y {' '.join(DOCKER_APT_PACKAGES)}",
+            ]
+        )
+    if cf_cli_missing:
+        commands.extend(
+            [
+                "sudo install -m 0755 -d /etc/apt/keyrings",
+                f"sudo curl -fsSL {NODESOURCE_GPG_URL} -o {NODESOURCE_GPG_KEYRING_PATH}",
+                f"sudo chmod a+r {NODESOURCE_GPG_KEYRING_PATH}",
+                (
+                    "sudo tee "
+                    f"{NODESOURCE_APT_SOURCE_PATH} >/dev/null <<'EOF'"
+                    f"\n{_nodesource_apt_source_line()}\nEOF"
+                ),
+                "sudo apt-get update",
+                "sudo apt-get install -y nodejs",
+                f"sudo npm install -g cf@{CF_CLI_VERSION}",
             ]
         )
     if docker_daemon_unreachable:
@@ -490,6 +625,35 @@ def _docker_apt_source_line() -> str:
         f"signed-by={DOCKER_APT_GPG_KEYRING_PATH}] "
         f"{DOCKER_APT_REPOSITORY_URL} {DOCKER_APT_SUPPORTED_CODENAME} stable"
     )
+
+
+def _nodesource_apt_source_line() -> str:
+    return (
+        f"deb [arch={_docker_apt_architecture()} "
+        f"signed-by={NODESOURCE_GPG_KEYRING_PATH}] "
+        f"{NODESOURCE_REPO_URL} nodistro main"
+    )
+
+
+def _node_major() -> int:
+    """Major of the host's Node (0 when absent) — the cf CLI floor probe."""
+    node_binary = shutil.which("node")
+    if node_binary is None:
+        return 0
+    result = subprocess.run(
+        [node_binary, "--version"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    raw = result.stdout.strip()
+    if result.returncode != 0 or not raw.startswith("v"):
+        return 0
+    head, _, _ = raw[1:].partition(".")
+    try:
+        return int(head)
+    except ValueError:
+        return 0
 
 
 def _docker_apt_architecture() -> str:

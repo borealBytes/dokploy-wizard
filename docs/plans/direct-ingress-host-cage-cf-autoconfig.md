@@ -193,7 +193,7 @@ packets bypass UFW's INPUT chains entirely
 | # | Step | Gate |
 |---|---|---|
 | B1 ✅ | ADR-0029 lands (supersedes 0002; closes 0023; cites no-Access); scrub the "UFW blocks host→overlay" comments (coder/filex/gitea) — UFW is inactive on the box today | doc review + grep (done 2026-12-13, receipt below) |
-| B2 | host_prereqs: pinned cf binary (digest, ADR-0005), `CF_SEND_TELEMETRY=false` env, fail2ban + unattended-upgrades install | package state |
+| B2 ✅ | host_prereqs: fail2ban + unattended-upgrades install; cf CLI lane (npm-only reality — see the B2 note below — `CF_SEND_TELEMETRY=false` moves to the B5 call site) | package state (done 2026-12-13, gates green) |
 | B3 | The cage: Contabo-console precondition → daemon.json posture → `ufw allow 22/tcp` + limit + tailscale → `ufw --force enable` → allow 80,443 → DOCKER-USER rules (drop-3000-always; conntrack-scoped 80/443 except ACME) → fail2ban jails as above → **live swarm-ingress ban proof** | config renders + off-box sweep (panel gone, doors up) |
 | B4 | Ingress recut: delete cloudflared pack + tunnel API lane; Access lane deleted; DNS → `cf dns records` A-records grey (upsert by name); acme email + staging-CA-for-cutover patch via `settings update-traefik-config`; native redirect entrypoint replaces edge_https drop-in; forwardedHeaders trust stripped; accessLog lane of our own | all hostnames serve real LE certs on :443; staging receipt |
 | B5 | Auto-config bootstrap: install-step `cf auth login --device --no-browser` (unset env token first!) → zone/account discovery (`cf zones list --name <domain>`, `cf accounts list`) → mint `cfat_` `{stack}-wizard` zone-scoped token (permission-groups UUIDs listed live at bootstrap) → state dir `cloudflare/token` 0600 + `config.json` + ledger row `account:{id}:api-token:{stack}-wizard`; token verify guard on every pass; rotate-on-stale; uninstall deletes | fresh install with ONLY ROOT_DOMAIN + device pin; second pass no-ops |
@@ -212,6 +212,25 @@ packets bypass UFW's INPUT chains entirely
 - Whether the wizard-minted token ALSO gets Zero Trust read for the
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
+
+## B2 executed (2026-12-13): the cf lane is an npm lane
+
+Measured at implementation: `cf` is distributed ONLY as the npm package
+(the GitHub release publishes zero assets), engines
+`^22.23.0 || ^24.22.0 || ^26.12.0` — noble's apt nodejs (18.19) is below the
+floor. host_prereqs now ships a `cf_cli` check + `install_cf_cli`: NodeSource
+`node_22.x` repo when the host's node is too old (ASCII-armored key at
+`/etc/apt/keyrings/nodesource.asc`, fingerprint
+0FA5ECC8C0CA58863C0AC5867E955B26, consumed by apt `signed-by` without gpg —
+same as the Docker lane), then `npm install -g cf@1.1.0`. Cage packages
+(`HOST_CAGE_APT_PACKAGES`): fail2ban, unattended-upgrades, forced via
+`HOST_PREREQ_FAIL2BAN_INSTALLED` / `HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED`
+in tests. Verb shapes re-verified at 1.1.0: stable vs the beta.28 audit;
+`auth login --force` beats the logged-in no-op trap; `dns records
+bulk-apply` exists (batch-upsert candidate for B4). Tests got an autouse
+conftest guard (HOST_PREREQ_* default true under setdefault — a test's own
+false pin still wins) so install-flow tests never touch the dev box's apt
+again.
 
 ## B1 executed (2026-12-13)
 

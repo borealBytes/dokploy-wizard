@@ -37,7 +37,13 @@ def test_fresh_ubuntu_install_bootstraps_docker_before_dokploy_bootstrap(
 
     class FakeHostPrereqBackend:
         def package_installed(self, package_name: str) -> bool:
-            return package_name in {"git", "curl", "ca-certificates"}
+            return package_name in {
+                "git",
+                "curl",
+                "ca-certificates",
+                "fail2ban",
+                "unattended-upgrades",
+            }
 
         def docker_daemon_reachable(self) -> bool:
             return False
@@ -52,6 +58,12 @@ def test_fresh_ubuntu_install_bootstraps_docker_before_dokploy_bootstrap(
             return True
 
         def install_dokploy_cli(self) -> None:
+            return None
+
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
             return None
 
         def ensure_docker_daemon(self) -> None:
@@ -106,7 +118,13 @@ def test_fresh_ubuntu_install_reports_actionable_privilege_failure_during_bootst
 
     class FakeHostPrereqBackend:
         def package_installed(self, package_name: str) -> bool:
-            return package_name in {"git", "curl", "ca-certificates"}
+            return package_name in {
+                "git",
+                "curl",
+                "ca-certificates",
+                "fail2ban",
+                "unattended-upgrades",
+            }
 
         def docker_daemon_reachable(self) -> bool:
             return False
@@ -121,6 +139,12 @@ def test_fresh_ubuntu_install_reports_actionable_privilege_failure_during_bootst
             return True
 
         def install_dokploy_cli(self) -> None:
+            return None
+
+        def cf_cli_ready(self) -> bool:
+            return True
+
+        def install_cf_cli(self) -> None:
             return None
 
         def ensure_docker_daemon(self) -> None:
