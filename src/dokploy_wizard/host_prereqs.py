@@ -15,6 +15,7 @@ from typing import Literal, Protocol
 from dokploy_wizard.host_cage import (
     CAGE_CHECK_NAME,
     DOCKER_DAEMON_JSON_PATH,
+    TRAEFIK_ACCESS_LOG_PATH,
     assess_host_cage,
     cage_files,
     docker_user_drop_rule,
@@ -383,6 +384,22 @@ class UbuntuAptHostPrerequisiteBackend:
         self._run_privileged_command(
             ("install", "-m", "0755", "-d", "/var/log/dokploy-wizard"),
             failure_detail="creating the wizard log directory",
+        )
+        # fail2ban tails the access log from day one; the directory is
+        # root-owned, so the file must exist group-readable to the fail2ban
+        # user before the jail starts (Traefik appends as root once B4 wires
+        # the accessLog lane; logrotate recreates with the same identity).
+        self._run_privileged_command(
+            ("touch", TRAEFIK_ACCESS_LOG_PATH),
+            failure_detail="creating the edge access log",
+        )
+        self._run_privileged_command(
+            ("chown", "root:fail2ban", TRAEFIK_ACCESS_LOG_PATH),
+            failure_detail="setting the edge access log ownership",
+        )
+        self._run_privileged_command(
+            ("chmod", "0664", TRAEFIK_ACCESS_LOG_PATH),
+            failure_detail="setting the edge access log mode",
         )
         for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled):
             self._write_cage_file(cage_file.path, cage_file.mode, cage_file.content)
