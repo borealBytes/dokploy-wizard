@@ -61,7 +61,6 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
             "HEADSCALE_OIDC_SCOPE",
             "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED",
             "HEADSCALE_OIDC_PKCE_ENABLED",
-            "HEADSCALE_OIDC_ALLOWED_DOMAINS",
         ),
         mutable_resource_keys=(),
         enabled_features=("headscale",),

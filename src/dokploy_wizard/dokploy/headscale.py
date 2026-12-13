@@ -396,6 +396,18 @@ def _render_compose_file(
         f"      HEADSCALE_ADMIN_API_KEY: \"{_required_placeholder(admin_env)}\"\n"
         f"      HEADSCALE_NOISE_PRIVATE_KEY: \"{_required_placeholder(noise_env)}\"\n"
         + oidc_lines +
+        # Plain HTTP/1.1 proxying is load-bearing here, not incidental
+        # (measured 2026-12-13, defect ten): the TS2021 Noise handshake is an
+        # HTTP/1.1 upgrade POST, Traefik passes it with the default scheme
+        # (forcing --http1.1 got the Upgrade header to the handler; the h2
+        # path loses it — RFC 9113 forbids connection-specific fields — so a
+        # loadbalancer.server.scheme=h2c label would BREAK node login, not
+        # fix it; it also can't help DERP, which is Tailscale's public map on
+        # this box, HEADSCALE_DERP_URLS above). What does kill TS2021 is any
+        # Cloudflare proxy/tunnel hop (pinned reverse-proxy doc + juanfont/
+        # headscale#1468), which is why the pack's node login only works after
+        # ADR 0029's grey-cloud cutover: DNS-only A here, Traefik on :443,
+        # no CF hop.
         "    labels:\n"
         '      traefik.enable: "true"\n'
         f'      traefik.http.routers.{service_name}.entrypoints: "websecure"\n'

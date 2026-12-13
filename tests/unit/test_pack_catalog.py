@@ -73,7 +73,6 @@ def test_catalog_exposes_expected_pack_metadata() -> None:
         "HEADSCALE_OIDC_SCOPE",
         "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED",
         "HEADSCALE_OIDC_PKCE_ENABLED",
-        "HEADSCALE_OIDC_ALLOWED_DOMAINS",
     )
     # The slot system is gone: no surviving pack occupies a mutual-exclusion slot.
     assert all(pack.slot is None for pack in iter_pack_catalog())

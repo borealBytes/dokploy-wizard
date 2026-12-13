@@ -683,9 +683,10 @@ def test_headscale_compose_bakes_the_casdoor_block() -> None:
     # block renders as plain env lines except the secret pair, which rides
     # the neutral payload names (compose text is a public artifact). The key
     # set is the REAL viper surface at the v0.29.8 pin — scope singular,
-    # email-verified relaxed (casdoor#2568), PKCE on, front-door gate =
-    # allowed_domains. (server_url is the base env's own line, not duplicated
-    # here.)
+    # email-verified relaxed (casdoor#2568), PKCE on, and no allowed_domains
+    # (defect eleven: the allowlist 401'd the stack admin's real email
+    # domain; casdoor login is the gate). (server_url is the base env's own
+    # line, not duplicated here.)
     rendered_compose = _render_compose_file(
         "wizard-stack-headscale",
         "headscale.example.com",
@@ -700,7 +701,6 @@ def test_headscale_compose_bakes_the_casdoor_block() -> None:
             "HEADSCALE_OIDC_SCOPE": "openid profile email",
             "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED": "false",
             "HEADSCALE_OIDC_PKCE_ENABLED": "true",
-            "HEADSCALE_OIDC_ALLOWED_DOMAINS": "example.com",
         },
     )
     rendered = rendered_compose.compose_file
@@ -708,7 +708,9 @@ def test_headscale_compose_bakes_the_casdoor_block() -> None:
     assert 'HEADSCALE_OIDC_ISSUER: "https://auth.example.com"' in rendered
     assert 'HEADSCALE_OIDC_SCOPE: "openid profile email"' in rendered
     assert 'HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED: "false"' in rendered
-    assert 'HEADSCALE_OIDC_ALLOWED_DOMAINS: "example.com"' in rendered
+    # The deleted gate stays deleted: a stale env file or hand-edited value
+    # must not resurrect the allowlist through the render lane.
+    assert "HEADSCALE_OIDC_ALLOWED_DOMAINS" not in rendered
     assert "HEADSCALE_SERVER_URL: https://headscale.example.com" in rendered
     # The pair never appears verbatim in compose text; both compose lines
     # interpolate from the placeholder and the spec carries the value.

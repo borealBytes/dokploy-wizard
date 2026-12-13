@@ -1431,3 +1431,58 @@ reconciler re-provisions it correct. Doctrine: a per-pack symptom can
 have a shared-core root cause — chase the crash to the deepest layer
 before deciding where the fix lives, and never let a creation-time
 constraint ride on a cluster default.
+
+Roster-10..12 addendum (2026-12-13) — the doors proved, and defect ten.
+Matrix closed first: container healthy, `/_matrix/client/versions` 200
+through the edge, the login document advertises `m.login.sso →
+oidc-casdoor`, and the spec route
+`/_matrix/client/v3/login/sso/redirect?redirectUrl=…&provider=oidc-casdoor`
+302s to Casdoor carrying the wizard client, the registered callback, PKCE
+S256 and a nonce (our invented `/_synapse/client/oidc/auth` 404s — the
+products answer to their own documented shapes, and only those). Moodle
+proved the same way on its REAL hostname (moodle.<domain>): issuer row
+enabled with the login label, auth stack `email,oauth2`,
+`showloginform=0`, the button rendered — days of "never installed" were a
+wrong-hostname probe.
+
+Defect ten (headscale node login) root-caused with pinned source and a
+throwaway tailscale node: the Noise handshake is an HTTP/1.1 upgrade POST,
+and the hop that kills it is CLOUDFLARE, not Traefik. Every `POST /ts2021`
+arriving through the proxied record 500'd with noise.go's "no upgrade
+header" warning; forced HTTP/1.1 to the same Traefik, headscale answered at
+the noise layer (400 on the deliberately-malformed body — the header
+arrived), while an ALPN-h2 hop reproduces the 500 (HTTP/2 forbids the
+Upgrade field; traefik/traefik#12609 open). The pinned community doc says
+the same about Cloudflare Proxy AND Tunnel outright (issue 1468), so the
+pack's node login CANNOT work while its hostname is proxied — grey DNS-only
+(ADR 0029) is the product fix, not a label. Two traps died with the
+measurement: a `loadbalancer.server.scheme=h2c` label is exactly backwards
+for this pack (it strips the header at the backend hop), and the embedded
+DERP server is not even on — the pack ships Tailscale's public DERP map, so
+no udp/3478 obligation exists.
+
+Defect eleven (same walk, one layer deeper): the callback 401'd "authenticated
+principal does not match any allowed domain" — `oidc.allowed_domains` pinned
+to the zone domain locks out every casdoor principal whose real email lives
+elsewhere, and the stack admin's casdoor row carries their work address.
+Casdoor login (org membership) IS the front door; the allowlist re-checked
+it with a weaker key and stranded the only admin, so the env is gone from
+the render (tests pin its absence, stale state included).
+
+The walk doubled as the ADR 0029 rehearsal, and it paid: with the headscale
+record proxied, every wizard hostname sat in Let's Encrypt's
+authorization-failure 429 backoff (the ACME challenge cannot traverse the
+Cloudflare hop; Traefik's default resolver had been trying since import —
+every "self-signed edge" curl receipt tonight was the TRAEFIK DEFAULT CERT,
+no LE cert had EVER issued); one grey A record + `docker restart
+dokploy-traefik` later, Let's Encrypt issued within minutes — the
+grey-cloud cutover IS the cert fix, measured on the box. The tailscale
+node's control-key fetch aborts x509 on the default cert even though its
+Noise dial demotes cert errors to a log line, so the direct edge needs the
+real certificate the grey record makes possible. Recorded shape of the
+v0.29.8 flow for the playbook: GET `/register/<authID>` 302s to the
+provider carrying `state_<state[:6]>` and `nonce_<nonce[:6]>` cookies
+(Path=/oidc/callback, Secure, SameSite=Lax); the callback consumes both and
+lands on the node-confirmation interstitial. Scanners reached the grey
+hostname within seconds of the swap. cf-CLI lesson for the B5 lane:
+`cf dns records list --name` needs the FQDN, not the label.

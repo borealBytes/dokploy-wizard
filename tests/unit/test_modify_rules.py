@@ -776,7 +776,6 @@ def test_modify_uses_explicit_pack_mutable_env_contract() -> None:
         "GITEA__service__ENABLE_PASSKEY_AUTHENTICATION",
         "GITEA__service__ENABLE_PASSWORD_SIGNIN_FORM",
         # ADR 0020 roster addendum (2026-12-12): the Headscale OIDC block.
-        "HEADSCALE_OIDC_ALLOWED_DOMAINS",
         "HEADSCALE_OIDC_CLIENT_ID",
         "HEADSCALE_OIDC_CLIENT_SECRET",
         "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED",

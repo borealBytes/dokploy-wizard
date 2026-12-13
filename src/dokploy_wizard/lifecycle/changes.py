@@ -294,7 +294,6 @@ _HEADSCALE_FEDERATED_ENV_KEYS = {
     "HEADSCALE_OIDC_SCOPE",
     "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED",
     "HEADSCALE_OIDC_PKCE_ENABLED",
-    "HEADSCALE_OIDC_ALLOWED_DOMAINS",
 }
 # Pack phases whose compose carries the Casdoor OIDC flip (ADR 0020 rung F).
 # FileX reads the same seed document, so a reseed recomposes it too. Moodle is

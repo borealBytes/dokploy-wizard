@@ -305,7 +305,13 @@ MATRIX_OIDC_ENV_ORDER: tuple[str, ...] = (
 # oidc.enabled, no map_users_by_claims_claim (users have keyed on iss+sub
 # since 0.15, and the username has come from preferred_username natively),
 # no exceptions list since 0.16, and no disable_regular_user_access ever —
-# the front-door gate is oidc.allowed_domains. email_verified_required
+# no domain allowlist ships: measured 2026-12-13 (defect eleven) that
+# oidc.allowed_domains locks out every principal whose real email lives on
+# another domain — the stack admin's casdoor row carries their work address
+# and the box's own door answered 401 "authenticated principal does not match
+# any allowed domain" on the registration walk. Casdoor login (org membership)
+# is the gate; an email-domain allowlist downstream only re-checks it with a
+# weaker key and can strand the only admin. email_verified_required
 # defaults TRUE and Casdoor only sets emailVerified after a code verification
 # (casdoor#2568), so the door ships it false until the SMTP batch lands.
 # The callback has been /oidc/callback since the feature shipped in 2021 —
@@ -316,7 +322,6 @@ HEADSCALE_OIDC_CLIENT_SECRET_KEY = "HEADSCALE_OIDC_CLIENT_SECRET"
 HEADSCALE_OIDC_SCOPE_KEY = "HEADSCALE_OIDC_SCOPE"
 HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED_KEY = "HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED"
 HEADSCALE_OIDC_PKCE_ENABLED_KEY = "HEADSCALE_OIDC_PKCE_ENABLED"
-HEADSCALE_OIDC_ALLOWED_DOMAINS_KEY = "HEADSCALE_OIDC_ALLOWED_DOMAINS"
 
 HEADSCALE_OIDC_ENV_ORDER: tuple[str, ...] = (
     HEADSCALE_OIDC_ISSUER_KEY,
@@ -325,7 +330,6 @@ HEADSCALE_OIDC_ENV_ORDER: tuple[str, ...] = (
     HEADSCALE_OIDC_SCOPE_KEY,
     HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED_KEY,
     HEADSCALE_OIDC_PKCE_ENABLED_KEY,
-    HEADSCALE_OIDC_ALLOWED_DOMAINS_KEY,
 )
 
 _MATRIX_OIDC_SCOPES = "openid profile email"
@@ -541,12 +545,11 @@ def federated_surface_values(
     headscale = credentials.get("headscale") if "headscale" in enabled_packs else None
     if headscale is not None and headscale_hostname != "":
         # The whole real surface at the v0.29.8 pin (see the constants
-        # comment): issuer enables the provider and the gate for the front
-        # door is the allowed-domains list (viper splits env lists on
-        # whitespace — one domain here, no quoting games). server_url needs
-        # no entry: the pack's base compose env already pins it to the
-        # public hostname, and it anchors the derived /oidc/callback
-        # redirect plus the state-cookie flags.
+        # comment): issuer enables the provider and NO allowed_domains ship
+        # (defect eleven — casdoor login is the gate, not an email-domain
+        # allowlist). server_url needs no entry: the pack's base compose env
+        # already pins it to the public hostname, and it anchors the derived
+        # /oidc/callback redirect plus the state-cookie flags.
         values[HEADSCALE_OIDC_ISSUER_KEY] = f"https://{casdoor_hostname}"
         values[HEADSCALE_OIDC_CLIENT_ID_KEY] = headscale.client_id
         values[HEADSCALE_OIDC_CLIENT_SECRET_KEY] = headscale.client_secret
@@ -558,7 +561,5 @@ def federated_surface_values(
         # Casdoor advertises S256 (measured discovery doc); PKCE-hardened
         # since headscale 0.24.
         values[HEADSCALE_OIDC_PKCE_ENABLED_KEY] = _GITEA_OIDC_TRUE
-        if front_door:
-            values[HEADSCALE_OIDC_ALLOWED_DOMAINS_KEY] = root_domain
 
     return values

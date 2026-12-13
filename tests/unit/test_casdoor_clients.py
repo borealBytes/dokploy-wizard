@@ -190,7 +190,10 @@ def test_front_door_ships_every_surface_together_not_just_the_first(
     assert values["MATRIX_CASDOOR_OIDC_CLIENT_ID"] == "mid"
     assert values["MATRIX_CASDOOR_OIDC_FRONT_DOOR"] == "true"
     assert values["HEADSCALE_OIDC_CLIENT_ID"] == "hid"
-    assert values["HEADSCALE_OIDC_ALLOWED_DOMAINS"] == "example.com"
+    # Defect eleven (measured 2026-12-13): the allowlist 401'd principals on
+    # external email domains — casdoor login is the gate, so no allow-list env
+    # renders for headscale on ANY flag combination.
+    assert "HEADSCALE_OIDC_ALLOWED_DOMAINS" not in values
 
 
 def test_front_door_flag_swaps_the_form_hide_keys(tmp_path: Path) -> None:
@@ -312,9 +315,11 @@ def test_matrix_and_headscale_surfaces_render_only_with_their_pack_and_hostname(
         headscale_hostname="headscale.example.com",
         front_door=True,
     )
-    # No disable_regular_user_access exists in headscale; the gate is the
-    # allowed-domains list on the root domain.
-    assert headscale_door["HEADSCALE_OIDC_ALLOWED_DOMAINS"] == "example.com"
+    # No disable_regular_user_access exists in headscale either: with the
+    # allowed-domains list deleted (defect eleven) the casdoor session itself
+    # is the front door, and headscale offers no local-password lane to weld
+    # off — OIDC is its only login surface.
+    assert "HEADSCALE_OIDC_ALLOWED_DOMAINS" not in headscale_door
 
 
 def test_credentials_pass_through_verbatim_under_server_wins(tmp_path: Path) -> None:

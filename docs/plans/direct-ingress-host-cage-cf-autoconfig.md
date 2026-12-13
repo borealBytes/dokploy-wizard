@@ -92,6 +92,13 @@ packets bypass UFW's INPUT chains entirely
   credentials; `CF_SEND_TELEMETRY=false` for the box; errors are box-drawn
   on stderr, exit 1.
 - Limits: 1200 req/5min per token; 500 account tokens/account.
+- The records-list `--name` filter matches the FQDN, not the label
+  (`--name headscale` → count 0; `--name headscale.openmerge.me` → the row).
+- A stack hostname that must proxy an HTTP/1.1 upgrade (headscale's TS2021)
+  must be DNS-only: Cloudflare Proxy AND Tunnel drop it (pinned headscale
+  reverse-proxy doc + juanfont/headscale#1468; reproduced 2026-12-13 as a
+  500 on POST /ts2021 through the tunnel, 400-noise-layer on forced h1
+  direct to Traefik).
 
 ## Dokploy facts (docs.dokploy.com + CLI v0.30.7 openapi enumeration)
 
@@ -205,3 +212,25 @@ packets bypass UFW's INPUT chains entirely
 - Whether the wizard-minted token ALSO gets Zero Trust read for the
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
+
+## Rehearsal receipts (2026-12-13, one record on the reference box)
+
+Executing a slice of B4 early as the headscale proof required it:
+`headscale.<root>` was deleted as a proxied CNAME → stack
+`<uuid>.cfargotunnel.com` (row id captured before deletion) and recreated
+as a grey A → box IPv4, via `cf dns records delete --force` +
+`--body '{"type":"A","name":"headscale","content":"<ip>","proxied":false}'`.
+Consequences measured, in order: Let's Encrypt's authorization-failure 429
+backoff (all wizard hostnames had been failing HTTP-01 THROUGH the proxy —
+every "self-signed edge" receipt pre-this-night was the TRAEFIK DEFAULT
+CERT; no LE cert had ever issued) expired within minutes, `docker restart
+dokploy-traefik` reset Traefik's own backoff, and the box minted its first
+real certificate (issuer Let's Encrypt) inside the poll loop. The headscale
+tailscale node then completed the Noise handshake on the direct edge —
+first node-login attempt in the feature's history to reach headscale's
+router at all. Scanners (`/.git/config`, `/graphql`, jira/maven probes) hit
+the grey hostname within seconds — the B3 cage is not theoretical. The
+record stays grey (headscale's control plane REQUIRES it); every other
+wizard hostname keeps its tunnel CNAME until B4 flips them in the planner
+lane, at which point this rehearsal record converges to the same shape the
+planner ships.
