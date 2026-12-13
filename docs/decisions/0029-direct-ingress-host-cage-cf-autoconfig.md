@@ -178,3 +178,39 @@ compose task exited clean and did NOT auto-start with
 `unless-stopped` after the crash-sequence, so the networking phase's
 connector reconciliation (which the next modify runs) is the recovery
 lane, proven by re-roll below.
+
+## Addendum (2026-12-13, B3 CLOSED): the cage is live on the reference box
+
+Rollout receipts, all measured after the corrected renderer shipped
+(live-restore false, edge allows before daemon surgery, numeric mode
+compare):
+
+- **convergence**: modify pass N reports `host_cage: applied` with zero
+  residual drift; pass N+1 reports `noop` — the lane is idempotent on a
+  live box, not just in tests. Three rollout bugs were caught and fixed
+  en route (swarm/live-restore incompatibility, allow-ordering strand,
+  mode-compare false negative + logrotate escape litter).
+- **off-box sweep**: panel edge 200 through Traefik; raw `:3000` 000
+  (the DOCKER-USER drop holds from the internet); grey host 200 on the
+  box's own LE cert era ahead of B4; proxied host 302 as usual.
+- **live ban-path proof**: a temporary
+  `iptables -I DOCKER-USER -s <laptop>/32 -j DROP` killed off-box :443
+  (000) and removing it restored service (404 = Traefik no-Host default)
+  — this is the chain the traefik jail bans into, proven carrying real
+  traffic end to end.
+- **sshd jail live evidence, zero staging**: within ~30 minutes of the
+  jail going up it had banned 8 real brute-force IPs (3 current) — the
+  journalmatch fix works against noble's sshd-session on a production
+  box, not just the test render.
+- **ufw receipt**: exactly ten rules in ladder order (limit 22,
+  tailscale0, 80/443 tcp, 443 udp, v6 twins); no manual rules rode in.
+
+Defect candidate filed for the reconciler lane (not cage scope): compose
+tasks killed by a dockerd restart-flap exited clean and did NOT
+auto-start under `unless-stopped` after the crash-sequence (measured on
+shared-postgres, shared-postfix, cloudflared — the whole cascade below
+them restarted only by hand). The wizard failed LOUDLY (ADR 0006), which
+is right, but the shared-core reconciler could `docker start`
+ledger-owned exited containers instead of only asserting existence;
+candidate until a daemon upgrade reproduces it (first boot under the new
+posture may simply not have replayed auto-restart).

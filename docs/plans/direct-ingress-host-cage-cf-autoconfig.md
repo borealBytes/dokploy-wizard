@@ -213,6 +213,19 @@ packets bypass UFW's INPUT chains entirely
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
 
+## B3 CLOSED (2026-12-13): cage live on the reference box
+
+Rollout completed through passes 4-7 (three fixed bugs: swarm cannot boot
+live-restore true; edge allows moved before daemon surgery; numeric mode
+compare + literal Go template). Final receipts: modify reports
+`host_cage: applied` then `noop` on the next pass; off-box sweep shows
+panel 200 / raw :3000 000 / grey 200; the DOCKER-USER ban path proven
+live with a temp drop of the laptop IP; the sshd jail banned 8 real
+brute-force IPs unasked; `ufw status numbered` matches the ladder order
+exactly. The traefik jail stays dark until B4 fills its logpath.
+Recovery receipts and the compose-container non-autostart defect
+candidate are in the ADR addendum.
+
 ## B3 code landed (2026-12-13); rollout pending
 
 `src/dokploy_wizard/host_cage.py` (renders + Protocol + assess) and the
