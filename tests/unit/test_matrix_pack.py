@@ -789,6 +789,21 @@ def test_dokploy_matrix_compose_generates_static_config_on_first_start() -> None
     assert "command: >-" not in rendered
     cmd_lines = [ln for ln in rendered.splitlines() if ln.startswith("    command:")]
     assert len(cmd_lines) == 1 and cmd_lines[0].startswith('    command: ["')
+    # Roster-8 box receipts: the slim image has NO wget (healthcheck died
+    # 127), and the pre-door render joined no shared overlay (psycopg2
+    # could not translate the host). The lane now mirrors the gitea join.
+    assert "wget" not in rendered
+    assert "python3" in rendered and "_matrix/client/versions" in rendered
+    # Edge route (defect eight): matrix's render never carried traefik
+    # labels; the headscale render is the pattern of record.
+    assert 'traefik.http.routers.wizard-stack-matrix.rule: "Host(`matrix.example.com`)"' in rendered
+    assert 'traefik.http.services.wizard-stack-matrix.loadbalancer.server.port: "8008"' in rendered
+    assert 'traefik.http.routers.wizard-stack-matrix.entrypoints: "websecure"' in rendered
+    assert "    networks:\n      - default\n      - dokploy-network\n      - shared\n" in rendered
+    assert (
+        "networks:\n  dokploy-network:\n    external: true\n"
+        "  shared:\n    external: true\n    name: wizard-stack-shared\n"
+    ) in rendered
     assert "SYNAPSE_CONFIG_PATH: /data/homeserver.yaml" in rendered
     assert (
         'SYNAPSE_REGISTRATION_SHARED_SECRET: '
@@ -802,9 +817,13 @@ def test_dokploy_matrix_compose_generates_static_config_on_first_start() -> None
     )
 
 
-def test_dokploy_matrix_health_prefers_local_container_state(
+def test_dokploy_matrix_health_requires_healthy_not_merely_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Roster-8 box receipts (defect eight): the phase gate passed on the
+    # crash-loop's Up blips. An UP container is not enough; the verdict is
+    # the served endpoint or Docker's HEALTHY status.
+
     desired_state = resolve_desired_state(
         RawEnvInput(
             format_version=1,
@@ -836,9 +855,10 @@ def test_dokploy_matrix_health_prefers_local_container_state(
         client=FakeDokployApiClient(),
     )
     monkeypatch.setattr(
-        "dokploy_wizard.dokploy.matrix._docker_container_is_up",
+        "dokploy_wizard.dokploy.matrix._docker_container_is_healthy",
         lambda compose_name: compose_name == "wizard-stack-matrix",
     )
+    monkeypatch.setattr("dokploy_wizard.dokploy.matrix._http_health_check", lambda url: False)
 
     assert (
         backend.check_health(
@@ -850,6 +870,36 @@ def test_dokploy_matrix_health_prefers_local_container_state(
         )
         is True
     )
+
+
+def test_dokploy_matrix_health_gate_fails_blips_and_gives_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Up (health: starting) is the crash-loop's blip state: neither helper
+    # may read it as success, and the grace window must actually end.
+    from dokploy_wizard.dokploy.matrix import (
+        _docker_container_is_healthy,
+        _docker_container_is_up,
+    )
+
+    class _PsResult:
+        returncode = 0
+        stdout = "wizard-stack-matrix-abc\tUp 3 seconds (health: starting)\n"
+
+    monkeypatch.setattr(
+        "dokploy_wizard.dokploy.matrix.subprocess.run", lambda *a, **k: _PsResult()
+    )
+    assert _docker_container_is_healthy("wizard-stack-matrix") is False
+    assert _docker_container_is_up("wizard-stack-matrix") is True
+
+    class _HealthyResult:
+        returncode = 0
+        stdout = "wizard-stack-matrix-abc\tUp 2 minutes (healthy)\n"
+
+    monkeypatch.setattr(
+        "dokploy_wizard.dokploy.matrix.subprocess.run", lambda *a, **k: _HealthyResult()
+    )
+    assert _docker_container_is_healthy("wizard-stack-matrix") is True
 
 
 def test_dokploy_matrix_backend_skips_redeploy_when_hash_matches_and_container_is_up(

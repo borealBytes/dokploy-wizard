@@ -7,7 +7,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Protocol
+from typing import Callable, Mapping, Protocol
 
 from dokploy_wizard.casdoor.clients import (
     MATRIX_FRONT_DOOR_KEY,
@@ -212,37 +212,21 @@ class DokployMatrixBackend:
         )
 
     def check_health(self, *, service: MatrixResourceRecord, url: str) -> bool:
-        if _docker_container_is_up(self._compose_name):
-            return True
-        if self._compose_status_reached(service.resource_id, allowed_statuses={"done"}):
-            if _docker_container_is_up(self._compose_name):
+        # Box-measured (roster-8, defect eight): the old fast path passed on
+        # the crash-loop's Up blips — a container flips Up (health:
+        # starting) between restart attempts and the phase called that
+        # healthy while Synapse was dying on a config error. Gate on the
+        # served endpoint or Docker's own HEALTHY verdict, with a first-
+        # boot grace (Synapse runs real schema preparation before it
+        # binds), and no container-existence shortcut in between.
+        del service
+        deadline = time.monotonic() + _HEALTH_GRACE_SECONDS
+        while True:
+            if _http_health_check(url) or _docker_container_is_healthy(self._compose_name):
                 return True
-        return _http_health_check(url)
-
-    def _compose_status_reached(self, resource_id: str, *, allowed_statuses: set[str]) -> bool:
-        compose_id = _parse_resource_id(resource_id, "service") or _parse_resource_id(
-            resource_id, "data"
-        )
-        if compose_id is None:
-            return False
-        for _ in range(30):
-            try:
-                projects = self._client.list_projects()
-            except DokployApiError:
+            if time.monotonic() >= deadline:
                 return False
-            for project in projects:
-                if project.name != self._stack_name:
-                    continue
-                environment = _pick_environment(project)
-                if environment is None:
-                    continue
-                for compose in environment.composes:
-                    if compose.compose_id != compose_id:
-                        continue
-                    if compose.status is not None and compose.status.lower() in allowed_statuses:
-                        return True
-            time.sleep(1.0)
-        return False
+            time.sleep(10.0)
 
     def _validate_inputs(
         self,
@@ -448,7 +432,23 @@ def _resource_id(compose_id: str, kind: str) -> str:
     return f"dokploy-compose:{compose_id}:matrix-{kind}"
 
 
+# First-boot window for the health gate: Synapse prepares the schema and
+# rewrites the config drop-in before it binds (box-measured at v1.167.0).
+_HEALTH_GRACE_SECONDS = 180.0
+
+
+def _docker_container_is_healthy(compose_name: str) -> bool:
+    """True only on Docker's HEALTHY verdict — not an Up blip."""
+    return _docker_container_status_matches(compose_name, lambda status: "(healthy)" in status)
+
+
 def _docker_container_is_up(compose_name: str) -> bool:
+    return _docker_container_status_matches(compose_name, lambda status: status.startswith("Up"))
+
+
+def _docker_container_status_matches(
+    compose_name: str, predicate: Callable[[str], bool]
+) -> bool:
     result = subprocess.run(
         ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"],
         check=False,
@@ -461,7 +461,7 @@ def _docker_container_is_up(compose_name: str) -> bool:
         name, _, status = line.partition("\t")
         if compose_name not in name:
             continue
-        return status.startswith("Up ")
+        return bool(predicate(status))
     return False
 
 
@@ -660,17 +660,45 @@ def _render_compose_file(
         f"      SYNAPSE_REGISTRATION_SHARED_SECRET: \"{_required_placeholder(registration_env)}\"\n"
         f"      SYNAPSE_MACAROON_SECRET_KEY: \"{_required_placeholder(macaroon_env)}\"\n"
         + oidc_lines +
+        # The edge route. Matrix's render shipped ZERO traefik labels from
+        # initial import (git-blame-verified): every matrix URL ever asked
+        # answered Traefik's bare 404 because there was no router at all,
+        # and the blip-gate never probed the endpoint to find out. The
+        # headscale render (box-proven green on openmerge.me) is the
+        # pattern of record.
+        "    labels:\n"
+        '      traefik.enable: "true"\n'
+        f'      traefik.http.routers.{service_name}.entrypoints: "websecure"\n'
+        f'      traefik.http.routers.{service_name}.rule: "Host(`{hostname}`)"\n'
+        f'      traefik.http.routers.{service_name}.tls: "true"\n'
+        f'      traefik.http.services.{service_name}.loadbalancer.server.port: "8008"\n'
         "    expose:\n"
         "      - '8008'\n"
         "    healthcheck:\n"
-        "      test: ['CMD-SHELL', 'wget -q -O- "
-        "http://127.0.0.1:8008/_matrix/client/versions >/dev/null']\n"
+        # The slim image ships neither wget nor curl (box-measured exit
+        # 127); python3 is the one interpreter the image guarantees.
+        "      test: ['CMD', 'python3', '-c', 'import urllib.request as u; "
+        "u.urlopen(\"http://127.0.0.1:8008/_matrix/client/versions\", timeout=4)']\n"
         "      interval: 30s\n"
         "      timeout: 5s\n"
         "      retries: 5\n"
+        # The shared overlay is where postgres/redis answer at their service
+        # names (roster-8 box receipts: the doorless-first matrix render
+        # joined only its project network, and psycopg2 died translating
+        # the host name). Same join every DB-consuming pack render ships.
+        "    networks:\n"
+        "      - default\n"
+        "      - dokploy-network\n"
+        "      - shared\n"
         f"    volumes:\n      - {data_name}:/data\n"
         "volumes:\n"
         f"  {data_name}:\n"
+        "networks:\n"
+        "  dokploy-network:\n"
+        "    external: true\n"
+        "  shared:\n"
+        "    external: true\n"
+        f"    name: {stack_name}-shared\n"
     )
     return RenderedCompose(
         compose_file=compose_file,

@@ -1374,3 +1374,37 @@ retry (rides ADR 0027's lane): compose verbs take camelCase flags
 worth a flag). Operator hygiene: the retry minted five throwaway API
 keys (rate-limit disabled, ids captured where printed); the key list is
 session-cookie-only, so delete the strays from the Dokploy UI at leisure.
+
+Roster-8 box receipts (defect eight — the gate was the lie, three
+layers). The $$ fix reached the box (deployment row 01:09:49Z) and the
+pass REPORTED MATRIX HEALTHY — while Synapse was crash-looping. Layers,
+in the order the box peeled them: (1) the phase gate's fast path is
+`_docker_container_is_up`, and a crash-looper flips through `Up (health:
+starting)` between restart attempts — the blip was the pass; the gate is
+now the served endpoint or Docker's own `(healthy)` verdict, with a
+180-second first-boot grace (Synapse prepares the schema before it
+binds); `_docker_container_is_up` survives ONLY where a moved container
+should force a re-apply (the noop guard's look), never as health. (2)
+The healthcheck baked into our compose ran `wget` — the slim image ships
+neither wget nor curl (exit 127 in the health log); it rides python3
+now, the one interpreter the image guarantees. (3) The real crash was
+`psycopg2: could not translate host name openmerge-me-shared-postgres`
+— our door-era render had silently dropped what every DB-consuming
+pack's render ships: the external `shared` overlay join (gitea's
+compose is the pattern of record: `networks: [default,
+dokploy-network, shared]` + top-level externals, name
+`{stack}-shared`), where the shared-core postgres answers at that
+alias. The matrix render never had the join from birth — every earlier
+pass was too busy crash-looping on something shallower to discover it,
+and the blip-gate kept even that pass from ever being RED. (4) With the
+route question probed straight: matrix's compose carries ZERO traefik
+labels, git-blame-verified from initial import — every matrix URL ever
+asked answered Traefik's bare 404 because no router was ever declared,
+and the blip-gate never probed the endpoint to find out. The render now
+ships the headscale pattern of record verbatim (websecure entrypoint,
+Host rule, tls, loadbalancer port 8008). Doctrine: a health gate that
+can be satisfied by a process state instead of a served answer is not a
+gate — a pack render that consumes shared core must OWN its network
+join, verified against a pack that works, not against its own test
+fixtures — and a pack with a public hostname must OWN its edge router,
+verified against a pack that answers.
