@@ -117,11 +117,22 @@ auto-config):
    ALLOWED_DOMAINS, and the second pass converged (no re-point note →
    owned reuse).
 3. ✅ node walk + Moodle redirect + playbook landing patch.
-4. ⬜ finals probe (A) green (`/tmp/opencode/probe_doors.py` v3).
-5. ⬜ shot pass (C) + gallery rebuild.
-6. ⬜ ADR-0020 checklist closure + README status flip.
-7. ⬜ docs surgery (D).
+4. ✅ finals probe green (probe v3: matrix 200/302-with-PKCE, ts2021
+   forced-h1 → 400 (header arrives), public DNS → box IP, headscale cert →
+   Let's Encrypt (proxied hosts present the Cloudflare edge cert, as
+   designed), casdoor rows, dokploy deployments done).
+5. ✅ shot pass — one cold-edge flake at upload-office-seed (transient,
+   passes on retry), then 61 frames captured (matrix-login fixed to the
+   spec-SSO lane en route), 159 redaction regions, demo teardown, tour
+   regenerated.
+6. ✅ ADR-0020 closed (roster-15 addendum + status line + index) and the
+   README rows flipped.
+7. ✅ docs surgery (D) — ADR 0029 filed (Proposed/decided); README
+   intro/what-you-get/gates/cert-options/prereq rows, AGENTS.md overview,
+   TOUR.md door graph, and the tour copy all aligned to the hybrid truth
+   (tunnel today, direct lane shipped, cage+cage-first pending 0029).
 8. ⬜ ADR-0029 execution (B3 cage first — it closes fail2ban decision 0023
    while :3000 is still naked), each sub-step its own commit.
-9. ⬜ cleanup: `hs-node` container + tmp artifacts; hygiene backlog (stray
-   Dokploy API keys via UI).
+9. ⬜ cleanup: `hs-node` container + on-box script copies (walk receipts
+   already distilled into the ADR); hygiene backlog (stray Dokploy API
+   keys via UI).

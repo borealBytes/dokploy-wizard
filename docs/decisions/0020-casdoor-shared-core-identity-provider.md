@@ -1,6 +1,7 @@
 # 0020. Casdoor is the identity provider, as a shared-core service
 
 - **Status:** **Accepted** (ladder rungs D and E, `feature/casdoor-idp`; on-box proof pending PENDING-VPS)
+- **Box verification: CLOSED 2026-12-13** — every roster door walked on the reference box; see the final addendum.
 - **Decided:** 2026-12-08 (owner decision; landscape measured same day)
 - **Implementing commit:** ladder **D** on `feature/casdoor-idp`
 - **Extends:** 0003, 0005; related: 0018, 0021, 0022
@@ -1525,3 +1526,36 @@ makes the shape converge instead of fight.
 - The headscale record STAYS grey even after ADR 0029 flips the rest —
   node login can never cross the proxy — which is exactly why the lane
   exists as a set and not a boolean.
+
+### Addendum (2026-12-13, roster-15 — the campaign closes: every door walked, checklist green)
+
+The last two unproven surfaces went to box truth the same day the direct-DNS
+lane (defect twelve, `fd0cb87`) rolled out:
+
+- **Headscale node login, end to end.** A throwaway tailscale node (fresh
+  container, TS2021 direct to the grey record) took the whole ride:
+  `register/hskey-authreq-…` → 302 into Casdoor carrying PKCE S256 + nonce →
+  form login → `/oidc/callback` 303 → the confirm interstitial (hidden field
+  `headscale_register_confirm`; the input renders name/type/value in that
+  order — match the tag) → POST → `Node registered / Registered as
+  <deployer>`, node online at a tailnet IP, claim-mapped to the door login in
+  `nodes list`. The roster-5 line "callback stays open on the checklist" is
+  closed by this receipt.
+- **Moodle button.** With a sesskey riding its own session (a fresh-sesskey
+  probe answers Moodle's 404 error page — the honest trap), the issuer button
+  302s to the door with the wizard client and the callback at
+  `/admin/oauth2callback.php`.
+- **Ledger convergence.** The first forced networking pass re-pointed the
+  stale CNAME-era ledger row to the rehearsal grey A (`Re-pointed the ledger
+  row…`), the second pass converged silently (owned reuse, zero rewrites),
+  and the headscale container env finally shed `oidc.allowed_domains`
+  (defect eleven's receipt).
+- **Gallery.** All 61 playbook frames re-shot against the verified box;
+  matrix-login re-pointed at the homeserver's only real human login lane
+  (the spec SSO redirect — `/login` is a 404 on modern Synapse); portal,
+  groups, and user frames recaptured logged-in through the door.
+
+What ADR 0020 leaves open is now nothing: the door is the login on every
+surface that can carry it, DocuSeal remains the recorded measured gap, and
+the ingress questions moved to ADR 0029 (proposed) with the cage shipping
+first.
