@@ -393,19 +393,17 @@ class UbuntuAptHostPrerequisiteBackend:
             failure_detail="creating the wizard log directory",
         )
         # fail2ban tails the access log from day one; the directory is
-        # root-owned, so the file must exist group-readable to the fail2ban
-        # user before the jail starts (Traefik appends as root once B4 wires
-        # the accessLog lane; logrotate recreates with the same identity).
+        # root-owned, so the file must exist before the jail starts. The
+        # rollout measured that noble's fail2ban user has no same-named
+        # group (chown root:fail2ban -> invalid group), and the tailer only
+        # needs READ, so the identity is root:root world-readable — Traefik
+        # appends as root once B4 wires the accessLog lane.
         self._run_privileged_command(
             ("touch", TRAEFIK_ACCESS_LOG_PATH),
             failure_detail="creating the edge access log",
         )
         self._run_privileged_command(
-            ("chown", "root:fail2ban", TRAEFIK_ACCESS_LOG_PATH),
-            failure_detail="setting the edge access log ownership",
-        )
-        self._run_privileged_command(
-            ("chmod", "0664", TRAEFIK_ACCESS_LOG_PATH),
+            ("chmod", "0644", TRAEFIK_ACCESS_LOG_PATH),
             failure_detail="setting the edge access log mode",
         )
         for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled):

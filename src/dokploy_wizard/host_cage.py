@@ -181,7 +181,7 @@ def render_logrotate_traefik() -> str:
         "    delaycompress\n"
         "    missingok\n"
         "    notifempty\n"
-        "    create 0664 root fail2ban\n"
+        "    create 0644 root root\n"
         "    postrotate\n"
         "        for pid in $(docker inspect -f '{{ '{{' }}.State.Pid{{ '}}' }}' $(docker ps --filter name=dokploy-traefik -q) 2>/dev/null); do\n"
         "            kill -USR1 \"$pid\" 2>/dev/null || true\n"
