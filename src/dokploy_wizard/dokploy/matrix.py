@@ -506,6 +506,9 @@ def _oidc_config_lines(values: Mapping[str, str]) -> list[str]:
     lines = [
         "oidc_providers:",
         "- idp_id: casdoor",
+        # idp_name is a REQUIRED provider property (box-measured crash:
+        # "'idp_name' is a required property" — the provider's human label).
+        "  idp_name: Casdoor",
         "  issuer: '" + issuer + "'",
         "  authorization_endpoint: '"
         + values.get(MATRIX_OIDC_AUTHORIZE_KEY, "")
@@ -567,6 +570,14 @@ def _start_script(oidc_lines: list[str]) -> str:
     rendered = " ".join(
         _sh_config_arg(line) for line in config_lines + oidc_lines
     )
+    # Compose-spec interpolation runs on EVERY service value, command
+    # included (roster-7 box receipts: '$POSTGRES_USER' reached the container
+    # already expanded to '' — Dokploy doubles '$' in its own injected
+    # labels for the same reason). '$$' survives to the shell as '$', where
+    # the boot expansion from container env is what we actually want; it
+    # also keeps secret values out of the on-disk compose (what compose
+    # interpolated there, the artifact scan would read verbatim).
+    rendered = rendered.replace("$", "$$")
     return (
         "if [ ! -f /data/homeserver.yaml ]; then /start.py generate; fi"
         " && printf '%s\\n' "

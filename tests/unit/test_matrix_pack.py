@@ -774,7 +774,13 @@ def test_dokploy_matrix_compose_generates_static_config_on_first_start() -> None
     assert "/start.py generate" in rendered
     assert "> /data/casdoor-oidc.yaml" in rendered
     assert "exec /start.py run -c /data/homeserver.yaml -c /data/casdoor-oidc.yaml" in rendered
-    assert "user: '$POSTGRES_USER'" in rendered
+    assert "user: '$$POSTGRES_USER'" in rendered
+    # Roster-7 box receipts: compose-spec interpolation eats bare $VAR in
+    # every service value (the command reached the container with
+    # user: '' — Dokploy doubles '$' in its own labels for the same
+    # reason). Every variable reference must ride as '$$NAME' in the
+    # compose text so the BOOT SHELL is the one that expands it.
+    assert "$$SYNAPSE_MACAROON_SECRET_KEY" in rendered and "$$REDIS_HOST" in rendered
     assert "name: psycopg2" in rendered
     # Box-measured (first matrix boot on the reference box): a string command
     # is shell-lexed into argv by compose itself (not Dokploy), and the image
@@ -1033,10 +1039,14 @@ def test_matrix_compose_bakes_the_casdoor_block() -> None:
     # Casdoor's preferred_username actually lives (its id_token names the
     # login `name` under the default JWT format).
     assert "user_profile_method: userinfo_endpoint" in federated_script
+    # idp_name is a REQUIRED provider property (box-measured crash).
+    assert "  idp_name: Casdoor" in federated_script
     assert "bypass_confirmation: true" in federated_script
     assert "JinjaOidcMappingProvider" in federated_script
     assert 'localpart_template: "{{ user.preferred_username }}"' in federated_script
-    assert "client_secret: '$MATRIX_CASDOOR_CLIENT_SECRET'" in federated_script
+    assert "client_secret: '$$MATRIX_CASDOOR_CLIENT_SECRET'" in federated_script
+    # No bare (single-dollar) reference may survive: compose would eat it.
+    assert "$" not in federated_script.replace("$$", "")
     assert "mid" not in federated and "msecret" not in federated
     assert (
         'MATRIX_CASDOOR_CLIENT_ID: '

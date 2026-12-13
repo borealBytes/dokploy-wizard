@@ -537,17 +537,17 @@ const SHOTS = [
   },
   {
     shot: 'headscale-oidc', area: 'headscale', terminal: true,
-    caption: 'Headscale has no web UI at all — the door proof is its versioned OIDC callback answering a redirect to the shared login, and nodes arriving claim-mapped to their door logins.',
+    caption: 'Headscale has no web UI at all — the door proof is its OIDC start route answering a redirect to the shared login (callback /oidc/callback, unversioned since 2021), and nodes arriving claim-mapped to their door logins.',
     steps: [],
-    // Box-captured on the reference box (curl -si on the callback route).
-    // Finals pass re-reads these bytes from the box so the query string is
-    // exactly this box’s app-headscale client.
+    // Box-captured on the reference box (curl -si on the OIDC start
+    // route). Finals pass re-reads these bytes from the box so the query
+    // string is exactly this box’s app-headscale client.
     terminal: {
-      title: 'root@«your-domain» — curl -si …/oidc/2.4.0/callback',
+      title: 'root@«your-domain» — curl -si …/oidc/start',
       lines: [
-        '$ curl -si https://headscale.«your-domain»/oidc/2.4.0/callback | head -4',
+        '$ curl -si https://headscale.«your-domain»/oidc/start | head -4',
         'HTTP/2 302',
-        'location: https://auth.«your-domain»/login/oauth/authorize?client_id=app-headscale&redirect_uri=https%3A%2F%2Fheadscale.«your-domain»%2Foidc%2F2.4.0%2Fcallback&response_type=code&scope=openid+profile+email&state=…',
+        'location: https://auth.«your-domain»/login/oauth/authorize?client_id=app-headscale&redirect_uri=https%3A%2F%2Fheadscale.«your-domain»%2Foidc%2Fcallback&response_type=code&scope=openid+profile+email&state=…',
         '',
       ],
     },

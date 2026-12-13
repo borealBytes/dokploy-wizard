@@ -1345,3 +1345,32 @@ reconciler's EXACT order (data lookup → data create → service create) —
 the pre-existing test called `create_service` first with a clean cache
 and could never have seen it, the fifth defect's same self-consistent-
 fiction signature. A force-phase matrix pass carries the fix.
+
+Roster-7 box receipts (defect seven — compose ate my dollars). The cache
+fix landed and the box finally REDEPLOYED matrix (rows 22:40:51Z + a
+CLI-minted retry at 01:02Z — the first redeploy hit a stale-libnetwork
+attach race, a plain retry converged, Dokploy's queue doc says nothing
+else could dedupe it), Synapse v1.167.0 booted our lane, the drop-in
+appeared in /data, and two config errors remained, both one measure from
+product truth: `oidc_providers.<item 0>: 'idp_name' is a required
+property` (we shipped idp_id and skipped the sibling REQUIRED label),
+and `Config is missing macaroon_secret_key` — whose cause generalizes:
+**compose-spec interpolation runs on EVERY service value, command
+included.** Our boot script's bare `$POSTGRES_USER` was interpolated by
+compose at deploy time against the PROJECT env context (where the wizard
+payload defines only the CASDOOR pair) — unset names arrived as EMPTY
+STRINGS before the shell ever ran. Dokploy doubles `$` to `$$` in its
+own injected labels for exactly this reason; our command lane now does
+the same, so `$` reaches the BOOT shell (whose env provably carries every
+name — inspect-measured) and no secret value can leak into the on-disk
+compose by interpolation. Doctrine, third time: the compose file is not
+static data — anything in it that looks like `${VAR}`/`$VAR` is a live
+reference, and the only literal is `$$`. The CLI hygiene measured on the
+retry (rides ADR 0027's lane): compose verbs take camelCase flags
+(`--composeId`), `--json` rides LAST, the minted key returns top-level
+`key` with NO `dt_` prefix at the pinned CLI, org rides under
+`metadata.organizationId`, and the on-host API lane is
+`http://127.0.0.1:3000` (TLS to the edge fails SAN verification, not
+worth a flag). Operator hygiene: the retry minted five throwaway API
+keys (rate-limit disabled, ids captured where printed); the key list is
+session-cookie-only, so delete the strays from the Dokploy UI at leisure.
