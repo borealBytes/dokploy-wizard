@@ -81,6 +81,9 @@ class FakeHostPrereqBackend:
     def install_cf_cli(self) -> None:
         self.calls.append(("install_cf_cli", f"cf@{CF_CLI_VERSION}"))
 
+    def cage_disabled(self) -> bool:
+        return False
+
     def cage_drift(self) -> tuple[str, ...]:
         return () if self.cage_ready_flag else ("forced drift",)
 

@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -134,6 +135,8 @@ class HostPrerequisiteBackend(Protocol):
     def cf_cli_ready(self) -> bool: ...
 
     def install_cf_cli(self) -> None: ...
+
+    def cage_disabled(self) -> bool: ...
 
     def cage_drift(self) -> tuple[str, ...]: ...
 
@@ -335,6 +338,9 @@ class UbuntuAptHostPrerequisiteBackend:
         )
 
     # -- ADR 0029 host cage ------------------------------------------------
+
+    def cage_disabled(self) -> bool:
+        return self._cage_disabled
 
     def cage_drift(self) -> tuple[str, ...]:
         if self._cage_disabled:
@@ -672,6 +678,39 @@ def remediate_host_prerequisites(
         backend.install_cf_cli()
     if any(check.name == CAGE_CHECK_NAME and check.status == "fail" for check in assessment.checks):
         backend.apply_cage()
+
+
+def converge_host_cage(
+    *,
+    raw_env: RawEnvInput,
+    dry_run: bool = False,
+    backend_factory: Callable[[RawEnvInput], HostPrerequisiteBackend] | None = None,
+) -> dict[str, object]:
+    """ADR 0029: the cage converges on EVERY real pass, host_swap-style.
+
+    Install passes already saw the cage inside the prerequisite remediation
+    (which orders the package install first); modify and rerun passes land
+    here instead — the lane is plan-neutral by construction and respects
+    the HOST_CAGE_DISABLE brake. Cage packages are ensured here too so a
+    modify on a pre-cage box converges in one pass. The factory is injected
+    by the CLI so test seams that patch the backend class still seal this
+    lane.
+    """
+    factory = backend_factory or UbuntuAptHostPrerequisiteBackend
+    backend = factory(raw_env)
+    if backend.cage_disabled():
+        return {"outcome": "disabled", "drift": []}
+    drift = list(backend.cage_drift())
+    if not drift:
+        return {"outcome": "noop", "drift": []}
+    if dry_run:
+        return {"outcome": "dry_run", "drift": drift}
+    missing = [name for name in HOST_CAGE_APT_PACKAGES if not backend.package_installed(name)]
+    if missing:
+        backend.install_packages(tuple(missing))
+    backend.apply_cage()
+    after = list(backend.cage_drift())
+    return {"outcome": "applied" if not after else "drifted_after_apply", "drift": after}
 
 
 def _os_support_check(host_facts: HostFacts) -> HostPrerequisiteCheck:

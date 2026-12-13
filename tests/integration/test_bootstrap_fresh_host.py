@@ -66,6 +66,9 @@ def test_fresh_ubuntu_install_bootstraps_docker_before_dokploy_bootstrap(
         def install_cf_cli(self) -> None:
             return None
 
+        def cage_disabled(self) -> bool:
+            return False
+
         def cage_drift(self) -> tuple[str, ...]:
             return ()
 
@@ -152,6 +155,9 @@ def test_fresh_ubuntu_install_reports_actionable_privilege_failure_during_bootst
 
         def install_cf_cli(self) -> None:
             return None
+
+        def cage_disabled(self) -> bool:
+            return False
 
         def cage_drift(self) -> tuple[str, ...]:
             return ()

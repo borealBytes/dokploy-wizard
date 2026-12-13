@@ -59,6 +59,7 @@ from dokploy_wizard.host_prereqs import (
     DOCKER_APT_PACKAGES,
     UbuntuAptHostPrerequisiteBackend,
     assess_host_prerequisites,
+    converge_host_cage,
     remediate_host_prerequisites,
 )
 from dokploy_wizard.host_swap import converge_host_swap
@@ -1735,6 +1736,16 @@ def _run_lifecycle_flow(
             host_facts=host_facts,
             dry_run=dry_run,
         )
+    # ADR 0029: the cage converges on every real pass (install included —
+    # after the prerequisite remediation it is a no-op re-probe), and the
+    # HOST_CAGE_DISABLE brake plus the Ubuntu-support gate both apply.
+    host_cage_summary: dict[str, Any] | None = None
+    if _host_supports_prerequisite_remediation(host_facts):
+        host_cage_summary = converge_host_cage(
+            raw_env=raw_env,
+            dry_run=dry_run,
+            backend_factory=UbuntuAptHostPrerequisiteBackend,
+        )
     preflight_report = _run_preflight_report(
         desired_state=desired_state,
         host_facts=host_facts,
@@ -1980,6 +1991,8 @@ def _run_lifecycle_flow(
             summary["disable_teardown"]["executed"] = disable_execution
     if host_prerequisite_summary is not None:
         summary["host_prerequisites"] = host_prerequisite_summary
+    if host_cage_summary is not None:
+        summary["host_cage"] = host_cage_summary
     summary["host_swap"] = host_swap_summary
     summary["state_dir"] = str(state_dir)
     return summary

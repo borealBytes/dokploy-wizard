@@ -86,6 +86,9 @@ class _AssessFake:
     def install_cf_cli(self) -> None:
         self.calls.append("cf-cli")
 
+    def cage_disabled(self) -> bool:
+        return False
+
     def cage_drift(self) -> tuple[str, ...]:
         return self.cage_drift_value
 
@@ -258,3 +261,57 @@ def test_converged_cage_keeps_the_noop_answer() -> None:
     backend = _AssessFake(())
     result = assess_host_prerequisites(host_facts=_host_facts(), backend=backend)
     assert result.outcome == "noop"
+
+
+# -- the always-on convergence lane ------------------------------------------
+
+def test_converge_lane_noop_when_cage_converged() -> None:
+    from dokploy_wizard.host_prereqs import converge_host_cage
+
+    summary = converge_host_cage(
+        raw_env=_raw_env({"HOST_PREREQ_HOST_CAGE_READY": "true"}),
+        backend_factory=lambda env: _AssessFake(()),
+    )
+    assert summary == {"outcome": "noop", "drift": []}
+
+
+def test_converge_lane_applies_on_drift_and_reports_after_state() -> None:
+    from dokploy_wizard.host_prereqs import converge_host_cage
+
+    backend = _AssessFake(("ufw is not enabled",))
+    converge_calls: list[str] = []
+
+    def apply():
+        backend.cage_drift_value = ()
+        converge_calls.append("cage")
+
+    backend.apply_cage = apply  # type: ignore[method-assign]
+    summary = converge_host_cage(
+        raw_env=_raw_env({"HOST_PREREQ_FAIL2BAN_INSTALLED": "true",
+                          "HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED": "true"}),
+        backend_factory=lambda env: backend,
+    )
+    assert summary == {"outcome": "applied", "drift": []}
+    assert converge_calls == ["cage"]
+
+
+def test_converge_lane_respects_the_disable_brake() -> None:
+    from dokploy_wizard.host_prereqs import converge_host_cage
+
+    summary = converge_host_cage(
+        raw_env=_raw_env({"HOST_CAGE_DISABLE": "true"}),
+        backend_factory=lambda env: UbuntuAptHostPrerequisiteBackend(env),
+    )
+    assert summary == {"outcome": "disabled", "drift": []}
+
+
+def test_converge_lane_dry_run_reports_without_touching() -> None:
+    from dokploy_wizard.host_prereqs import converge_host_cage
+
+    backend = _AssessFake(("fail2ban is not running",))
+    summary = converge_host_cage(
+        raw_env=_raw_env({"STACK_NAME": "x"}), dry_run=True, backend_factory=lambda env: backend
+    )
+    assert summary["outcome"] == "dry_run"
+    assert summary["drift"] == ["fail2ban is not running"]
+    assert backend.calls == []
