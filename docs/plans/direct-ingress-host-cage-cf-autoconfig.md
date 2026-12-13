@@ -231,6 +231,12 @@ until B4's accessLog), filter.d/dokploy-wizard-traefik.conf (v3 JSON
 (live-restore true, userland-proxy false, operator keys preserved — restart
 docker ONLY when content changed).
 
+Rollout pass 1 (2026-12-13): ufw enabled + tailscale0 + ssh-limit
+succeeded; daemon restart FAILED (swarm/live-restore, ADR addendum) leaving
+the edge default-deny; manual recovery = posture to false + reset-failed +
+start (15/15 containers rode it), allows 80/443 applied by hand, connector
+re-started (530s cleared). Pass 2 runs with the corrected renderer below.
+
 Rollout checklist (next remote modify, reference box): Contabo console
 verified → pass runs apply_cage → off-box sweep (`:3000` timeouts, `:443`
 serves the panel via Traefik) → live ban proof (temp

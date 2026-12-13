@@ -257,10 +257,18 @@ def render_apt_unattended_local() -> str:
 
 
 def render_daemon_posture(existing: dict[str, object] | None) -> str:
-    """Dokploy's own hardening posture merged into daemon.json (unknown
-    operator keys ride through untouched)."""
+    """Merge Dokploy's hardening posture into daemon.json — swarm-corrected.
+
+    Dokploy's guide suggests ``live-restore: true``, but the box MEASURED
+    otherwise during the B3 rollout (docker 29.10.1): ``failed to start
+    cluster component: --live-restore daemon configuration is incompatible
+    with swarm mode`` — Dokploy is always swarm, so the enforceable posture
+    is live-restore explicitly FALSE (the swarm-compatible default, stated
+    so an operator's ``true`` reads as drift we correct) plus
+    userland-proxy false. Unknown operator keys ride through untouched.
+    """
     merged: dict[str, object] = dict(existing or {})
-    merged["live-restore"] = True
+    merged["live-restore"] = False
     merged["userland-proxy"] = False
     return json.dumps(merged, indent=2, sort_keys=True) + "\n"
 

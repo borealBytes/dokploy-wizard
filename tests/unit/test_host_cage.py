@@ -223,11 +223,33 @@ def test_daemon_posture_preserves_operator_keys_and_sorts() -> None:
     assert payload == {
         "bip": "192.168.100.1/24",
         "iptables": True,
-        "live-restore": True,
+        # swarm-corrected (measured at rollout): live-restore TRUE refuses
+        # dockerd to start on a swarm box — the posture states it false.
+        "live-restore": False,
         "userland-proxy": False,
     }
     # merge is stable: re-merging the result changes nothing
     assert render_daemon_posture(payload) == rendered
+
+
+def test_apply_cage_orders_edge_allows_before_daemon_surgery() -> None:
+    """The rollout incident: a failed docker restart between enable and the
+    80/443 allows left the box default-deny on its own edge."""
+    backend = UbuntuAptHostPrerequisiteBackend(_raw_env({"HOST_CAGE_DISABLE": "false"}))
+    seen: list[str] = []
+
+    def record(command, *, failure_detail, input_text=None):
+        seen.append(" ".join(command))
+
+    backend._run_privileged_command = record  # type: ignore[method-assign]
+    backend.apply_cage()
+    joined = "\n".join(seen)
+    enable_at = seen.index("ufw --force enable")
+    edge_at = seen.index("ufw allow 80/tcp")
+    daemon_prefix = "tee " + DOCKER_DAEMON_JSON_PATH
+    daemon_at = next(i for i, line in enumerate(seen) if line.startswith(daemon_prefix))
+    assert enable_at < edge_at < daemon_at, joined
+    assert "ufw allow 443/udp" in seen
 
 
 # -- forced env hooks (test/CI seams) ----------------------------------------

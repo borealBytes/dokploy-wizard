@@ -381,12 +381,13 @@ class UbuntuAptHostPrerequisiteBackend:
         # Lockout ordering (man ufw(8)): every allow lands BEFORE enable.
         for command in ufw_pre_enable_commands(tailscale_enabled=self._tailscale_enabled):
             self._run_privileged_command(command, failure_detail=f"applying {' '.join(command)}")
-        # Daemon posture first: the restart it may need must precede the
-        # edge allows so the box is never firewall-closed against its own
-        # published edge mid-flip.
-        self._apply_daemon_posture()
+        # Edge allows BEFORE daemon surgery: the rollout measured that a
+        # failed docker restart between enable and the edge allows strands
+        # the whole cage default-deny (every door 530) — the firewall must
+        # be complete before the riskiest mutation.
         for command in ufw_edge_commands():
             self._run_privileged_command(command, failure_detail=f"applying {' '.join(command)}")
+        self._apply_daemon_posture()
         self._run_privileged_command(
             ("install", "-m", "0755", "-d", "/var/log/dokploy-wizard"),
             failure_detail="creating the wizard log directory",
@@ -454,7 +455,7 @@ class UbuntuAptHostPrerequisiteBackend:
             loaded = json.loads(path.read_text(encoding="utf-8") or "{}")
         except (ValueError, OSError):
             return False
-        return isinstance(loaded, dict) and loaded.get("live-restore") is True and loaded.get(
+        return isinstance(loaded, dict) and loaded.get("live-restore") is not True and loaded.get(
             "userland-proxy"
         ) is False
 

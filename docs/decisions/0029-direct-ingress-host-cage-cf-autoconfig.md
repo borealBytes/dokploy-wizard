@@ -151,3 +151,30 @@ Consequences:
 
 Box rollout (the ladder's off-box sweep + 10s swarm-ingress ban proof) runs
 with the next remote modify — the cage enabling is THAT pass's headline.
+
+## Addendum (2026-12-13, B3 rollout, first pass): live-restore is a lie on swarm
+
+The first cage rollout measured two facts the Dokploy hardening guide does
+not carry:
+
+1. **`live-restore: true` cannot exist on a Dokploy box.** dockerd 29.10.1
+   exits with `failed to start cluster component: --live-restore daemon
+   configuration is incompatible with swarm mode` — Dokploy IS swarm, so
+   the enforceable posture is `live-restore: false` (the swarm-compatible
+   default, stated explicitly) + `userland-proxy: false`. The daemon
+   refuses to start with the file as first written — a hard-down, not a
+   quiet ignore.
+2. **Ordering: the edge allows must precede the daemon restart.** The
+   failed pass sat between `ufw --force enable` (succeeded) and
+   `ufw allow 80/443` (never reached) — default-deny ate every door (all
+   hosts 530 through the proxy, connector task exited), and the cage
+   looked like an outage instead of a half-apply. apply_cage now runs
+   allow → limit → tailscale0 → enable → **edge allows** → daemon
+   posture, and the unit pins that order.
+
+Collateral receipts: containers rode the daemon flap (live-restore was
+half-honored at first boot — the task containers survived); the cloudflared
+compose task exited clean and did NOT auto-start with
+`unless-stopped` after the crash-sequence, so the networking phase's
+connector reconciliation (which the next modify runs) is the recovery
+lane, proven by re-roll below.
