@@ -8,9 +8,10 @@ SeaweedFS S3 bucket the wizard owns. Four responsibilities live here:
 * render the compose app (public URL, first-boot seed env, traefik route,
   and the ONLYOFFICE DocumentServer sidecar that edits the versioned files);
 * provision the bucket itself — create it and turn native versioning on — over
-  SigV4 through the loopback edge (UFW on the box blocks host→overlay TCP, so
-  every host-side call rides ``https://127.0.0.1`` with an explicit Host
-  header), exactly like the pack health checks already do;
+  SigV4 through the loopback edge (the host has no route into the swarm
+  overlay and the gateway publishes no host port, so every host-side call
+  rides ``https://127.0.0.1`` with an explicit Host header), exactly like the
+  pack health checks already do;
 * prove the seeded admin can sign in once, through the public JSON login
   endpoint, without tripping the sign-in attempt limiter;
 * prove the editing sidecar is ready (container up, then ``/healthcheck``
@@ -1141,7 +1142,7 @@ class DokployFilexBackend:
         token: str | None = None,
         body: dict | None = None,
     ) -> tuple[int | None, object]:
-        """One FileX API call through the loopback edge (UFW blocks host->overlay)."""
+        """One FileX API call through the loopback edge (no host route into the overlay)."""
         headers = {"Host": self._hostname, "Accept": "application/json"}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"

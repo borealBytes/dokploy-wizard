@@ -1,7 +1,9 @@
 # ADR 0029 — Direct ingress, host cage, cf-CLI auto-config
 
-- **Status:** Proposed (decided by operator 2026-12-13; execution pending — the
-  measured case that forced it shipped as ADR 0020's direct-DNS lane)
+- **Status:** **Accepted** (decided by operator 2026-12-13, go issued same day
+  — "go forward … get rid of Cloudflare OTP and the tunnel, use Cloudflare to
+  point the domain in the right direction"; execution in progress, ladder B1+;
+  the measured case that forced it shipped as ADR 0020's direct-DNS lane)
 - **Date:** 2026-12-13
 - **Amends:** 0027 (the cf verb-audit addendum's Keep-proxied verdict is
   re-weighed here), extends 0020 (which shipped the lane on headscale's
@@ -61,9 +63,16 @@ Replace, not feature-flag:
 - **cf-CLI auto-config.** The operator supplies only `ROOT_DOMAIN`; a
   device-flow login mints a zone-scoped token stored at state
   `cloudflare/token` (0600) with a ledger row. No hand-built API token.
-- **What stays tailnet-only:** Gitea SSH, the SeaweedFS console, and the
-  Dokploy panel (the panel's public `:3000` gets caged to the tailnet +
-  allowlisted admin).
+- **What stays tailnet-only:** Gitea SSH and the SeaweedFS console (both
+  already are — nothing moves to the tailnet that isn't there today). The
+  Dokploy panel stays PUBLIC: same regular local form at
+  `dokploy.<root-domain>` over Traefik's real TLS — the URL operators use
+  today is unchanged. What the cage does instead is drop the RAW `:3000`
+  port from off-box (plain HTTP on a side port, no fail2ban, no redirect,
+  never the documented lane); Traefik's own loopback path to :3000 rides
+  none of the FORWARD chains, so the panel keeps serving through the edge
+  exactly as before (operator directive 2026-12-13, same day as filing — the
+  first draft's "caged to tailnet" phrasing overshot).
 - The headscale direct-DNS lane (ADR 0020 defect twelve) is the wedge: it
   generalizes to the whole zone; the set becomes 'everything' and the
   reconcile machinery (adopt/retarget/create/self-heal ledger/prune-by-id)

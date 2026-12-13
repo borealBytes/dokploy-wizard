@@ -2302,8 +2302,10 @@ def _gitea_api_request(
 ) -> tuple[int | None, object]:
     """One Gitea API call with the provisioner token through the loopback edge.
 
-    Same door the Gitea pack itself uses: UFW blocks host->overlay and the
-    HTTPS-only edge answers on loopback with the pack hostname as Host.
+    Same door the Gitea pack itself uses: the host has no route into the
+    swarm overlay (measured 2026-12-13 — never UFW, it sat inactive) and the
+    pack publishes no host port, so the HTTPS-only edge on loopback is the
+    door, answered with the pack hostname as Host.
     """
     headers = {
         "Host": hostname,
@@ -2827,8 +2829,9 @@ def _filex_api_request(
 ) -> tuple[int | None, object]:
     """One FileX API call with the provisioner token through the loopback edge.
 
-    Same door the FileX pack itself uses (UFW blocks host->overlay; the
-    HTTPS-only edge answers on loopback with the pack hostname as Host). An
+    Same door the FileX pack itself uses (no host route into the swarm
+    overlay, no published host port; the HTTPS-only edge answers on loopback
+    with the pack hostname as Host). An
     empty token sends no Authorization header at all — the login oracle is a
     tokenless POST, and a bare `Bearer ` risks a parse-rejection that would
     read as a credential refusal.

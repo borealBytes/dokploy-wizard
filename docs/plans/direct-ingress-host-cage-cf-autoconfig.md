@@ -192,7 +192,7 @@ packets bypass UFW's INPUT chains entirely
 
 | # | Step | Gate |
 |---|---|---|
-| B1 | ADR-0029 lands (supersedes 0002; closes 0023; cites no-Access); scrub the "UFW blocks host→overlay" comments (coder/filex/gitea) — UFW is inactive on the box today | doc review + grep |
+| B1 ✅ | ADR-0029 lands (supersedes 0002; closes 0023; cites no-Access); scrub the "UFW blocks host→overlay" comments (coder/filex/gitea) — UFW is inactive on the box today | doc review + grep (done 2026-12-13, receipt below) |
 | B2 | host_prereqs: pinned cf binary (digest, ADR-0005), `CF_SEND_TELEMETRY=false` env, fail2ban + unattended-upgrades install | package state |
 | B3 | The cage: Contabo-console precondition → daemon.json posture → `ufw allow 22/tcp` + limit + tailscale → `ufw --force enable` → allow 80,443 → DOCKER-USER rules (drop-3000-always; conntrack-scoped 80/443 except ACME) → fail2ban jails as above → **live swarm-ingress ban proof** | config renders + off-box sweep (panel gone, doors up) |
 | B4 | Ingress recut: delete cloudflared pack + tunnel API lane; Access lane deleted; DNS → `cf dns records` A-records grey (upsert by name); acme email + staging-CA-for-cutover patch via `settings update-traefik-config`; native redirect entrypoint replaces edge_https drop-in; forwardedHeaders trust stripped; accessLog lane of our own | all hostnames serve real LE certs on :443; staging receipt |
@@ -212,6 +212,19 @@ packets bypass UFW's INPUT chains entirely
 - Whether the wizard-minted token ALSO gets Zero Trust read for the
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
+
+## B1 executed (2026-12-13)
+
+ADR 0029 flipped to Accepted + executing (operator go; panel clause amended —
+the Dokploy panel stays PUBLIC at `dokploy.<root-domain>`, the cage drops
+only the RAW `:3000` from off-box; Traefik's loopback path to :3000 rides no
+FORWARD chain). Comment scrub done with a fresh measurement: from the host,
+`curl http://10.0.1.20:8333/` (SeaweedFS task on `dokploy-network`) → no
+connection, while `http://172.21.0.2:8333/` (same task's compose bridge IP)
+→ 403 app refusal, and `ufw status` → `inactive`. The loopback edge is the
+host-side door because the HOST NETNS HAS NO ROUTE INTO THE SWARM OVERLAY —
+never UFW. coder.py (x2), gitea.py (x2), filex.py (x2) rewritten; historical
+plans and ADR 0002 keep the old phrasing as the record of what we believed.
 
 ## Rehearsal receipts (2026-12-13, one record on the reference box)
 

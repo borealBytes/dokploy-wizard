@@ -10,7 +10,8 @@ responsibilities live here:
 
 * render the compose app (install-locked config, public route, internal SSH);
 * provision the bucket itself over SigV4 through the loopback edge, exactly
-  like FileX does (UFW on the box blocks host->overlay TCP);
+  like FileX does (the host has no route into the swarm overlay and the
+  gateway publishes no host port);
 * seed the wizard's admin account through the in-container CLI (an
   install-locked Gitea has no signup path) and mint its API token once.
 """
@@ -873,7 +874,7 @@ class DokployGiteaBackend:
         basic: str | None = None,
         body: dict | None = None,
     ) -> tuple[int | None, object]:
-        """One Gitea API call through the loopback edge (UFW blocks host->overlay)."""
+        """One Gitea API call through the loopback edge (no host route into the overlay)."""
         import base64
 
         headers = {"Host": self._hostname, "Accept": "application/json"}
