@@ -158,6 +158,25 @@ def test_logrotate_reopens_traefik_via_sigusr1() -> None:
     rendered = render_logrotate_traefik()
     assert "/var/log/dokploy-wizard/traefik-access.log" in rendered
     assert "kill -USR1" in rendered
+    # the Go template must ship literal (the rollout caught an escaped twin)
+    assert "'{{.State.Pid}}'" in rendered
+
+
+def test_path_mode_compare_is_numeric_not_stringish(tmp_path) -> None:
+    """The rollout false-negative: oct() slices must never be compared
+    against '0644'-style strings with mismatched lengths."""
+    import os
+
+    from dokploy_wizard.host_prereqs import UbuntuAptHostPrerequisiteBackend
+
+    backend = UbuntuAptHostPrerequisiteBackend(_raw_env({"HOST_CAGE_DISABLE": "true"}))
+    target = tmp_path / "artifact"
+    target.write_text("body\n")
+    os.chmod(target, 0o644)
+    assert backend._path_matches_rendered(str(target), "body\n", mode="0644")
+    os.chmod(target, 0o755)
+    assert not backend._path_matches_rendered(str(target), "body\n", mode="0644")
+    assert backend._path_matches_rendered(str(target), "body\n", mode="0755")
 
 
 # -- DOCKER-USER: the raw :3000 drop on the post-DNAT path -------------------

@@ -470,7 +470,7 @@ class UbuntuAptHostPrerequisiteBackend:
             mode_bits = stat_module.S_IMODE(candidate.stat().st_mode)
         except OSError:
             return False
-        return oct(mode_bits)[-len(mode):] == mode[-3:]
+        return mode_bits == int(mode, 8)
 
     def _write_cage_file(self, path: str, mode: str, content: str) -> None:
         if self._path_matches_rendered(path, content, mode=mode):
