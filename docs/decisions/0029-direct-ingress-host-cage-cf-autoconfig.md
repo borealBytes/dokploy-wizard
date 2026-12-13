@@ -123,3 +123,31 @@ shapes are stable; `auth login --force` now breaks the already-logged-in
 no-op trap the facts line warned about; `dns records bulk-apply` exists
 (a batch-upsert candidate for B4); and the new stderr banner confirms the
 stdout-only JSON parsing rule.
+
+## Addendum (2026-12-13, B3 code lands): the cage is a convergence lane
+
+`host_cage.py` renders every cage artifact as pure functions (the ladder's
+"package state renders" gate is a pin on these strings), and host_prereqs
+folds the posture into its existing assessment: a `host_cage` check whose
+detail names WHICH invariant drifted (ufw not enabled / an allow missing /
+the DOCKER-USER drop absent / a stale jail file / missing daemon posture /
+fail2ban down), remediated last in the same pass that installs the packages.
+Consequences:
+
+- the cage converges on EVERY install/modify pass — drift by hand or by
+  package upgrade is corrected by the next wizard run, and `inspect-state`
+  reports it through the existing prerequisite summary;
+- lockout ordering is structural, not procedural: the apply ladder is
+  allow → limit → tailscale0 → `--force enable` before anything else runs;
+- the raw-:3000 drop lives in a boot-time unit (`dokploy-wizard-cage`,
+  After/BindsTo docker) running an idempotent script — Docker never flushes
+  DOCKER-USER (moby golden files), so the rule survives restarts on its own
+  and the unit exists only for boot;
+- `HOST_CAGE_DISABLE=true` is the documented operator brake (README env
+  table) and `HOST_PREREQ_HOST_CAGE_READY` the test seam;
+- the traefik jail ships dark: its logpath only fills when B4 wires
+  Traefik's `accessLog.filePath` (Dokploy's own Requests toggle trims to
+  1000 entries and is not ours), so bans become live at cutover, not before.
+
+Box rollout (the ladder's off-box sweep + 10s swarm-ingress ban proof) runs
+with the next remote modify — the cage enabling is THAT pass's headline.

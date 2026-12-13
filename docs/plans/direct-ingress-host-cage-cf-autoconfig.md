@@ -213,6 +213,32 @@ packets bypass UFW's INPUT chains entirely
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
 
+## B3 code landed (2026-12-13); rollout pending
+
+`src/dokploy_wizard/host_cage.py` (renders + Protocol + assess) and the
+host_prereqs fold (`host_cage` check, `apply_cage` remediation last in the
+pass, `HOST_CAGE_DISABLE` brake, `HOST_PREREQ_HOST_CAGE_READY` seam).
+Rendered artifacts: jail.d/defaults-debian.local (banaction
+`ufw[kill-mode=ss]`, backend systemd, ignoreip 127.0.0.0/8 ::1
+100.64.0.0/10, dbpurgeage 8d), jail.d/dokploy-wizard.local (sshd with the
+journalmatch fix; traefik jail on
+`iptables-multiport[name=traefik, port=80,443, chain=DOCKER-USER]`, dark
+until B4's accessLog), filter.d/dokploy-wizard-traefik.conf (v3 JSON
+`ClientHost`/`DownstreamStatus` 401|403), logrotate with SIGUSR1 reopen,
+/usr/local/sbin/dokploy-wizard-cage.sh + dokploy-wizard-cage.service
+(ctorigdstport 3000 ! -i lo DROP, idempotent -C guard), the
+20auto-upgrades + 52unattended-upgrades-local pair, and daemon.json merge
+(live-restore true, userland-proxy false, operator keys preserved — restart
+docker ONLY when content changed).
+
+Rollout checklist (next remote modify, reference box): Contabo console
+verified → pass runs apply_cage → off-box sweep (`:3000` timeouts, `:443`
+serves the panel via Traefik) → live ban proof (temp
+`iptables -I DOCKER-USER -s <probe> -j DROP`, off-box curl :443 dies,
+remove) → `fail2ban-client status` both jails → `ufw status numbered`
+receipt. If anything locks: console in, `HOST_CAGE_DISABLE=true`, ship the
+next pass with the fix.
+
 ## B2 executed (2026-12-13): the cf lane is an npm lane
 
 Measured at implementation: `cf` is distributed ONLY as the npm package

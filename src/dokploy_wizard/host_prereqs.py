@@ -3,13 +3,25 @@
 
 from __future__ import annotations
 
+import json
 import os
+import pathlib
 import shutil
 import subprocess
 import time
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from dokploy_wizard.host_cage import (
+    CAGE_CHECK_NAME,
+    DOCKER_DAEMON_JSON_PATH,
+    assess_host_cage,
+    cage_files,
+    docker_user_drop_rule,
+    render_daemon_posture,
+    ufw_edge_commands,
+    ufw_pre_enable_commands,
+)
 from dokploy_wizard.preflight import (
     SUPPORTED_OS_ID,
     SUPPORTED_OS_VERSION,
@@ -122,6 +134,10 @@ class HostPrerequisiteBackend(Protocol):
 
     def install_cf_cli(self) -> None: ...
 
+    def cage_drift(self) -> tuple[str, ...]: ...
+
+    def apply_cage(self) -> None: ...
+
 
 class UbuntuAptHostPrerequisiteBackend:
     """Default subprocess-backed prerequisite detector for Ubuntu 24.04 hosts."""
@@ -146,6 +162,10 @@ class UbuntuAptHostPrerequisiteBackend:
             self._forced_docker_installed = _optional_bool(values, "HOST_DOCKER_INSTALLED")
         self._forced_dokploy_cli = _optional_bool(values, "HOST_PREREQ_DOKPLOY_CLI_READY")
         self._forced_cf_cli = _optional_bool(values, "HOST_PREREQ_CF_CLI_READY")
+        self._forced_cage = _optional_bool(values, "HOST_PREREQ_HOST_CAGE_READY")
+        self._cage_disabled = bool(_optional_bool(values, "HOST_CAGE_DISABLE"))
+        self._tailscale_enabled = (values.get("ENABLE_TAILSCALE", "false").lower()
+                                   in {"1", "true", "yes", "on"})
         self._forced_docker_daemon = _optional_bool(values, "HOST_PREREQ_DOCKER_DAEMON_REACHABLE")
         if self._forced_docker_daemon is None:
             self._forced_docker_daemon = _optional_bool(values, "HOST_DOCKER_DAEMON_REACHABLE")
@@ -313,6 +333,141 @@ class UbuntuAptHostPrerequisiteBackend:
             failure_detail="starting and enabling the Docker daemon",
         )
 
+    # -- ADR 0029 host cage ------------------------------------------------
+
+    def cage_drift(self) -> tuple[str, ...]:
+        if self._cage_disabled:
+            return ()
+        if self._forced_cage is not None:
+            return () if self._forced_cage else ("forced drift (HOST_PREREQ_HOST_CAGE_READY)",)
+        drift: list[str] = []
+
+        status = self._run_capture(("ufw", "status"))
+        if "Status: active" not in status:
+            drift.append("ufw is not enabled")
+        else:
+            if "22/tcp" not in status or "LIMIT" not in status.upper():
+                drift.append("ssh rate-limit allow missing from ufw")
+            for port in ("80/tcp", "443/tcp", "443/udp"):
+                if port not in status:
+                    drift.append(f"ufw allow {port} missing")
+            if self._tailscale_enabled and "tailscale0" not in status:
+                drift.append("tailscale0 interface allow missing")
+
+        probe = (*docker_user_drop_rule(),)
+        if subprocess.run(probe, check=False, capture_output=True).returncode != 0:
+            drift.append("DOCKER-USER raw :3000 drop not applied")
+        for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled):
+            if not self._path_matches_rendered(cage_file.path, cage_file.content, mode=cage_file.mode):
+                drift.append(f"{cage_file.path} missing or stale")
+        if not self._daemon_posture_current():
+            drift.append(f"{DOCKER_DAEMON_JSON_PATH} missing the hardening posture")
+        if subprocess.run(
+            ("systemctl", "is-active", "--quiet", "fail2ban"), check=False
+        ).returncode != 0:
+            drift.append("fail2ban is not running")
+        return tuple(drift)
+
+    def apply_cage(self) -> None:
+        if self._cage_disabled:
+            return
+        # Lockout ordering (man ufw(8)): every allow lands BEFORE enable.
+        for command in ufw_pre_enable_commands(tailscale_enabled=self._tailscale_enabled):
+            self._run_privileged_command(command, failure_detail=f"applying {' '.join(command)}")
+        # Daemon posture first: the restart it may need must precede the
+        # edge allows so the box is never firewall-closed against its own
+        # published edge mid-flip.
+        self._apply_daemon_posture()
+        for command in ufw_edge_commands():
+            self._run_privileged_command(command, failure_detail=f"applying {' '.join(command)}")
+        self._run_privileged_command(
+            ("install", "-m", "0755", "-d", "/var/log/dokploy-wizard"),
+            failure_detail="creating the wizard log directory",
+        )
+        for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled):
+            self._write_cage_file(cage_file.path, cage_file.mode, cage_file.content)
+        self._run_privileged_command(
+            ("systemctl", "daemon-reload"),
+            failure_detail="reloading systemd units after writing the cage unit",
+        )
+        self._run_privileged_command(
+            ("systemctl", "enable", "--now", "dokploy-wizard-cage"),
+            failure_detail="enabling the DOCKER-USER cage unit",
+        )
+        self._run_privileged_command(
+            ("systemctl", "enable", "--now", "fail2ban"),
+            failure_detail="starting and enabling fail2ban",
+        )
+        self._run_privileged_command(
+            ("fail2ban-client", "reload"),
+            failure_detail="reloading fail2ban jails",
+        )
+
+    def _apply_daemon_posture(self) -> None:
+        path = pathlib.Path(DOCKER_DAEMON_JSON_PATH)
+        existing: dict[str, object] = {}
+        if path.exists():
+            loaded = json.loads(path.read_text(encoding="utf-8") or "{}")
+            if isinstance(loaded, dict):
+                existing = loaded
+        rendered = render_daemon_posture(existing)
+        if path.exists() and path.read_text(encoding="utf-8") == rendered:
+            return
+        self._run_privileged_command(
+            ("tee", DOCKER_DAEMON_JSON_PATH),
+            failure_detail="writing the Docker daemon posture",
+            input_text=rendered,
+        )
+        self._run_privileged_command(
+            ("systemctl", "restart", "docker"),
+            failure_detail="restarting Docker to apply the daemon posture",
+        )
+
+    def _daemon_posture_current(self) -> bool:
+        path = pathlib.Path(DOCKER_DAEMON_JSON_PATH)
+        if not path.exists():
+            return False
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8") or "{}")
+        except (ValueError, OSError):
+            return False
+        return isinstance(loaded, dict) and loaded.get("live-restore") is True and loaded.get(
+            "userland-proxy"
+        ) is False
+
+    def _path_matches_rendered(self, path: str, content: str, *, mode: str) -> bool:
+        import pathlib
+        import stat as stat_module
+
+        candidate = pathlib.Path(path)
+        if not candidate.exists():
+            return False
+        if candidate.read_text(encoding="utf-8") != content:
+            return False
+        try:
+            mode_bits = stat_module.S_IMODE(candidate.stat().st_mode)
+        except OSError:
+            return False
+        return oct(mode_bits)[-len(mode):] == mode[-3:]
+
+    def _write_cage_file(self, path: str, mode: str, content: str) -> None:
+        if self._path_matches_rendered(path, content, mode=mode):
+            return
+        self._run_privileged_command(
+            ("tee", path),
+            failure_detail=f"writing {path}",
+            input_text=content,
+        )
+        self._run_privileged_command(
+            ("chmod", mode, path),
+            failure_detail=f"setting {path} mode",
+        )
+
+    def _run_capture(self, command: tuple[str, ...]) -> str:
+        argv = list(_privileged_command(command))
+        result = subprocess.run(argv, check=False, capture_output=True, text=True)
+        return f"{result.stdout}\n{result.stderr}"
+
     def _run_privileged_command(
         self,
         command: tuple[str, ...],
@@ -402,6 +557,10 @@ def assess_host_prerequisites(
             ),
         )
     )
+    cage_status, cage_detail = assess_host_cage(backend=backend)
+    checks.append(
+        HostPrerequisiteCheck(name=CAGE_CHECK_NAME, status=cage_status, detail=cage_detail)
+    )
 
     docker_cli_check = _docker_cli_check(host_facts)
     checks.append(docker_cli_check)
@@ -415,6 +574,7 @@ def assess_host_prerequisites(
         and docker_daemon_check.status == "pass"
         and cli_ready
         and cf_cli_ready
+        and cage_status == "pass"
     ):
         return HostPrerequisiteResult(
             outcome="noop",
@@ -446,6 +606,13 @@ def assess_host_prerequisites(
             "The official Cloudflare CLI (ADR 0029) will be installed as the pinned"
             f" cf@{CF_CLI_VERSION} global, via the NodeSource node-22 repository when the"
             " host's Node is below the package floor."
+        )
+    if cage_status == "fail":
+        notes.append(
+            "The ADR 0029 host cage will be converged: ufw allow-before-enable (ssh limit,"
+            " tailscale0, 80/443 tcp + 443 udp), the DOCKER-USER raw-:3000 drop unit,"
+            " fail2ban jails (sshd + edge on the DOCKER-USER chain), and the apt/daemon"
+            " hardening files."
         )
     if not cli_ready or not cf_cli_ready:
         missing_packages = [*missing_packages, *(
@@ -486,6 +653,8 @@ def remediate_host_prerequisites(
         backend.install_dokploy_cli()
     if any(check.name == "cf_cli" and check.status == "fail" for check in assessment.checks):
         backend.install_cf_cli()
+    if any(check.name == CAGE_CHECK_NAME and check.status == "fail" for check in assessment.checks):
+        backend.apply_cage()
 
 
 def _os_support_check(host_facts: HostFacts) -> HostPrerequisiteCheck:

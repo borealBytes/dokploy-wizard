@@ -54,6 +54,7 @@ class FakeHostPrereqBackend:
     docker_daemon_ready: bool = False
     dokploy_cli_ready_flag: bool = True
     cf_cli_ready_flag: bool = True
+    cage_ready_flag: bool = True
     calls: list[tuple[str, object]] = field(default_factory=list)
 
     def package_installed(self, package_name: str) -> bool:
@@ -80,6 +81,12 @@ class FakeHostPrereqBackend:
     def install_cf_cli(self) -> None:
         self.calls.append(("install_cf_cli", f"cf@{CF_CLI_VERSION}"))
 
+    def cage_drift(self) -> tuple[str, ...]:
+        return () if self.cage_ready_flag else ("forced drift",)
+
+    def apply_cage(self) -> None:
+        self.calls.append(("apply_cage", "host_cage"))
+
     def ensure_docker_daemon(self) -> None:
         self.calls.append(("ensure_docker_daemon", "docker"))
 
@@ -103,6 +110,7 @@ def test_fresh_ubuntu_24_04_host_requires_official_docker_apt_bootstrap() -> Non
         ("unattended_upgrades", "pass"),
         ("dokploy_cli", "pass"),
         ("cf_cli", "pass"),
+        ("host_cage", "pass"),
         ("docker_cli", "fail"),
         ("docker_daemon", "fail"),
     )

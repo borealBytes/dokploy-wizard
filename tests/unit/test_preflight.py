@@ -173,6 +173,7 @@ def test_missing_docker_fails_with_operator_action() -> None:
     values["HOST_PREREQ_FAIL2BAN_INSTALLED"] = "true"
     values["HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"] = "true"
     values["HOST_PREREQ_CF_CLI_READY"] = "true"
+    values["HOST_PREREQ_HOST_CAGE_READY"] = "true"
     host_facts = collect_host_facts(
         type(raw_env)(format_version=raw_env.format_version, values=values)
     )
@@ -306,6 +307,7 @@ def test_host_prerequisites_report_noop_when_baseline_is_already_satisfied() -> 
     values["HOST_PREREQ_FAIL2BAN_INSTALLED"] = "true"
     values["HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"] = "true"
     values["HOST_PREREQ_CF_CLI_READY"] = "true"
+    values["HOST_PREREQ_HOST_CAGE_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -326,6 +328,7 @@ def test_host_prerequisites_report_noop_when_baseline_is_already_satisfied() -> 
         ("unattended_upgrades", "pass"),
         ("dokploy_cli", "pass"),
         ("cf_cli", "pass"),
+        ("host_cage", "pass"),
         ("docker_cli", "pass"),
         ("docker_daemon", "pass"),
     )
@@ -344,6 +347,7 @@ def test_host_prerequisites_report_missing_packages_individually() -> None:
     values["HOST_PREREQ_FAIL2BAN_INSTALLED"] = "true"
     values["HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"] = "true"
     values["HOST_PREREQ_CF_CLI_READY"] = "true"
+    values["HOST_PREREQ_HOST_CAGE_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -373,6 +377,7 @@ def test_host_prerequisites_report_single_missing_package_directly() -> None:
     values["HOST_PREREQ_FAIL2BAN_INSTALLED"] = "true"
     values["HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"] = "true"
     values["HOST_PREREQ_CF_CLI_READY"] = "true"
+    values["HOST_PREREQ_HOST_CAGE_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -402,6 +407,7 @@ def test_host_prerequisites_report_missing_docker_cli_as_bootstrap_work() -> Non
     values["HOST_PREREQ_FAIL2BAN_INSTALLED"] = "true"
     values["HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"] = "true"
     values["HOST_PREREQ_CF_CLI_READY"] = "true"
+    values["HOST_PREREQ_HOST_CAGE_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(
@@ -445,6 +451,7 @@ def test_host_prerequisites_require_reachable_docker_daemon_for_noop() -> None:
     values["HOST_PREREQ_FAIL2BAN_INSTALLED"] = "true"
     values["HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"] = "true"
     values["HOST_PREREQ_CF_CLI_READY"] = "true"
+    values["HOST_PREREQ_HOST_CAGE_READY"] = "true"
     raw_env = type(raw_env)(format_version=raw_env.format_version, values=values)
 
     result = assess_host_prerequisites(

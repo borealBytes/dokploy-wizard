@@ -802,6 +802,7 @@ is optional, defaulted, or wizard-generated:
 | `CLOUDFLARE_API_TOKEN` | Zone DNS Edit + account Tunnel Edit (plus Access Apps/Policies Write when OTP is on). Direct-ingress hostnames need `VPS_HOST` to be the box's IPv4 — the grey A records resolve to it; ADR 0029 (accepted) replaces this hand-minted token with a cf-CLI device flow that mints its own zone-scoped token |
 | `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD` | The one operator password every surface shares |
 | `PACKS` | Comma list from `moodle,docuseal,seaweedfs,filex,gitea,coder,matrix,headscale`; `filex`/`gitea` imply `seaweedfs` |
+| `HOST_CAGE_DISABLE` | Debug escape hatch (ADR 0029): when `true` the wizard leaves the host firewall, fail2ban, and Docker daemon posture untouched — the cage converges on every other pass |
 
 AI is opt-in: at least one of `LITELLM_OPENROUTER_API_KEY`,
 `LITELLM_OPENCODE_GO_API_KEY`, `LITELLM_NVIDIA_API_KEY` (+
