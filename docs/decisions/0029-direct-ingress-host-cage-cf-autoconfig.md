@@ -1,0 +1,84 @@
+# ADR 0029 — Direct ingress, host cage, cf-CLI auto-config
+
+- **Status:** Proposed (decided by operator 2026-12-13; execution pending — the
+  measured case that forced it shipped as ADR 0020's direct-DNS lane)
+- **Date:** 2026-12-13
+- **Amends:** 0027 (the cf verb-audit addendum's Keep-proxied verdict is
+  re-weighed here), extends 0020 (which shipped the lane on headscale's
+  hostname), closes 0023's pending jail-caging clause
+- **Plan of record:** [docs/plans/direct-ingress-host-cage-cf-autoconfig.md](../plans/direct-ingress-host-cage-cf-autoconfig.md)
+
+## Context
+
+Cloudflare Tunnel was the founding ingress: no open ports, free TLS, an
+Access layer for OTP. The door campaign measured the whole bill, and it is
+larger than the invoice:
+
+1. **The proxy hop kills protocols.** headscale's node login is an HTTP/1.1
+   upgrade POST (TS2021); through the proxy every client died at 500
+   `missing upgrade header`, while forced-HTTP/1.1 direct to the box's own
+   Traefik delivered the header to the noise layer (ADR 0020 defects ten /
+   twelve, with pinned upstream receipts — HTTP/2 forbids Upgrade, so the
+   h2c label is backwards here). A proxied record can *never* serve that
+   hostname.
+2. **The proxy hop kills the box's own certificates.** ACME HTTP-01 cannot
+   traverse the tunnel: every wizard hostname sat in Let's Encrypt 429
+   authorization-failure backoff, every 'self-signed edge' receipt this
+   campaign logged was TRAEFIK DEFAULT CERT, and swapping the one headscale
+   record to a grey A produced the box's FIRST real LE cert in minutes.
+   Grey-cloud IS the cert fix, measured.
+3. **The proxy caps bodies at 100 MB** — a property of the PROXY (the
+   tunnel itself streams), and it is the wrong ceiling for a self-hosted
+   file/backup stack.
+4. **Access OTP and the door duplicate each other** — ADR 0020's correction
+   12 already takes every wizard Access app down; the OTP lane now exists
+   only as pre-door insurance.
+5. **The tunnel bought its safety with an invisible hole.** Dokploy
+   publishes Traefik and the panel host-mode on `0.0.0.0` — 80/443/443udp
+   and the `:3000` panel are OPEN on the box today (measured: UFW inactive,
+   DOCKER-USER empty). The tunnel's 'no ports' promise was never the actual
+   posture; the box has been publicly reachable on the panel all along.
+6. **Operator burden:** the wizard today asks for an API token, account id,
+   and zone id by hand. The official `cf` CLI (audited in 0027's addendum)
+   has zone-scoped device-flow auth; the wizard can mint its own
+   zone-scoped `cfat_` token from a five-minute operator consent.
+
+## Decision
+
+Replace, not feature-flag:
+
+- **Direct grey-cloud ingress.** Every wizard hostname becomes an unproxied
+  A/AAAA record on the box; Traefik terminates public TLS with Let's
+  Encrypt (its static config already ships the resolver — measured, with
+  the placeholder email fixed via `CLOUDFLARE_TLS_EMAIL`-adjacent render).
+  `cloudflared` and the tunnel lane are deleted on uninstall/modify.
+- **A host cage in their place** (this part ships FIRST, before the tunnel
+  comes out): UFW with allow-before-enable, a `DOCKER-USER` iptables chain
+  for the host-publishing ports (Dokploy publishes on `0.0.0.0` with no
+  loopback option — the firewall layer is the sanctioned control point),
+  and both fail2ban jails enabled against the now-real exposure — closing
+  ADR 0023's pending clause.
+- **cf-CLI auto-config.** The operator supplies only `ROOT_DOMAIN`; a
+  device-flow login mints a zone-scoped token stored at state
+  `cloudflare/token` (0600) with a ledger row. No hand-built API token.
+- **What stays tailnet-only:** Gitea SSH, the SeaweedFS console, and the
+  Dokploy panel (the panel's public `:3000` gets caged to the tailnet +
+  allowlisted admin).
+- The headscale direct-DNS lane (ADR 0020 defect twelve) is the wedge: it
+  generalizes to the whole zone; the set becomes 'everything' and the
+  reconcile machinery (adopt/retarget/create/self-heal ledger/prune-by-id)
+  is already shipped and box-proven.
+
+## Consequences
+
+- Public IPv4 becomes a hard prerequisite (`VPS_HOST` must be the address —
+  the direct lane already raises on non-IPv4).
+- Exposure shifts from 'whoever can reach the tunnel' to 'whoever can reach
+  ports 80/443 + whatever the cage allows'; the cage, fail2ban, and the
+  door are the security story, matching how self-hosters have always run.
+- ADR 0027's cf-aendum ('networking lane stays API, cf operator-only')
+  flips for the config half: cf is the bootstrap/config lane, the typed
+  API client stays the runtime lane (no machine-output mode to script
+  against — the audit's one permanent finding).
+- Rollout order is B1-B8 in the plan doc; B3.0 (the cage) lands while
+  `:3000` is still naked, before anything moves.

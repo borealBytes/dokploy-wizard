@@ -532,8 +532,11 @@ const SHOTS = [
   // ---- Matrix · Headscale · Moodle (the roster addendum) ---------------------
   {
     shot: 'matrix-login', area: 'matrix', service: 'matrix', viewportOnly: true, noAuth: true,
-    caption: 'Matrix (Synapse) — the homeserver’s own login is the door: the welcome page answers with the single OIDC provider, so there is one way in and the MXID localpart is the door login.',
-    steps: [{ goto: '/' }, { waitForSelector: 'text=/OIDC|sign in|log in/i', timeout: 30000 }, { wait: 1500 }],
+    caption: 'Matrix (Synapse) — the homeserver has no login page of its own: its only human route, the spec SSO redirect advertising the single oidc-casdoor flow (box-measured: /login is a 404, / 302s to the static welcome), lands straight on the shared Casdoor screen — one way in, and the MXID localpart is the door login.',
+    steps: [
+      { goto: '/_matrix/client/v3/login/sso/redirect?redirectUrl=https%3A%2F%2Fmatrix.{root}%2F&provider=oidc-casdoor' },
+      { waitForSelector: 'text=/Username|Email/i', timeout: 30000 }, { wait: 1500 },
+    ],
   },
   {
     shot: 'headscale-oidc', area: 'headscale', terminal: true,

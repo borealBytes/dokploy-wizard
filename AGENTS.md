@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Dokploy Wizard is a Python-first installer that stands up a real self-hosted stack on a single fresh Ubuntu VPS. It deploys Dokploy as the control plane, wires Cloudflare Tunnel for public ingress, optionally enables Cloudflare Access OTP and Tailscale host access, and installs opinionated application packs including Moodle, DocuSeal, SeaweedFS, FileX, Gitea, and Coder. The wizard supports full lifecycle operations: install, modify, rerun, inspect-state, and uninstall.
+Dokploy Wizard is a Python-first installer that stands up a real self-hosted stack on a single fresh Ubuntu VPS. It deploys Dokploy as the control plane, wires Cloudflare for public ingress (proxied tunnel records today, with a shipped direct-DNS lane for hostnames the proxy cannot serve — headscale's, per ADR 0020 defect twelve; ADR 0029 proposes replacing the tunnel zone-wide with direct grey-cloud ingress behind a UFW/DOCKER-USER/fail2ban host cage, and retiring the Access OTP lane, which ADR 0020's correction 12 already tears down on every door box), enables optional Tailscale host access, and installs opinionated application packs including Moodle, DocuSeal, SeaweedFS, FileX, Gitea, and Coder. The wizard supports full lifecycle operations: install, modify, rerun, inspect-state, and uninstall.
 
 This guide covers day-to-day commands, secret handling, testing, and safety rules. For bin-level wrapper details, see [bin/AGENTS.md](bin/AGENTS.md).
 

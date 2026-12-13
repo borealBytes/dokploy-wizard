@@ -1,15 +1,21 @@
 # Dokploy Wizard
 
-Dokploy Wizard is a Python-first installer for standing up a real self-hosted stack on a fresh Ubuntu VPS with Dokploy, Cloudflare Tunnel, optional Cloudflare Access, optional Tailscale host access, and a set of opinionated application packs.
+Dokploy Wizard is a Python-first installer for standing up a real self-hosted stack on a fresh Ubuntu VPS with Dokploy, Cloudflare ingress, opt-in Tailscale host access, and a set of opinionated application packs. Public ingress today rides the Cloudflare Tunnel, with one shipped exception — headscale's control hostname resolves direct (grey cloud), because the proxy hop cannot carry its node login or its certificates — and ADR 0029 (proposed, decided) replaces the tunnel wholesale with direct ingress behind a host cage.
 
 Today this repo is not a scaffold or mock planner. It performs real deployment, real rerun/modify/uninstall flows, and has been validated on fresh VPS rebuilds.
 
 ## What it installs
 
 - **Dokploy** as the deployment control plane
-- **Cloudflare Tunnel** for public ingress
-- **Cloudflare Access** OTP on the LiteLLM admin surface
-- **Tailscale** for optional private/admin host access
+- **Cloudflare ingress** for public hostnames — proxied tunnel records
+  today; direct grey-cloud A records for hostnames the proxy can't serve
+  (headscale, ADR 0020's direct-DNS lane) and for the whole zone under
+  ADR 0029 (proposed), where a host cage (UFW + DOCKER-USER + fail2ban)
+  takes the tunnel's place
+- **Cloudflare Access** OTP — pre-door insurance or explicit opt-in; every
+  wizard gate came down once the Casdoor door shipped (ADR 0020 correction
+  12), and ADR 0029 retires the lane with the tunnel
+- **Tailscale** for opt-in private/admin host access
 - **Shared Core** services used by packs
   - PostgreSQL
   - Redis
@@ -101,7 +107,7 @@ where a token must first be minted and at two measured flag-shape gaps.
 - SeaweedFS, Matrix, Moodle, DocuSeal, FileX, Gitea, and Coder are all part of the wizard-managed path
 - FileX ships with a bundled ONLYOFFICE editing sidecar on its own hostname (JWT on every hop), and the Coder phase installs the on-host identity timer that reconciles Gitea, FileX, and gateway accounts
 - The Casdoor identity layer (ADR 0020) and the front door (`CASDOOR_FRONT_DOOR`, default OFF) ship; the door is box-validated end to end — the four original federated surfaces (Coder, FileX, Gitea, LiteLLM) each hold browser-proven through-the-door logins on the reference box, including the Gitea login weld (no linking hoop), the adopted-LiteLLM-identity pair, and the pre-authorized tea workspace battery; the rung-K entitlement groups ship with their claim-shape verdicts recorded as pending in the workspec §K table
-- The remaining app packs joined the door on 2026-12-12: Matrix (Synapse env overrides, `claims.user_id=preferred_username` so MXIDs are the door's login names), Headscale (versioned OIDC callback, claim-mapped nodes), and Moodle (issuer rows written to Moodle's own database — the API IS the rows: no CLI, no webservice). DocuSeal is the one measured gap: its free image ships no omniauth/saml gem at all (SAML arrives only with the private Pro image), so it stays local-auth behind the optional Access gate — recorded in ADR 0020's roster addendum with box receipts
+- The remaining app packs joined the door on 2026-12-12 and went box-proven end to end on 2026-12-13: Matrix (Synapse env overrides, `claims.user_id=preferred_username` so MXIDs are the door's login names — the spec SSO route 302s into Casdoor with the wizard client and PKCE), Headscale (per-registration OIDC flow, UNVERSIONED `/oidc/callback` since 2021, claim-mapped nodes — a real tailscale node logged in through the door and landed online on the tailnet under the deployer's door identity), and Moodle (issuer rows written to Moodle's own database — the API IS the rows: no CLI, no webservice; the login button 302s into Casdoor). DocuSeal is the one measured gap: its free image ships no omniauth/saml gem at all (SAML arrives only with the private Pro image), so it stays local-auth behind the optional Access gate — recorded in ADR 0020's roster addendum with box receipts
 - Every real pass now converges `/swapfile` to a percentage of the host's RAM before anything deploys (ADR 0028): 50% by default, capped at 16 GB, grow-only, `HOST_SWAP_PERCENT=0` disables — the box keeps a page-out place to put apps idle since morning instead of letting the OOM killer choose the victim
 - Uninstall tears the box down physically, not just in the ledger: Dokploy `compose.remove` per owned project, Coder workspace teardown, the zone footprint (tunnel, DNS, any Access app), then a quiescence wait that fails loudly on survivors — the destroy→from-zero round trip is part of the validation path
 - Unchanged healthy services skip Dokploy update/deploy on rerun through compose artifact hash tracking
@@ -124,8 +130,9 @@ where a token must first be minted and at two measured flag-shape gaps.
   }
 }}%%
 flowchart LR
-    Internet([🌍 Internet]) --> CF[☁️ Cloudflare Tunnel]
+    Internet([🌍 Internet]) --> CF[☁️ Cloudflare proxy]
     CF --> Traefik[🚦 Dokploy / Traefik ingress]
+    Nodes([⚡ tailnet node login]) -->|grey-cloud direct A record| Traefik
 
     Tailnet([🔐 Tailscale Tailnet]) --> Host[🖥️ Host access]
     Host --> Dokploy[📦 Dokploy]
@@ -474,7 +481,7 @@ Future architecture options:
 
 1. Keep the current fallback: lowest risk and already working. Coder app hosts look like `app--workspace--user.<root-domain>`.
 2. Use `*.coder.<root-domain>` with Cloudflare Advanced Certificate Manager: closest to the Coder docs and cleanest hostname model, but requires ACM on the zone.
-3. Keep `*.coder.<root-domain>` but move Coder off Cloudflare Tunnel: terminate public TLS directly in Dokploy/Traefik using DNS-01 wildcard certificates. This avoids the ACM fee but changes the ingress architecture for Coder.
+3. Keep `*.coder.<root-domain>` but move Coder off Cloudflare Tunnel: terminate public TLS directly in Dokploy/Traefik using DNS-01 wildcard certificates. This avoids the ACM fee but changes the ingress architecture for Coder — measured support arrived with the direct-DNS lane: an unproxied wizard hostname issues a real Let's Encrypt certificate through Traefik's existing resolver in minutes, and every proxied hostname that looked 'self-signed' was in fact sitting in ACME 429 backoff behind the tunnel (ADR 0020's 2026-12-13 addendum). ADR 0029 (proposed) takes this option zone-wide.
 4. Convert selected Coder apps to path-based routing: works without wildcard subdomain TLS, but app compatibility is weaker than subdomain routing and usually requires template-specific base-path work.
 
 Operational note:
@@ -691,19 +698,26 @@ front of specific hostnames anyway.
 
 - `dokploy.<root-domain>` — local form by doctrine, outside both the door
   and the gates: the control-plane API path must work while the door is down
-- every other published hostname — HTTPS-only over the tunnel, the door is
-  the login; Coder workspace app hosts route through a controlled
-  `*.<root-domain>` fallback
+- every other published hostname — HTTPS-only at the edge (over the tunnel
+  for proxied records, at Traefik's own Let's Encrypt certificate on the
+  direct ones), the door is the login; Coder workspace app hosts route
+  through a controlled `*.<root-domain>` fallback
 - SeaweedFS stays internal — an object-storage protocol surface, never published
 - non-federated packs (Moodle, DocuSeal) keep their own application logins;
   Matrix and Headscale are protocol/control-plane surfaces
 
-Everything the wizard publishes rides the Cloudflare Tunnel and is HTTPS-only:
-the networking phase patches Traefik on the box to trust the tunnel's
-forwarded headers and installs a redirect drop-in, so any plain `http://`
-request to a wizard hostname gets a permanent redirect to the `https://` URL
-before any app is reached. The Cloudflare zone is not touched, so Coder
-workspace hosts can still opt to serve plain HTTP. This also protects
+Everything the wizard publishes is HTTPS-only: the networking phase patches
+Traefik on the box to trust the tunnel's forwarded headers and installs a
+redirect drop-in, so any plain `http://` request to a wizard hostname gets a
+permanent redirect to the `https://` URL before any app is reached. The
+Cloudflare zone is not touched, so Coder workspace hosts can still opt to
+serve plain HTTP. The one exception is the direct-DNS lane (ADR 0020 defect
+twelve): headscale's hostname gets an unproxied grey A record on `VPS_HOST`
+— the proxy hop drops its TS2021 upgrade POST and its ACME HTTP-01 challenge
+(both measured; the box's first real Let's Encrypt certificate arrived
+minutes after that single record went grey) — and the planner adopts,
+retargets, or creates the record every pass. ADR 0029 (proposed) generalizes
+this to the whole zone behind a UFW/DOCKER-USER/fail2ban cage. This also protects
 origin apps whose login flow pins its CSRF origin to the `https://` URL
 (Dokploy rejects an `http://` sign-in as "Invalid origin").
 
@@ -785,7 +799,7 @@ is optional, defaulted, or wizard-generated:
 |---|---|
 | `ROOT_DOMAIN` | Zone apex; every hostname and the default `STACK_NAME` derive from it |
 | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_ZONE_ID` | The one account and zone hosting the stack |
-| `CLOUDFLARE_API_TOKEN` | Zone DNS Edit + account Tunnel Edit (plus Access Apps/Policies Write when OTP is on) |
+| `CLOUDFLARE_API_TOKEN` | Zone DNS Edit + account Tunnel Edit (plus Access Apps/Policies Write when OTP is on). Direct-ingress hostnames need `VPS_HOST` to be the box's IPv4 — the grey A records resolve to it; ADR 0029 (proposed) replaces this hand-minted token with a cf-CLI device flow that mints its own zone-scoped token |
 | `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD` | The one operator password every surface shares |
 | `PACKS` | Comma list from `moodle,docuseal,seaweedfs,filex,gitea,coder,matrix,headscale`; `filex`/`gitea` imply `seaweedfs` |
 
