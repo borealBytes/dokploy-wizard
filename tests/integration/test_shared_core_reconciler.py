@@ -134,11 +134,32 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         record = CloudflareDnsRecord(
             record_id=f"dns-{hostname}",
             name=hostname,
-            record_type="CNAME",
+            record_type=record_type,
+            content=content,
+            proxied=proxied,
+        )
+        self.dns_records[hostname] = record
+        return record
+    def update_dns_record(
+        self,
+        zone_id: str,
+        *,
+        record_id: str,
+        hostname: str,
+        content: str,
+        proxied: bool,
+        record_type: str = "CNAME",
+    ) -> CloudflareDnsRecord:
+        del zone_id
+        record = CloudflareDnsRecord(
+            record_id=record_id,
+            name=hostname,
+            record_type=record_type,
             content=content,
             proxied=proxied,
         )
@@ -751,6 +772,7 @@ def test_dokploy_shared_core_backend_creates_project_compose_and_reuses_owned_re
             values={
                 "STACK_NAME": "nextcloud-stack",
                 "ROOT_DOMAIN": "example.com",
+               "VPS_HOST": "203.0.113.9",
                 "ENABLE_MATRIX": "true",
                 "DOKPLOY_API_URL": "https://dokploy.example.com",
                 "DOKPLOY_API_KEY": "dokp-key-123",
@@ -844,6 +866,7 @@ def test_shared_core_reconciles_litellm_after_postgres_allocations() -> None:
             values={
                 "STACK_NAME": "nextcloud-stack",
                 "ROOT_DOMAIN": "example.com",
+               "VPS_HOST": "203.0.113.9",
                 "ENABLE_MATRIX": "true",
             },
         )
@@ -877,6 +900,7 @@ def test_dokploy_shared_core_backend_defers_litellm_runtime_until_explicit_recon
             values={
                 "STACK_NAME": "nextcloud-stack",
                 "ROOT_DOMAIN": "example.com",
+               "VPS_HOST": "203.0.113.9",
                 "ENABLE_MATRIX": "true",
                 "DOKPLOY_API_URL": "https://dokploy.example.com",
                 "DOKPLOY_API_KEY": "dokp-key-123",
@@ -921,6 +945,7 @@ def test_dokploy_shared_core_backend_updates_existing_compose_when_mail_relay_co
             values={
                 "STACK_NAME": "docuseal-stack",
                 "ROOT_DOMAIN": "example.com",
+               "VPS_HOST": "203.0.113.9",
                 "ENABLE_DOCUSEAL": "true",
                 "DOKPLOY_API_URL": "https://dokploy.example.com",
                 "DOKPLOY_API_KEY": "dokp-key-123",

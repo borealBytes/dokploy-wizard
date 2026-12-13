@@ -148,6 +148,7 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         return CloudflareDnsRecord(
             record_id=f"created-{hostname}",
@@ -175,6 +176,7 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         self.dns_record_updates.append((zone_id, record_id, hostname, content, proxied))
         updated_record = CloudflareDnsRecord(

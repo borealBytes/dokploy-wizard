@@ -1486,3 +1486,42 @@ provider carrying `state_<state[:6]>` and `nonce_<nonce[:6]>` cookies
 lands on the node-confirmation interstitial. Scanners reached the grey
 hostname within seconds of the swap. cf-CLI lesson for the B5 lane:
 `cf dns records list --name` needs the FQDN, not the label.
+
+### Addendum (2026-12-13, roster-13/14 — headscale answers on direct DNS, defect twelve)
+
+The same walk hit a wizard-made wall before the gate did: the planner gave
+**every** public hostname a proxied tunnel CNAME, and a proxied record can
+never serve headscale's node login (defect ten). Deleting the ledgered
+record by hand answered the honest wall "Ownership ledger says DNS record
+exists, but Cloudflare no longer agrees" — ADR 0006's guard doing its job.
+The rehearsal (cf CLI: drop the CNAME, place a grey A → first Let's Encrypt
+cert in minutes) is recorded in the plan doc; this addendum is the fix that
+makes the shape converge instead of fight.
+
+- `_direct_ingress_hostnames` is the one set of hostnames that must resolve
+  direct — today only headscale's, for the upgrade-POST reason; ADR 0029's
+  100 MB body-cap case folds into the same lane when ingress goes fully
+  direct. The CNAME lane excludes them at the call site.
+- `_reconcile_direct_dns` expects an unproxied A record on `VPS_HOST` (the
+  pack's own env key — no new surface): creates it when absent, **adopts**
+  a manually placed grey A into the ledger (the rehearsal's record),
+  retargets a record still wearing one of our tunnel CNAMEs (the proxy-era
+  shape), and raises on anything foreign rather than overwriting it.
+  Re-running against a new box address re-points the record itself, since
+  the value is `VPS_HOST`.
+- The backend `create_dns_record`/`update_dns_record` grew `record_type`
+  (default `"CNAME"` — the whole CNAME lane is byte-identical); `proxied`
+  was already parameterized.
+- Prune now matches owned records by the **ledger record id** with an
+  unfiltered listing — a retargeted record keeps its id while changing
+  type/content, and a CNAME-filtered lookup would strand an owned A record
+  undeletable. Owned A records pass the delete guard; foreign content still
+  stays in place.
+- Tests (`test_networking_planner.py`): grey-A create never fabricates a
+  proxy CNAME; adopt of a placed grey A + convergence on the next pass
+  (owned-path reuse, zero rewrites); stale tunnel CNAME retarget; foreign
+  record refusal; `VPS_HOST` must be an IPv4; prune deletes an owned A by
+  ledger id. Six new pins, 1483 total.
+- The headscale record STAYS grey even after ADR 0029 flips the rest —
+  node login can never cross the proxy — which is exactly why the lane
+  exists as a set and not a boolean.

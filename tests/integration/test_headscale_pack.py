@@ -115,12 +115,33 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         del zone_id
         record = CloudflareDnsRecord(
             record_id=f"dns-{hostname}",
             name=hostname,
-            record_type="CNAME",
+            record_type=record_type,
+            content=content,
+            proxied=proxied,
+        )
+        self.dns_records[hostname] = record
+        return record
+    def update_dns_record(
+        self,
+        zone_id: str,
+        *,
+        record_id: str,
+        hostname: str,
+        content: str,
+        proxied: bool,
+        record_type: str = "CNAME",
+    ) -> CloudflareDnsRecord:
+        del zone_id
+        record = CloudflareDnsRecord(
+            record_id=record_id,
+            name=hostname,
+            record_type=record_type,
             content=content,
             proxied=proxied,
         )
@@ -598,6 +619,7 @@ def test_install_skips_headscale_when_explicitly_disabled(tmp_path: Path) -> Non
             values={
                 "STACK_NAME": "headscale-stack",
                 "ROOT_DOMAIN": "example.com",
+               "VPS_HOST": "203.0.113.9",
                 "ENABLE_HEADSCALE": "false",
                 "HOST_OS_ID": "ubuntu",
                 "HOST_OS_VERSION_ID": "24.04",

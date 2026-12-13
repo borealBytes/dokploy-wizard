@@ -111,15 +111,18 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         del zone_id
-        return CloudflareDnsRecord(
+        record = CloudflareDnsRecord(
             record_id=f"dns-{hostname}",
             name=hostname,
-            record_type="CNAME",
+            record_type=record_type,
             content=content,
             proxied=proxied,
         )
+        self.dns_records[hostname] = record
+        return record
 
     def update_dns_record(
         self,
@@ -129,12 +132,13 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         self.dns_record_updates.append((zone_id, record_id, hostname, content, proxied))
         return CloudflareDnsRecord(
             record_id=record_id,
             name=hostname,
-            record_type="CNAME",
+            record_type=record_type,
             content=content,
             proxied=proxied,
         )
@@ -362,6 +366,7 @@ def _raw_env(overrides: dict[str, str] | None = None) -> RawEnvInput:
         "CLOUDFLARE_API_TOKEN": "token-123",
         "CLOUDFLARE_ZONE_ID": "zone-123",
         "ROOT_DOMAIN": "example.com",
+                "VPS_HOST": "203.0.113.9",
         "STACK_NAME": "wizard-stack",
     }
     if overrides is not None:
@@ -429,6 +434,7 @@ def test_networking_prunes_owned_dns_record_for_de_exposed_hostname() -> None:
             values={
                 "STACK_NAME": "wizard-stack",
                 "ROOT_DOMAIN": "example.com",
+                "VPS_HOST": "203.0.113.9",
                 "PACKS": "seaweedfs,filex",
             },
         )
@@ -491,6 +497,7 @@ def test_networking_keeps_repointed_stale_dns_record() -> None:
             values={
                 "STACK_NAME": "wizard-stack",
                 "ROOT_DOMAIN": "example.com",
+                "VPS_HOST": "203.0.113.9",
                 "PACKS": "seaweedfs",
             },
         )
@@ -513,13 +520,15 @@ def test_networking_keeps_repointed_stale_dns_record() -> None:
         ownership_ledger=ledger,
         backend=backend,
     )
-    # The zone query filters by tunnel content, so a record the operator
-    # repointed is invisible to the prune: it is neither deleted nor claimed,
-    # and its ledger entry is simply dropped.
+    # Prune matches by the LEDGER'S RECORD ID, so the repointed record is
+    # found — and the content guard refuses to delete it: an operator who
+    # repointed the name keeps their record while the ledger entry drops
+    # (the row is absent from the rebuilt ledger either way).
     assert backend.dns_deletions == []
     assert backend.dns_records["s3.example.com"].content == "origin.example.net"
     assert any(
-        "left the zone; dropped its ledger entry" in note for note in phase.result.notes
+        "no longer points at this tunnel; left in place" in note
+        for note in phase.result.notes
     )
 
 
@@ -968,3 +977,205 @@ def test_no_emails_and_no_gate_stays_skipped(tmp_path: Path) -> None:
     )
 
     assert phase.result.outcome == "skipped"
+
+
+# ---------------------------------------------------------------------------
+# Direct (grey-cloud) DNS lane — ADR 0020 addendum 2026-12-13 (defect twelve)
+# ---------------------------------------------------------------------------
+
+_HEADSCALE_ENV = {
+    "STACK_NAME": "wizard-stack",
+    "ROOT_DOMAIN": "example.com",
+    "CLOUDFLARE_ACCOUNT_ID": "account-123",
+    "CLOUDFLARE_API_TOKEN": "token-123",
+    "CLOUDFLARE_ZONE_ID": "zone-123",
+    "PACKS": "headscale",
+    "VPS_HOST": "203.0.113.9",
+}
+
+
+def _headscale_state() -> DesiredState:
+    return resolve_desired_state(
+        RawEnvInput(format_version=1, values=_HEADSCALE_ENV)
+    )
+
+
+def _backend_with_dns_records(records: dict[str, CloudflareDnsRecord]) -> FakeCloudflareBackend:
+    return FakeCloudflareBackend(
+        existing_tunnel=CloudflareTunnel(tunnel_id="tunnel-123", name="wizard-stack-tunnel"),
+        dns_records=records,
+    )
+
+
+def test_headscale_hostname_gets_grey_a_instead_of_tunnel_cname() -> None:
+    backend = _backend_with_dns_records({})
+    phase = reconcile_networking(
+        dry_run=False,
+        raw_env=RawEnvInput(format_version=1, values=_HEADSCALE_ENV),
+        desired_state=_headscale_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+    )
+    headscale = next(
+        record
+        for record in phase.result.dns_records
+        if record.hostname == "headscale.example.com"
+    )
+    assert headscale.action == "create"
+    assert headscale.content == "203.0.113.9"
+    assert headscale.proxied is False
+    created = backend.dns_records["headscale.example.com"]
+    assert created.record_type == "A"
+    assert created.proxied is False
+
+
+def test_direct_lane_never_fabricates_a_proxy_cname() -> None:
+    backend = _backend_with_dns_records({})
+    reconcile_networking(
+        dry_run=False,
+        raw_env=RawEnvInput(format_version=1, values=_HEADSCALE_ENV),
+        desired_state=_headscale_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+    )
+    assert (
+        backend.dns_records["headscale.example.com"].content == "203.0.113.9"
+    )  # the box IP — NOT <tunnel>.cfargotunnel.com
+
+
+def test_direct_lane_adopts_grey_a_and_survives_rerun() -> None:
+    grey = CloudflareDnsRecord(
+        record_id="daa898",
+        name="headscale.example.com",
+        record_type="A",
+        content="203.0.113.9",
+        proxied=False,
+    )
+    backend = _backend_with_dns_records({"headscale.example.com": grey})
+    env = RawEnvInput(format_version=1, values=_HEADSCALE_ENV)
+    phase = reconcile_networking(
+        dry_run=False,
+        raw_env=env,
+        desired_state=_headscale_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+    )
+    adopted = next(
+        record
+        for record in phase.result.dns_records
+        if record.hostname == "headscale.example.com"
+    )
+    assert adopted.action == "reuse_existing"
+    # The ledger row written by the adopt pass must satisfy the owned path,
+    # or the next pass hard-fails the ledger guard.
+    ledger = OwnershipLedger(
+        format_version=1,
+        resources=(
+            OwnedResource(
+                resource_type="cloudflare_dns_record",
+                resource_id=adopted.record_id,
+                scope="zone:zone-123:headscale.example.com",
+            ),
+        ),
+    )
+    again = reconcile_networking(
+        dry_run=False,
+        raw_env=env,
+        desired_state=_headscale_state(),
+        ownership_ledger=ledger,
+        backend=backend,
+    )
+    stable = next(
+        record
+        for record in again.result.dns_records
+        if record.hostname == "headscale.example.com"
+    )
+    assert stable.action == "reuse_owned"
+    assert backend.dns_record_updates == []  # never re-Proxied, never rewritten
+
+
+def test_direct_lane_retargets_stale_tunnel_cname() -> None:
+    stale = CloudflareDnsRecord(
+        record_id="dns-old",
+        name="headscale.example.com",
+        record_type="CNAME",
+        content="9191959d-0e4c-4e5d-a583-f17e1575151b.cfargotunnel.com",
+        proxied=True,
+    )
+    backend = _backend_with_dns_records({"headscale.example.com": stale})
+    phase = reconcile_networking(
+        dry_run=False,
+        raw_env=RawEnvInput(format_version=1, values=_HEADSCALE_ENV),
+        desired_state=_headscale_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+    )
+    record = next(
+        record
+        for record in phase.result.dns_records
+        if record.hostname == "headscale.example.com"
+    )
+    assert record.action == "update_existing"
+    assert backend.dns_record_updates == [
+        ("zone-123", "dns-old", "headscale.example.com", "203.0.113.9", False)
+    ]
+
+
+def test_direct_lane_refuses_to_overwrite_foreign_record() -> None:
+    foreign = CloudflareDnsRecord(
+        record_id="dns-foreign",
+        name="headscale.example.com",
+        record_type="TXT",
+        content="v=spf1 -all",
+        proxied=False,
+    )
+    backend = _backend_with_dns_records({"headscale.example.com": foreign})
+    with pytest.raises(Exception, match="foreign|unproxied A"):
+        reconcile_networking(
+            dry_run=False,
+            raw_env=RawEnvInput(format_version=1, values=_HEADSCALE_ENV),
+            desired_state=_headscale_state(),
+            ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+            backend=backend,
+        )
+
+
+def test_direct_lane_requires_ipv4_vps_host() -> None:
+    backend = _backend_with_dns_records({})
+    env_values = dict(_HEADSCALE_ENV, VPS_HOST="box.example.com")
+    with pytest.raises(Exception, match="VPS_HOST"):
+        reconcile_networking(
+            dry_run=False,
+            raw_env=RawEnvInput(format_version=1, values=env_values),
+            desired_state=_headscale_state(),
+            ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+            backend=backend,
+        )
+
+
+def test_prune_deletes_owned_direct_a_record_by_ledger_id() -> None:
+    grey = CloudflareDnsRecord(
+        record_id="dns-headscale",
+        name="headscale.example.com",
+        record_type="A",
+        content="203.0.113.9",
+        proxied=False,
+    )
+    backend = _backend_with_dns_records({"headscale.example.com": grey})
+    reconcile_networking(
+        dry_run=False,
+        raw_env=RawEnvInput(format_version=1, values=_HEADSCALE_ENV),
+        desired_state=_desired_state(),  # headscale no longer enabled
+        ownership_ledger=OwnershipLedger(
+            format_version=1,
+            resources=(
+                OwnedResource(
+                    resource_type="cloudflare_dns_record",
+                    resource_id="dns-headscale",
+                    scope="zone:zone-123:headscale.example.com",
+                ),
+            ),
+        ),
+        backend=backend,
+    )
+    assert ("zone-123", "dns-headscale") in backend.dns_deletions

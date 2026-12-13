@@ -225,6 +225,7 @@ def test_apply_prompt_selection_records_enabled_packs_and_generated_credentials(
         format_version=1,
         values={
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
         },
     )
 

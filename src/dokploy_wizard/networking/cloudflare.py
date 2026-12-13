@@ -129,6 +129,7 @@ class CloudflareBackend(Protocol):
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord: ...
 
     def update_dns_record(
@@ -139,6 +140,7 @@ class CloudflareBackend(Protocol):
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord: ...
 
     def delete_dns_record(self, zone_id: str, *, record_id: str) -> None: ...
@@ -435,12 +437,13 @@ class CloudflareApiBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         if self._mock_zone_ok is not None:
             return CloudflareDnsRecord(
                 record_id=_mock_dns_record_id(hostname),
                 name=hostname.lower(),
-                record_type="CNAME",
+                record_type=record_type,
                 content=content,
                 proxied=proxied,
             )
@@ -452,7 +455,7 @@ class CloudflareApiBackend:
                 "content": content,
                 "name": hostname,
                 "proxied": proxied,
-                "type": "CNAME",
+                "type": record_type,
             },
         )
         return _parse_dns_record(payload)
@@ -465,12 +468,13 @@ class CloudflareApiBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         if self._mock_zone_ok is not None:
             return CloudflareDnsRecord(
                 record_id=record_id,
                 name=hostname.lower(),
-                record_type="CNAME",
+                record_type=record_type,
                 content=content,
                 proxied=proxied,
             )
@@ -482,7 +486,7 @@ class CloudflareApiBackend:
                 "content": content,
                 "name": hostname,
                 "proxied": proxied,
-                "type": "CNAME",
+                "type": record_type,
             },
         )
         return _parse_dns_record(payload)

@@ -139,6 +139,7 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         self.create_dns_calls += 1
         if self.dns_records is None:
@@ -146,7 +147,29 @@ class FakeCloudflareBackend:
         record = CloudflareDnsRecord(
             record_id=f"dns-{hostname}",
             name=hostname,
-            record_type="CNAME",
+            record_type=record_type,
+            content=content,
+            proxied=proxied,
+        )
+        self.dns_records[hostname] = record
+        return record
+    def update_dns_record(
+        self,
+        zone_id: str,
+        *,
+        record_id: str,
+        hostname: str,
+        content: str,
+        proxied: bool,
+        record_type: str = "CNAME",
+    ) -> CloudflareDnsRecord:
+        del zone_id
+        if self.dns_records is None:
+            self.dns_records = {}
+        record = CloudflareDnsRecord(
+            record_id=record_id,
+            name=hostname,
+            record_type=record_type,
             content=content,
             proxied=proxied,
         )
@@ -312,6 +335,7 @@ def _auth_required_raw_env() -> RawEnvInput:
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -326,6 +350,7 @@ def _auth_email_only_raw_env() -> RawEnvInput:
         values={
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "ENABLE_HEADSCALE": "true",
@@ -423,9 +448,9 @@ def test_install_reuses_existing_matching_state_and_detects_already_present(tmp_
             "headscale.example.com": CloudflareDnsRecord(
                 record_id="dns-headscale.example.com",
                 name="headscale.example.com",
-                record_type="CNAME",
-                content="bootstrap-tunnel.cfargotunnel.com",
-                proxied=True,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
             # The first pass published the LiteLLM admin hostname, so the rerun has to
             # see it as an existing record or the ownership ledger fails closed.
@@ -633,6 +658,7 @@ def test_install_rejects_partial_existing_state(tmp_path: Path) -> None:
                 "values": {
                     "STACK_NAME": "core-low-stack",
                     "ROOT_DOMAIN": "example.com",
+                    "VPS_HOST": "203.0.113.9",
                 },
             }
         )
@@ -904,6 +930,7 @@ def _full_stack_raw_env(**overrides: str) -> RawEnvInput:
     values = {
         "STACK_NAME": "wizard-stack",
         "ROOT_DOMAIN": "example.com",
+        "VPS_HOST": "203.0.113.9",
         "HOST_OS_ID": "ubuntu",
         "HOST_OS_VERSION_ID": "24.04",
         "HOST_CPU_COUNT": "4",

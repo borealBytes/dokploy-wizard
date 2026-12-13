@@ -84,13 +84,14 @@ def test_validate_preserved_phases_allows_legacy_cloudflare_access_ownership_gap
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
             },
         )
     )
     raw_env = RawEnvInput(
         format_version=1,
-        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"},
+        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"},
     )
     ownership_ledger = OwnershipLedger(format_version=1, resources=())
 
@@ -129,13 +130,14 @@ def test_validate_preserved_phases_still_rejects_cloudflare_access_drift_when_ow
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
             },
         )
     )
     raw_env = RawEnvInput(
         format_version=1,
-        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"},
+        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"},
     )
     ownership_ledger = OwnershipLedger(
         format_version=1,
@@ -176,6 +178,7 @@ def test_validate_preserved_phases_rejects_invalid_shared_core_postgres_allocati
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_MATRIX": "true",
                 "MATRIX_SUBDOMAIN": "matrix.openmerge.me",
             },
@@ -227,7 +230,7 @@ def test_validate_preserved_phases_rejects_invalid_shared_core_postgres_allocati
     with pytest.raises(LifecycleDriftError, match="Shared-core Postgres allocations are not ready"):
         _validate(
             raw_env=RawEnvInput(
-                format_version=1, values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"}
+                format_version=1, values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"}
             ),
             desired_state=desired_state,
             ownership_ledger=OwnershipLedger(
@@ -272,6 +275,7 @@ def test_litellm_rerun_preserves_keys_and_ownership(tmp_path: Path) -> None:
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
             },
         )
     )
@@ -340,7 +344,7 @@ def test_litellm_rerun_preserves_keys_and_ownership(tmp_path: Path) -> None:
     report = _validate(
         raw_env=RawEnvInput(
             format_version=1,
-            values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"},
+            values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"},
         ),
         desired_state=desired_state,
         ownership_ledger=OwnershipLedger(
@@ -384,6 +388,7 @@ def test_validate_preserved_phases_rejects_stale_litellm_shared_core_config() ->
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_CODER": "true",
                 "AI_DEFAULT_API_KEY": "shared-key",
                 "AI_DEFAULT_BASE_URL": "https://models.example.com/v1",
@@ -449,6 +454,7 @@ def test_validate_preserved_phases_rejects_stale_litellm_shared_core_config() ->
                 values={
                     "STACK_NAME": "openmerge",
                     "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                     "ENABLE_CODER": "true",
                     "AI_DEFAULT_API_KEY": "shared-key",
                     "AI_DEFAULT_BASE_URL": "https://models.example.com/v1",
@@ -492,6 +498,7 @@ def test_validate_preserved_phases_rejects_stale_litellm_virtual_keys() -> None:
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_CODER": "true",
                 "AI_DEFAULT_API_KEY": "shared-key",
                 "AI_DEFAULT_BASE_URL": "https://models.example.com/v1",
@@ -558,6 +565,7 @@ def test_validate_preserved_phases_rejects_stale_litellm_virtual_keys() -> None:
                 values={
                     "STACK_NAME": "openmerge",
                     "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                     "ENABLE_CODER": "true",
                     "AI_DEFAULT_API_KEY": "shared-key",
                     "AI_DEFAULT_BASE_URL": "https://models.example.com/v1",
@@ -601,6 +609,7 @@ def test_validate_preserved_phases_rejects_stale_tunnel_ingress() -> None:
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "CLOUDFLARE_ACCOUNT_ID": "account-123",
                 "CLOUDFLARE_ZONE_ID": "zone-123",
                 "ENABLE_HEADSCALE": "true",
@@ -639,10 +648,18 @@ def test_validate_preserved_phases_rejects_stale_tunnel_ingress() -> None:
                 else "dns-2"
             ),
                 name=kwargs["hostname"],
-                record_type="CNAME",
-                content=kwargs.get("content")
-                or "8df8d550-b8ad-4444-ad28-b17f1291b5f2.cfargotunnel.com",
-                proxied=True,
+                # ADR 0020 direct-DNS lane: headscale's steady state is an
+                # unproxied grey A on the box IPv4, so the drift probe
+                # scripts it that way (the proxy-era CNAME migration is
+                # pinned in test_networking_planner).
+                record_type="A" if kwargs["hostname"] == "headscale.openmerge.me" else "CNAME",
+                content=(
+                    "203.0.113.9"
+                    if kwargs["hostname"] == "headscale.openmerge.me"
+                    else kwargs.get("content")
+                    or "8df8d550-b8ad-4444-ad28-b17f1291b5f2.cfargotunnel.com"
+                ),
+                proxied=kwargs["hostname"] != "headscale.openmerge.me",
             ),
         ),
         create_dns_record=lambda zone_id, **kwargs: CloudflareDnsRecord(
@@ -704,6 +721,7 @@ def _networking_drift_raw_env() -> RawEnvInput:
         values={
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
             "CLOUDFLARE_ACCOUNT_ID": "account-123",
             "CLOUDFLARE_ZONE_ID": "zone-123",
             "ENABLE_HEADSCALE": "true",
@@ -760,10 +778,18 @@ def test_validate_preserved_phases_accepts_pushed_tunnel_ingress_including_admin
                     else "dns-2"
                 ),
                 name=kwargs["hostname"],
-                record_type="CNAME",
-                content=kwargs.get("content")
-                or "8df8d550-b8ad-4444-ad28-b17f1291b5f2.cfargotunnel.com",
-                proxied=True,
+                # ADR 0020 direct-DNS lane: headscale's steady state is an
+                # unproxied grey A on the box IPv4, so the drift probe
+                # scripts it that way (the proxy-era CNAME migration is
+                # pinned in test_networking_planner).
+                record_type="A" if kwargs["hostname"] == "headscale.openmerge.me" else "CNAME",
+                content=(
+                    "203.0.113.9"
+                    if kwargs["hostname"] == "headscale.openmerge.me"
+                    else kwargs.get("content")
+                    or "8df8d550-b8ad-4444-ad28-b17f1291b5f2.cfargotunnel.com"
+                ),
+                proxied=kwargs["hostname"] != "headscale.openmerge.me",
             ),
         ),
         create_dns_record=lambda zone_id, **kwargs: CloudflareDnsRecord(
@@ -846,6 +872,7 @@ def _docuseal_drift_raw_env() -> RawEnvInput:
         values={
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
             "ENABLE_DOCUSEAL": "true",
         },
     )
@@ -906,6 +933,7 @@ def test_validate_preserved_phases_rejects_unhealthy_preserved_seaweedfs_and_cod
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_SEAWEEDFS": "true",
                 "SEAWEEDFS_ACCESS_KEY": "key",
                 "SEAWEEDFS_SECRET_KEY": "secret",
@@ -957,7 +985,7 @@ def test_validate_preserved_phases_rejects_unhealthy_preserved_seaweedfs_and_cod
     with pytest.raises(LifecycleDriftError, match="SeaweedFS health check no longer passes"):
         _validate(
             raw_env=RawEnvInput(
-                format_version=1, values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"}
+                format_version=1, values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"}
             ),
             desired_state=desired_state,
             ownership_ledger=OwnershipLedger(format_version=1, resources=()),
@@ -968,7 +996,7 @@ def test_validate_preserved_phases_rejects_unhealthy_preserved_seaweedfs_and_cod
     with pytest.raises(LifecycleDriftError, match="Coder health check no longer passes"):
         _validate(
             raw_env=RawEnvInput(
-                format_version=1, values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"}
+                format_version=1, values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"}
             ),
             desired_state=desired_state,
             ownership_ledger=OwnershipLedger(format_version=1, resources=()),
@@ -991,6 +1019,7 @@ def test_preserved_access_probe_is_state_dir_aware(
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
                 "CASDOOR_FRONT_DOOR": "1",
             },
@@ -998,7 +1027,7 @@ def test_preserved_access_probe_is_state_dir_aware(
     )
     raw_env = RawEnvInput(
         format_version=1,
-        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"},
+        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"},
     )
     captured: dict[str, Any] = {}
 
@@ -1042,13 +1071,14 @@ def test_preserved_access_probe_resumes_pending_teardown(
             values={
                 "STACK_NAME": "openmerge",
                 "ROOT_DOMAIN": "openmerge.me",
+                "VPS_HOST": "203.0.113.9",
                 "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
             },
         )
     )
     raw_env = RawEnvInput(
         format_version=1,
-        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me"},
+        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"},
     )
     monkeypatch.setattr(
         "dokploy_wizard.lifecycle.drift.reconcile_cloudflare_access",

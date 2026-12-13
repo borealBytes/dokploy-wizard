@@ -537,18 +537,21 @@ const SHOTS = [
   },
   {
     shot: 'headscale-oidc', area: 'headscale', terminal: true,
-    caption: 'Headscale has no web UI at all — the door proof is its OIDC start route answering a redirect to the shared login (callback /oidc/callback, unversioned since 2021), and nodes arriving claim-mapped to their door logins.',
+    caption: 'Headscale has no web UI and no standalone OIDC start route — the door proof is its per-registration flow: tailscaled prints /register/<authID>, that 302s into the shared login, and the node lands on the confirmation interstitial claim-mapped to the door user (measured on a throwaway node; the direct edge must be DNS-only — Cloudflare’s proxy hop drops the TS2021 upgrade POST).',
     steps: [],
-    // Box-captured on the reference box (curl -si on the OIDC start
-    // route). Finals pass re-reads these bytes from the box so the query
-    // string is exactly this box’s app-headscale client.
+    // Box-captured on the reference box (defect-ten walk): real bytes from
+    // the tailscale client, the register 302, and the confirmed landing.
     terminal: {
-      title: 'root@«your-domain» — curl -si …/oidc/start',
+      title: 'root@«your-domain» — headscale node login walk',
       lines: [
-        '$ curl -si https://headscale.«your-domain»/oidc/start | head -4',
+        '$ docker logs hs-node 2>&1 | grep -m1 "https://headscale"  # tailscaled hands out the door',
+        'Please visit https://headscale.«your-domain»/register/hskey-authreq-… to authenticate this device',
+        '$ curl -si https://headscale.«your-domain»/register/hskey-authreq-… | head -3',
         'HTTP/2 302',
-        'location: https://auth.«your-domain»/login/oauth/authorize?client_id=app-headscale&redirect_uri=https%3A%2F%2Fheadscale.«your-domain»%2Foidc%2Fcallback&response_type=code&scope=openid+profile+email&state=…',
-        '',
+        'location: https://auth.«your-domain»/login/oauth/authorize?access_type=offline&client_id=dw-…&code_challenge=…&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fheadscale.«your-domain»%2Foidc%2Fcallback&response_type=code&scope=openid+profile+email&state=…',
+        '$ # casdoor session rides the jar → /oidc/callback → 303 → the confirm interstitial (hidden field headscale_register_confirm)',
+        '$ curl -sk -b jar -X POST https://headscale.«your-domain»/register/confirm/hskey-authreq-… | grep -o "Node registered"',
+        'Node registered          →  $ tailscale ip -4   100.6x.y.z',
       ],
     },
   },

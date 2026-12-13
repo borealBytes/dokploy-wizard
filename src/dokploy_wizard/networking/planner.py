@@ -128,18 +128,37 @@ def reconcile_networking(
     litellm_admin_hostname = resolve_litellm_admin_hostname(
         raw_env=raw_env, desired_state=desired_state
     )
+    direct_hostnames = _direct_ingress_hostnames(desired_state)
     dns_records, dns_resource_ids, dns_notes = _resolve_dns_records(
         dry_run=dry_run,
         zone_id=credentials.zone_id,
         dns_target=dns_target,
         hostnames=tuple(
-            sorted(_public_hostnames(desired_state, litellm_admin_hostname=litellm_admin_hostname).values())
+            sorted(
+                hostname
+                for hostname in _public_hostnames(
+                    desired_state, litellm_admin_hostname=litellm_admin_hostname
+                ).values()
+                if hostname not in direct_hostnames
+            )
         ),
         degradable_conflict_hostnames=_degradable_dns_conflict_hostnames(desired_state),
         ownership_ledger=ownership_ledger,
         backend=backend,
     )
     notes.extend(dns_notes)
+    direct_records, direct_resource_ids, direct_notes = _reconcile_direct_dns(
+        dry_run=dry_run,
+        zone_id=credentials.zone_id,
+        hostnames=direct_hostnames,
+        raw_env=raw_env,
+        ownership_ledger=ownership_ledger,
+        backend=backend,
+    )
+    if direct_hostnames:
+        dns_records = dns_records + direct_records
+        dns_resource_ids.update(direct_resource_ids)
+        notes.extend(direct_notes)
 
     ingress_rules = _build_tunnel_ingress(
         desired_state, litellm_admin_hostname=litellm_admin_hostname
@@ -1067,6 +1086,243 @@ def _resolve_dns_records(
     return tuple(planned_records), resource_ids, tuple(notes)
 
 
+def _direct_ingress_hostnames(desired_state: DesiredState) -> frozenset[str]:
+    # ADR 0020 addendum 2026-12-13 (defect ten): headscale's node login rides
+    # an HTTP/1.1 upgrade POST that the Cloudflare proxy drops (the h2c label
+    # people reach for is backwards — HTTP/2 forbids Upgrade), and the proxy
+    # also caps request bodies at 100 MB (ADR 0029's second measured case).
+    # Such hostnames get an unproxied grey-cloud A record on the box's own
+    # IPv4 instead of a tunnel CNAME. This set is the wedge ADR 0029 removes
+    # wholesale when ingress goes direct for everything.
+    hostnames: set[str] = set()
+    headscale_hostname = desired_state.hostnames.get("headscale")
+    if headscale_hostname is not None and "headscale" in desired_state.enabled_packs:
+        hostnames.add(headscale_hostname)
+    return frozenset(hostnames)
+
+
+def _reconcile_direct_dns(
+    *,
+    dry_run: bool,
+    zone_id: str,
+    hostnames: frozenset[str],
+    raw_env: RawEnvInput,
+    ownership_ledger: OwnershipLedger,
+    backend: CloudflareBackend,
+) -> tuple[tuple[PlannedDnsRecord, ...], dict[str, str], tuple[str, ...]]:
+    """Grey-cloud A records for direct-only hostnames (see _direct_ingress_hostnames).
+
+    The target follows ``VPS_HOST`` so a re-run against a new box address
+    re-points the record itself. A manually placed grey A with the right
+    shape is adopted into the ledger rather than fought; a record still
+    wearing one of our tunnel CNAMEs is retargeted. Foreign records are a
+    hard error — the wizard will not silently step on someone else's name.
+    """
+    if not hostnames:
+        return (), {}, ()
+    expected = str(raw_env.values.get("VPS_HOST", "") or "").strip().lower()
+    if not _looks_like_ipv4(expected):
+        raise CloudflareError(
+            "Direct-ingress hostnames need VPS_HOST set to the box's IPv4: "
+            f"{', '.join(sorted(hostnames))} cannot traverse the Cloudflare proxy."
+        )
+    planned: list[PlannedDnsRecord] = []
+    resource_ids: dict[str, str] = {}
+    notes: list[str] = []
+    for hostname in sorted(hostnames):
+        owned = _find_owned_dns_record(ownership_ledger, zone_id, hostname)
+        existing = backend.list_dns_records(
+            zone_id, hostname=hostname, record_type=None, content=None
+        )
+        record = existing[0] if len(existing) == 1 else None
+        if owned is not None:
+            # A direct-lane ledger row is SELF-HEALING, unlike the CNAME
+            # lane's hard guard: the zone is the authority on a hostname
+            # whose record shape the proxy era kept getting wrong. The
+            # owned-id record wins when present; otherwise the single
+            # record under the name decides the transition — a correct
+            # grey A re-points the ledger (the out-of-band rehearsal case),
+            # a tunnel CNAME is retargeted, an absent record is recreated.
+            matching = next(
+                (r for r in existing if r.record_id == owned.resource_id),
+                None,
+            )
+            if matching is None:
+                matching = record
+            if matching is None:
+                note = (
+                    f"DNS record for direct-only '{hostname}' left the zone; "
+                    "recreating it."
+                )
+                if dry_run:
+                    planned.append(
+                        PlannedDnsRecord(
+                            action="create",
+                            hostname=hostname,
+                            record_id=f"planned-{hostname}",
+                            content=expected,
+                            proxied=False,
+                        )
+                    )
+                    notes.append(note)
+                    continue
+                created = backend.create_dns_record(
+                    zone_id,
+                    hostname=hostname,
+                    content=expected,
+                    proxied=False,
+                    record_type="A",
+                )
+                planned.append(
+                    PlannedDnsRecord(
+                        action="create",
+                        hostname=hostname,
+                        record_id=created.record_id,
+                        content=created.content,
+                        proxied=False,
+                    )
+                )
+                resource_ids[hostname] = created.record_id
+                notes.append(note)
+                continue
+            if (
+                matching.record_type == "A"
+                and not matching.proxied
+                and matching.content == expected
+            ):
+                if matching.record_id == owned.resource_id:
+                    planned.append(
+                        PlannedDnsRecord(
+                            action="reuse_owned",
+                            hostname=hostname,
+                            record_id=matching.record_id,
+                            content=matching.content,
+                            proxied=False,
+                        )
+                    )
+                    resource_ids[hostname] = matching.record_id
+                    continue
+                planned.append(
+                    PlannedDnsRecord(
+                        action="reuse_existing",
+                        hostname=hostname,
+                        record_id=matching.record_id,
+                        content=matching.content,
+                        proxied=False,
+                    )
+                )
+                resource_ids[hostname] = matching.record_id
+                notes.append(
+                    f"Re-pointed the ledger row for direct-only '{hostname}' to the "
+                    f"grey A record {matching.record_id} that the zone actually holds."
+                )
+                continue
+            record = matching
+        if record is not None:
+            if record.record_type == "A" and not record.proxied and record.content == expected:
+                planned.append(
+                    PlannedDnsRecord(
+                        action="reuse_existing",
+                        hostname=hostname,
+                        record_id=record.record_id,
+                        content=record.content,
+                        proxied=False,
+                    )
+                )
+                resource_ids[hostname] = record.record_id
+                notes.append(
+                    f"Adopted the existing direct A record for '{hostname}' into the ownership ledger."
+                )
+                continue
+            if record.record_type == "CNAME" and record.content.lower().endswith(
+                _CLOUDFLARE_TUNNEL_CNAME_SUFFIX
+            ):
+                # Still wearing a tunnel CNAME from the proxy era: ours to
+                # retarget — grey-cloud is the only shape that can serve this
+                # hostname at all.
+                if dry_run:
+                    record = CloudflareDnsRecord(
+                        record_id=record.record_id,
+                        name=hostname,
+                        record_type="A",
+                        content=expected,
+                        proxied=False,
+                    )
+                else:
+                    record = backend.update_dns_record(
+                        zone_id,
+                        record_id=record.record_id,
+                        hostname=hostname,
+                        content=expected,
+                        proxied=False,
+                        record_type="A",
+                    )
+                planned.append(
+                    PlannedDnsRecord(
+                        action="update_existing",
+                        hostname=hostname,
+                        record_id=record.record_id,
+                        content=record.content,
+                        proxied=False,
+                    )
+                )
+                resource_ids[hostname] = record.record_id
+                notes.append(
+                    f"Retargeted '{hostname}' from the tunnel CNAME to a direct A record "
+                    f"on {expected} — the proxy drops this hostname's protocol."
+                )
+                continue
+            raise CloudflareError(
+                f"DNS record '{hostname}' must be an unproxied A record on {expected} "
+                f"for direct ingress, but Cloudflare holds a proxied={int(record.proxied)} "
+                f"{record.record_type or 'UNKNOWN'} record -> {record.content}. The wizard "
+                "will not overwrite a foreign record."
+            )
+        if dry_run:
+            planned.append(
+                PlannedDnsRecord(
+                    action="create",
+                    hostname=hostname,
+                    record_id=f"planned-{hostname}",
+                    content=expected,
+                    proxied=False,
+                )
+            )
+            continue
+        created = backend.create_dns_record(
+            zone_id,
+            hostname=hostname,
+            content=expected,
+            proxied=False,
+            record_type="A",
+        )
+        planned.append(
+            PlannedDnsRecord(
+                action="create",
+                hostname=hostname,
+                record_id=created.record_id,
+                content=created.content,
+                proxied=False,
+            )
+        )
+        resource_ids[hostname] = created.record_id
+    notes.append(
+        "Direct (grey-cloud) DNS reconciled for "
+        f"{', '.join(sorted(hostnames))} — their protocol cannot traverse the proxy."
+    )
+    return tuple(planned), resource_ids, tuple(notes)
+
+
+def _looks_like_ipv4(value: str) -> bool:
+    parts = value.split(".")
+    if len(parts) != 4:
+        return False
+    for part in parts:
+        if not part.isdigit() or not 0 <= int(part) <= 255:
+            return False
+    return True
+
+
 def _prune_stale_dns_records(
     *,
     dry_run: bool,
@@ -1086,15 +1342,19 @@ def _prune_stale_dns_records(
         hostname = resource.scope.removeprefix(prefix)
         if hostname in desired_hostnames:
             continue
+        # List by name but match by the LEDGER'S RECORD ID: a retargeted
+        # record (proxy-era CNAME -> direct A) keeps its id while changing
+        # type and content, and a type-filtered lookup would miss an owned A
+        # record we just stopped owning and leave it undeletable.
         records = backend.list_dns_records(
             zone_id,
             hostname=hostname,
-            record_type="CNAME",
-            content=dns_target,
+            record_type=None,
+            content=None,
         )
         matching = next(
             (record for record in records if record.record_id == resource.resource_id),
-            records[0] if records else None,
+            None,
         )
         if matching is None:
             notes.append(
@@ -1104,11 +1364,17 @@ def _prune_stale_dns_records(
         if dry_run:
             notes.append(f"Would delete stale DNS record for '{hostname}'.")
             continue
-        # Only delete a record that still carries this tunnel's target; an
-        # operator who repointed the name keeps their record.
-        if matching.content != dns_target:
+        # Only delete a record that still carries this tunnel's target (or
+        # the direct A shape the wizard writes); an operator who repointed
+        # the name keeps their record.
+        if matching.record_type == "CNAME" and matching.content != dns_target:
             notes.append(
                 f"DNS record for '{hostname}' no longer points at this tunnel; left in place."
+            )
+            continue
+        if matching.record_type not in {"CNAME", "A"}:
+            notes.append(
+                f"DNS record for '{hostname}' is no longer a wizard record type; left in place."
             )
             continue
         backend.delete_dns_record(zone_id, record_id=matching.record_id)

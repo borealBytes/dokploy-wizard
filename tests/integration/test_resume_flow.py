@@ -105,12 +105,33 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         del zone_id
         record = CloudflareDnsRecord(
             record_id=f"dns-{hostname}",
             name=hostname,
-            record_type="CNAME",
+            record_type=record_type,
+            content=content,
+            proxied=proxied,
+        )
+        self.dns_records[hostname] = record
+        return record
+    def update_dns_record(
+        self,
+        zone_id: str,
+        *,
+        record_id: str,
+        hostname: str,
+        content: str,
+        proxied: bool,
+        record_type: str = "CNAME",
+    ) -> CloudflareDnsRecord:
+        del zone_id
+        record = CloudflareDnsRecord(
+            record_id=record_id,
+            name=hostname,
+            record_type=record_type,
             content=content,
             proxied=proxied,
         )

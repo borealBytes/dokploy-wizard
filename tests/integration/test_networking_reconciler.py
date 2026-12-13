@@ -172,12 +172,33 @@ class FakeCloudflareBackend:
         hostname: str,
         content: str,
         proxied: bool,
+        record_type: str = "CNAME",
     ) -> CloudflareDnsRecord:
         self.create_dns_calls += 1
         record = CloudflareDnsRecord(
             record_id=f"dns-{hostname}",
             name=hostname,
-            record_type="CNAME",
+            record_type=record_type,
+            content=content,
+            proxied=proxied,
+        )
+        self.dns_records[hostname] = record
+        return record
+    def update_dns_record(
+        self,
+        zone_id: str,
+        *,
+        record_id: str,
+        hostname: str,
+        content: str,
+        proxied: bool,
+        record_type: str = "CNAME",
+    ) -> CloudflareDnsRecord:
+        del zone_id
+        record = CloudflareDnsRecord(
+            record_id=record_id,
+            name=hostname,
+            record_type=record_type,
             content=content,
             proxied=proxied,
         )
@@ -413,9 +434,12 @@ def test_install_rerun_uses_ledger_owned_networking_resources(tmp_path: Path) ->
             "headscale.example.com": CloudflareDnsRecord(
                 record_id="dns-headscale.example.com",
                 name="headscale.example.com",
-                record_type="CNAME",
-                content="tunnel-created.cfargotunnel.com",
-                proxied=True,
+                # ADR 0020 direct-DNS lane: headscale's steady state is an
+                # unproxied grey A on the box IPv4 (the proxy-era CNAME
+                # retarget is pinned in test_networking_planner).
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
             # ADR 0020: the first pass created a record for the Casdoor IdP
             # hostname too, so the rerun must find it owned in the zone.
