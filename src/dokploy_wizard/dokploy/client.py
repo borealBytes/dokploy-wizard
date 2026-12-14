@@ -250,7 +250,11 @@ class DokployApiClient:
         # writeTraefikEnv returns IMMEDIATELY and recreates the container in
         # the background (Dokploy source) — callers that care about the edge
         # being back must poll settings.health.
-        self._request_json("POST", "/api/settings.writeTraefikEnv", {"env": env})
+        # The CLI lane answers a bare `true` here (box-measured): scalars must
+        # ride, or the mutation looks like a transport failure.
+        self._request_json(
+            "POST", "/api/settings.writeTraefikEnv", {"env": env}, allow_scalar=True
+        )
 
     def settings_healthy(self) -> bool:
         try:
