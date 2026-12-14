@@ -92,9 +92,12 @@ SYSTEM_CA_BUNDLE_CANDIDATES = (
     Path("/etc/pki/tls/certs/ca-bundle.crt"),
 )
 
-# (STAGING) Ersatz Emmer YR2, the LE staging RSA intermediate, captured from
-# the reference box's serving chain (Traefik serves leaf+YR2+Yam; anchoring on
-# YR2 verifies with partial-chain semantics in both openssl and Go).
+# The LE staging intermediates, captured from the reference box's serving
+# chain. Traefik/lego picks either key family per issuance (measured at the
+# production flip: the RSA leg chains via (STAGING) Ersatz Emmer YR2, the
+# ECDSA leg via (STAGING) Dastardly Durum YR1), so the bundle ships BOTH
+# anchors; partial-chain verification against either intermediate works in
+# both the OpenSSL and Go lanes.
 STAGING_YR2_ANCHOR_PEM = """-----BEGIN CERTIFICATE-----
 MIIFDjCCAvagAwIBAgIQP62QbC8DAdGNbaR7NzBv3jANBgkqhkiG9w0BAQsFADBD
 MQswCQYDVQQGEwJVUzENMAsGA1UEChMESVNSRzElMCMGA1UEAxMcKFNUQUdJTkcp
@@ -128,6 +131,40 @@ DS4=
 """
 
 
+# The concatenated anchor block the bundle appends to the system store.
+STAGING_ANCHOR_PEMS = STAGING_YR2_ANCHOR_PEM + (STAGING_YR1_ANCHOR_PEM := """-----BEGIN CERTIFICATE-----
+MIIFETCCAvmgAwIBAgIQRWi894FoouBfrwFWfZWO7zANBgkqhkiG9w0BAQsFADBD
+MQswCQYDVQQGEwJVUzENMAsGA1UEChMESVNSRzElMCMGA1UEAxMcKFNUQUdJTkcp
+IFlvbmRlciBZYW0gUm9vdCBZUjAeFw0yNTA5MDMwMDAwMDBaFw0yODA5MDIyMzU5
+NTlaME0xCzAJBgNVBAYTAlVTMRYwFAYDVQQKEw1MZXQncyBFbmNyeXB0MSYwJAYD
+VQQDEx0oU1RBR0lORykgRGFzdGFyZGx5IER1cnVtIFlSMTCCASIwDQYJKoZIhvcN
+AQEBBQADggEPADCCAQoCggEBAKK0tC1PDqVC2JEsmE2r5wYiYIiBDFSLl3CeWkPw
+ma+tQRyqRKThYp1aLKWK2thJhnITE+3wD1LmJNRrkr1CS//K4HFfbSWXDcm+xaRG
+Uv39E1ozgJLFuosuZIy5U8BKVPiAG3PNsfVehDpNJ7XDk5PrXc2i5Do8RtHFqBog
+gkX2SC5a16LCuMxnOQ5JmgTOemQDgS3/+n5ctxYtOTP8OjatEYApfaH0bOgUxtbb
+YFrLlLYF0j8wN376Zgm4NJGqAjA9IDmpGXg8QpTjXK1XxhoQ2Uo2UnD1k61uiwOV
+QXhs9MzbYgUUsYo7RJctne50h7fyg8xtClLAnACSMCl4NYkCAwEAAaOB9jCB8zAO
+BgNVHQ8BAf8EBAMCAYYwEwYDVR0lBAwwCgYIKwYBBQUHAwEwEgYDVR0TAQH/BAgw
+BgEB/wIBADAdBgNVHQ4EFgQU7P6uivd2uMbzKBrVIapOvoZ0KocwHwYDVR0jBBgw
+FoAUULHXmAJQX9syRhtYwWhAciRvSsEwNgYIKwYBBQUHAQEEKjAoMCYGCCsGAQUF
+BzAChhpodHRwOi8vc3RnLXlyLmkubGVuY3Iub3JnLzATBgNVHSAEDDAKMAgGBmeB
+DAECATArBgNVHR8EJDAiMCCgHqAchhpodHRwOi8vc3RnLXlyLmMubGVuY3Iub3Jn
+LzANBgkqhkiG9w0BAQsFAAOCAgEAI1y3yatfbP4x1jQnYyQy/bnyKQ0mJB4Z2xT0
+GoXbS/1XlfUVABpn93b3CsCMbf3gtSNeEyeEZlgwvl+B+BFHA51gFnbGc3hEmRGq
+50ygylLlKpm4CBV/VSzurZEPaICx6XfPe5mj2g9cqZZmxF9wl3Cgf0A0JrHWkqxs
+N289a1D/OrhbJKWWo+Fz2WzgfIKxRqspFHSXnsoj2eAWZBRWAt0C5g3ci4Q0fKSa
+/fpUZNELy+78Kxi9/6mC+z9kFZ6A7JOxQDrLYupjDRwvRlYzOWpoEbSsKp5G9CWN
+91kj1vzBaZK14kgUyDSjE1sNxDuVsu3/rcezRAfeOBwUunt/vodHzl1Ie0dxpFrB
+u7cwZgghxlWP848cYhc8eoD1HRiVCKK243GVN/8bqro05ldmxUmF8uEWb9yLil5E
+9fsZTzhW+CYlO4ovt8pmlgFyBpxk5IFgHlbivOdGJj4InyYLqRzgianIRKbwZ8Zl
+1I6SBprzmcJyZUuL921u1+BAd6zHLYrSovWQoVmN1zWjV5NhtlJvHirGyvawP1PS
+vitQi1/iBVGxgXWDFZx3QWyr0kMzSryx5RFGzUD+9c7PfrCtO/nYwpOwAdcZkBtS
+AyNn6uXPSjoNCA4lSKugArqKRGCbJwZIVPxBHrXSjvUSplAcPss/dYrx+r97AdMw
+YJlfyJg=
+-----END CERTIFICATE-----
+""")
+
+
 def acme_staging_enabled(values: Mapping[str, str]) -> bool:
     """Read the cutover-only staging knob from raw env (ADR 0029)."""
     return str(values.get(_ACME_STAGING_ENV_KEY, "") or "").strip().lower() in _ACME_STAGING_TRUTHY
@@ -147,8 +184,8 @@ def render_staging_ca_bundle() -> str:
             system = candidate.read_text(encoding="utf-8").rstrip("\n")
         except OSError:
             continue
-        return f"{system}\n{STAGING_YR2_ANCHOR_PEM}"
-    return STAGING_YR2_ANCHOR_PEM
+        return system + "\n" + STAGING_ANCHOR_PEMS
+    return STAGING_ANCHOR_PEMS
 
 DEFAULT_ACME_EMAIL = "test@localhost.com"
 

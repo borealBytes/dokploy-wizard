@@ -12,8 +12,8 @@ import pytest
 from dokploy_wizard.networking.edge_https import (
     ACME_STAGING_CA_URL,
     EDGE_HTTPS_FILENAME,
+    STAGING_ANCHOR_PEMS,
     STAGING_CA_BUNDLE_FILENAME,
-    STAGING_YR2_ANCHOR_PEM,
     TRAEFIK_STATIC_FILENAME,
     apply_direct_edge_config,
     ensure_direct_edge_config,
@@ -305,7 +305,7 @@ def test_staging_apply_writes_the_system_plus_anchor_bundle(
         restart=lambda _service: True,
     )
     bundle = home / "dynamic" / STAGING_CA_BUNDLE_FILENAME
-    assert bundle.read_text(encoding="utf-8") == _FAKE_SYSTEM_PEM + STAGING_YR2_ANCHOR_PEM
+    assert bundle.read_text(encoding="utf-8") == _FAKE_SYSTEM_PEM + STAGING_ANCHOR_PEMS
     assert bundle.stat().st_mode & 0o777 == 0o644
     assert any("Wrote the staging CA trust bundle" in note for note in notes)
 
