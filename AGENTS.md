@@ -219,6 +219,14 @@ runtime). Availability and shapes below were measured on the reference box
   posted to bare `http://127.0.0.1:3000` from the host return 401, and the
   v1 `login_type`/`username` shapes are rejected. Mirror `_coder_login` and
   `_coder_request` in `src/dokploy_wizard/dokploy/coder.py`.
+- **`filex`** — the image ships a real CLI (`docker exec <filex> filex …`);
+  `filex settings reseed --all` writes env over the stored settings when the
+  DB drifted from the compose. Gotcha (box-measured 2026-12-14): the
+  env-managed OIDC provider discovers its issuer AT STARTUP and a failed
+  fetch degrades to password-only login SILENTLY — `oidc: SSO disabled until
+  restart` in the logs, login form reverted, health green. A CA or issuer
+  change needs a container restart, not just an env edit; the start route is
+  `/api/auth/oidc/start` (not `/login`, which 404s).
 - **`gitea`** — run it inside the gitea container
   (`docker exec <gitea-container> gitea admin auth list`). On Gitea 28.4 the
   compose `environment:` block is inert for OAuth sources and the admin API's

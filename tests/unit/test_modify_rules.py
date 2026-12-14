@@ -95,12 +95,20 @@ def test_modify_domain_change_starts_at_networking() -> None:
 def test_modify_acme_staging_flip_reruns_the_edge_the_oidc_packs_and_the_sweep() -> None:
     # ADR 0029: CF_ACME_STAGING is the cutover knob and a supported mutable
     # key; flipping it (either direction) re-runs the static-edge pass that
-    # reads it, BOTH OIDC-at-startup pack phases whose composes carry the
-    # trust mount (coder, headscale), and the Access sweep — one modify
-    # carries the whole cutover.
-    plan = _staging_flip_plan(packs="coder,headscale", completed=("headscale", "coder"))
+    # reads it, ALL THREE OIDC-at-startup pack phases whose composes carry
+    # the trust lane (coder, headscale, filex), and the Access sweep — one
+    # modify carries the whole cutover.
+    plan = _staging_flip_plan(
+        packs="coder,headscale,filex", completed=("seaweedfs", "headscale", "filex", "coder")
+    )
     assert plan.mode == "modify"
-    assert plan.phases_to_run == ("networking", "headscale", "coder", "cloudflare_access")
+    assert plan.phases_to_run == (
+        "networking",
+        "headscale",
+        "filex",
+        "coder",
+        "cloudflare_access",
+    )
     assert plan.start_phase == "networking"
 
 

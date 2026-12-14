@@ -1,0 +1,6 @@
+- generic [ref=e3]:
+  - button "Show details" [ref=e4] [cursor=pointer]:
+    - generic [ref=e5]: Get the filex desktop app
+    - generic [aria-hidden] [ref=e7]: ▾
+  - button "Close" [ref=e8] [cursor=pointer]:
+    - generic [aria-hidden] [ref=e9]: ×

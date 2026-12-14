@@ -53,6 +53,10 @@ from dokploy_wizard.dokploy.compose_noop import (
     persist_compose_artifact_hash,
 )
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.networking.edge_https import (
+    STAGING_CA_BUNDLE_HOST_PATH,
+    STAGING_CA_BUNDLE_STORE_OVERRIDE,
+)
 from dokploy_wizard.packs.filex import (
     FILEX_BUCKET,
     FILEX_S3_REGION,
@@ -354,6 +358,10 @@ class DokployFilexBackend:
         oidc_env: Mapping[str, str] | None = None,
         casdoor_hostname: str = "",
         casdoor_front_door: bool = False,
+        # ADR 0029 cutover trust: while CF_ACME_STAGING is on, the compose
+        # overlays the container's system store with the staging bundle (see
+        # _render_compose_file). The classifier folds this phase on the flip.
+        acme_staging: bool = False,
         client: DokployFilexApi | None = None,
         s3_client: S3Requester | None = None,
     ) -> None:
@@ -378,6 +386,7 @@ class DokployFilexBackend:
         self._oidc_env = dict(oidc_env or {})
         self._casdoor_hostname = casdoor_hostname
         self._casdoor_front_door = casdoor_front_door
+        self._acme_staging = bool(acme_staging)
         self._client = client or make_token_client(api_url=api_url, api_key=api_key)
         self._s3_client = s3_client
         self._applied_locator: _ComposeLocator | None = None
@@ -1222,6 +1231,7 @@ class DokployFilexBackend:
             s3_secret_key=self._s3_secret_key,
             secret_key_secret_ref=self._secret_key_secret_ref,
             oidc_values=self._federated_oidc_values(),
+            acme_staging=self._acme_staging,
         )
         try:
             if self._applied_locator is not None:
@@ -1545,6 +1555,7 @@ def _render_compose_file(
     s3_secret_key: str,
     secret_key_secret_ref: str,
     oidc_values: Mapping[str, str] | None = None,
+    acme_staging: bool = False,
 ) -> RenderedCompose:
     service_name = _service_name(stack_name)
     data_name = _data_name(stack_name)
@@ -1664,6 +1675,18 @@ def _render_compose_file(
         f'"{_DEFAULT_FILEX_PORT}"\n'
         "    volumes:\n"
         f"      - {data_name}:{_DEFAULT_FILEX_DATA_ROOT}\n"
+        + (
+            # ADR 0029 cutover trust: the env-managed OIDC provider discovers
+            # its issuer AT STARTUP; on the staging chain that fetch fails
+            # x509 and FileX degrades SILENTLY ("oidc: SSO disabled until
+            # restart" — the login page reverts to the password form with
+            # every env var still set, box-measured). The bundle overlays
+            # the store file this static musl/Go binary already reads — the
+            # headscale lane, same shape.
+            f"      - {STAGING_CA_BUNDLE_HOST_PATH}:{STAGING_CA_BUNDLE_STORE_OVERRIDE}:ro\n"
+            if acme_staging
+            else ""
+        ) +
         "    expose:\n"
         f"      - '{_DEFAULT_FILEX_PORT}'\n"
         "    networks:\n"

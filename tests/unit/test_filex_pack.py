@@ -1592,3 +1592,20 @@ def test_filex_backend_stays_local_without_a_casdoor_plan(tmp_path: Path) -> Non
         ),
     )
     assert backend._federated_oidc_values() == {}
+
+
+def test_render_acme_staging_overlays_the_system_store() -> None:
+    # ADR 0029 fix 8 (box-measured): FileX fetches its OIDC issuer at
+    # startup; on the staging chain that fetch failed x509 and FileX booted
+    # WITHOUT SSO ("disabled until restart", silent — the login form just
+    # reverted with every FILEX_OIDC_* var present). The headscale
+    # store-overlay lane closes it.
+    compose = _render(acme_staging=True).compose_file
+    assert (
+        "      - /etc/dokploy/traefik/dynamic/acme-staging-ca.pem:"
+        "/etc/ssl/certs/ca-certificates.crt:ro\n" in compose
+    )
+
+
+def test_render_default_has_no_staging_overlay() -> None:
+    assert "acme-staging-ca" not in _render().compose_file

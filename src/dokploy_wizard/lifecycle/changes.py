@@ -567,10 +567,14 @@ def classify_modify_request(
         # while the edge is being re-pointed anyway (ADR 0029).
         phases_to_run.add("networking")
         phases_to_run.add("cloudflare_access")
-        # Both OIDC-at-startup surfaces re-render on the flip: coder through
-        # its SSL_CERT_FILE pin, headscale through the store-overlay mount.
+        # All three OIDC-at-startup surfaces re-render on the flip: coder
+        # through its SSL_CERT_FILE pin, headscale and filex through the
+        # store-overlay mount (filex measured: a failed discovery fetch
+        # disables SSO until restart, quietly — the login form just reverts).
         if "headscale" in requested_desired.enabled_packs:
             phases_to_run.add("headscale")
+        if "filex" in requested_desired.enabled_packs:
+            phases_to_run.add("filex")
         if "coder" in requested_desired.enabled_packs:
             phases_to_run.add("coder")
     # ADR 0029: the Access phase is teardown-only, so every rule that used to

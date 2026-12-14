@@ -2718,9 +2718,15 @@ def _build_filex_backend(
         secret_key = generated_secrets.secret_key
     if access_key is None or secret_key is None:
         return ShellFilexBackend()
+    from dokploy_wizard.networking.edge_https import acme_staging_enabled
+
     return DokployFilexBackend(
         api_url=api_url,
         api_key=api_key,
+        # ADR 0029: FileX discovers its OIDC issuer at startup and degrades
+        # SILENTLY when that fetch fails x509 — the staging flip must
+        # re-render this compose (trust overlay on/off) like coder/headscale.
+        acme_staging=acme_staging_enabled(raw_env.values),
         state_dir=state_dir,
         stack_name=desired_state.stack_name,
         hostname=hostname,

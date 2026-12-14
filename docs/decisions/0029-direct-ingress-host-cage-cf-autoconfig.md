@@ -364,3 +364,34 @@ scores the shipped filter 1/1 against the live line.
 Steady state (all pass the same gate twice): a plain modify answers
 `mode: noop`; the flip-back to staging on a future cutover re-runs the same
 folds and lands the bundle, both anchors, and both mounts automatically.
+
+### Addendum (2026-12-14, same day): fix 8 — FileX was the third OIDC-at-
+startup surface, and it failed SILENTLY
+
+Post-close operator report: FileX's login "reverted" to the password form
+even though every `FILEX_OIDC_*` env var was live in the container and
+`/api/capabilities` still advertised `auth_drivers: [local, oidc]`. The
+mechanism (v0.61.2 docs/SSO.md, box-confirmed): FileX discovers the issuer at
+startup; on the staging chain that fetch fails x509 (FileX's binary is the
+same static musl/Go shape as coder/headscale), and FileX then **starts anyway
+without SSO, logging `oidc: SSO disabled until restart` — with no health
+signal**. The production flip's pass never recreated the filex container
+(unchanged compose), so the degraded boot outlived the CA flip entirely;
+`docker restart` restored the bounce to Casdoor (browser-proven:
+`/admin/login` → `auth.openmerge.me/login/oauth/authorize`).
+
+Fix: FileX joins the staging trust lane exactly like headscale — the bundle
+overlays `/etc/ssl/certs/ca-certificates.crt` read-only when staging is on
+(its image ships the store file; no env pin), the classifier's ACME flip
+folds the filex phase (pack-gated), and the render pins carry the shape.
+Doctrine update: the trust-lane membership test is **"fetches its own origin
+server-side at startup"**, and the silent-degradation classes differ — coder
+crash-loops (loud), headscale crash-loops at the wizard's own health gate
+(caught at the flip), FileX boots degraded (nobody noticed for hours). Any
+future pack doing issuer/discovery fetches at startup joins this lane at
+birth, not after an outage. Two side-notes from the investigation:
+`filex settings reseed --all` is the CLI's env-over-DB repair lane (the
+env-managed provider itself is live-env — the reseed was a no-op for OIDC but
+rewrote the unrelated instance defaults back to shipped values, acceptable
+under wizard-source-of-truth doctrine), and `/api/auth/oidc/login` 404s at
+the pin — the start route is `/api/auth/oidc/start`.
