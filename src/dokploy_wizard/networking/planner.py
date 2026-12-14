@@ -31,7 +31,11 @@ from dokploy_wizard.networking.cloudflare import (
     CloudflareDnsRecord,
     CloudflareError,
 )
-from dokploy_wizard.networking.edge_https import acme_staging_enabled, apply_direct_edge_config
+from dokploy_wizard.networking.edge_https import (
+    acme_staging_enabled,
+    apply_direct_edge_config,
+    sync_traefik_dns_token,
+)
 from dokploy_wizard.networking.models import (
     AccessPhase,
     AccessResult,
@@ -88,6 +92,7 @@ def reconcile_networking(
     connector_backend: Any | None = None,
     traefik_dir: Any | None = None,
     restart_traefik: Any | None = None,
+    dokploy_client: Any | None = None,
 ) -> NetworkingPhase:
     from pathlib import Path
 
@@ -151,6 +156,19 @@ def reconcile_networking(
             restart=restart_traefik,
         )
     )
+
+    # ADR 0029 fix 9: the static resolver above only bites once the container
+    # carries the DNS token — converge it through Dokploy's settings env lane
+    # (idempotent; a token rotation converges on the next pass, which the
+    # CLOUDFLARE_* auth-key fold already schedules).
+    dns01_token = str(raw_env.values.get("CLOUDFLARE_API_TOKEN", "") or "").strip()
+    if dns01_token and dokploy_client is not None:
+        notes.extend(sync_traefik_dns_token(dokploy_client, dns01_token, dry_run=dry_run))
+    elif dns01_token:
+        notes.append(
+            "WARNING: no Dokploy client wired; the DNS-01 token was not converged into "
+            "Traefik env this pass (workspace-app hostnames keep the default cert)."
+        )
 
     outcome = "plan_only" if dry_run else _derive_outcome(dns_actions, retired=retired_any)
     return NetworkingPhase(

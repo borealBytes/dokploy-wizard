@@ -1636,17 +1636,24 @@ def _render_compose_file(
         f'      traefik.http.routers.{service_name}.tls: "true"\n'
         f'      traefik.http.routers.{service_name}.tls.certresolver: letsencrypt\n'
         f'      traefik.http.routers.{service_name}-wildcard.entrypoints: "websecure"\n'
-        # ADR 0029: the {name:...} capture template turns this router into
-        # Traefik's subdomain-certificate lane — one HTTP-01 cert per workspace
-        # app host, minted on first request, no wildcard, no DNS token on the
-        # box. The pattern keeps coder's login--agent--workspace shape (base
+        # ADR 0029: the {name:...} capture template keeps coder's
+        # login--agent--workspace shape (base
         # label plus at least two '--label' segments, lowercase by coder's own
-        # rules) but avoids brace quantifiers: the template parser splits on
+        # rules) and avoids brace quantifiers: the template parser splits on
         # the first '}', so '{{2,}}' inside the capture would end it early.
         f'      traefik.http.routers.{service_name}-wildcard.rule: "HostRegexp(`{{name:[a-z0-9-]+(?:--[a-z0-9-]+)(?:--[a-z0-9-]+)*\\\\.{wildcard_host_pattern}`)"\n'
         f'      traefik.http.routers.{service_name}-wildcard.middlewares: "{service_name}-forwarded-https"\n'
         f'      traefik.http.routers.{service_name}-wildcard.tls: "true"\n'
-        f'      traefik.http.routers.{service_name}-wildcard.tls.certresolver: letsencrypt\n'
+        # ADR 0029 fix 9 (box-measured): Regexp rules contribute NO domain to
+        # ACME — the B4-era hope of "one HTTP-01 cert per app host, minted on
+        # first request" silently served the self-signed TRAEFIK DEFAULT CERT
+        # after the tunnel edge went. The wildcard SAN is DECLARED here and
+        # issued over the DNS-01 resolver the networking phase renders;
+        # tls.domains parses on label providers (verified live via a throwaway
+        # probe's router JSON). One wildcard cert covers every app host and
+        # dodges the LE 50-cert/week/registered-domain burn of per-host certs.
+        f'      traefik.http.routers.{service_name}-wildcard.tls.certresolver: letsencrypt-dns\n'
+        f'      traefik.http.routers.{service_name}-wildcard.tls.domains[0].main: "{wildcard_hostname}"\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Proto: "https"\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Port: "443"\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-host.headers.customrequestheaders.X-Forwarded-Host: "{hostname}"\n'

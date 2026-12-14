@@ -60,6 +60,12 @@ _VERBS: dict[tuple[str, str], tuple[str, str]] = {
     ("POST", "/api/ai.create"): ("ai", "create"),
     ("POST", "/api/ai.update"): ("ai", "update"),
     ("POST", "/api/ai.delete"): ("ai", "delete"),
+    # ADR 0029 fix 9 (docs measured 2026-12-14): the traefik env lane is
+    # first-class in the pinned CLI — read/writeTraefikEnv plus the health
+    # poll the write's background recreate demands.
+    ("GET", "/api/settings.readTraefikEnv"): ("settings", "read-traefik-env"),
+    ("POST", "/api/settings.writeTraefikEnv"): ("settings", "write-traefik-env"),
+    ("GET", "/api/settings.health"): ("settings", "health"),
 }
 
 # Body-key renames where the CLI flag differs from the REST payload key

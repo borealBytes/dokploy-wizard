@@ -78,6 +78,9 @@ class LifecycleBackends:
     gitea: GiteaBackend
     seaweedfs: SeaweedFsBackend
     coder: CoderBackend
+    # ADR 0029 fix 9: the networking phase speaks the Dokploy settings env
+    # lane (traefik DNS-01 token); the session client rides along here.
+    dokploy: Any | None = None
 
 
 def execute_lifecycle_plan(
@@ -164,6 +167,7 @@ def execute_lifecycle_plan(
                 ownership_ledger=current_ledger,
                 backend=backends.networking,
                 connector_backend=backends.cloudflared,
+                dokploy_client=backends.dokploy,
             )
             phase_results[phase] = networking.result.to_dict()
             if not dry_run:

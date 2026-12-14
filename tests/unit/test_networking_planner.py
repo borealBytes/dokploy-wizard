@@ -764,7 +764,59 @@ def test_missing_traefik_warns_but_networking_still_applies(tmp_path: Path) -> N
         backend=backend,
         traefik_dir=tmp_path / "not-installed",
         restart_traefik=lambda _s: True,
+        dokploy_client=_TraefikEnvProbe(),
     )
     assert phase.result.outcome == "applied"
     warnings = [note for note in phase.result.notes if note.startswith("WARNING")]
     assert len(warnings) == 1
+
+
+class _TraefikEnvProbe:
+    """Dokploy settings-env triple (ADR 0029 fix 9) with recorded calls."""
+
+    def __init__(self, initial: str = "PATH=/usr/bin") -> None:
+        self.current = initial
+        self.written: list[str] = []
+        self.healthy = True
+
+    def read_traefik_env(self) -> str:
+        return self.current
+
+    def write_traefik_env(self, env: str) -> None:
+        self.written.append(env)
+        self.current = env
+
+    def settings_healthy(self) -> bool:
+        return self.healthy
+
+
+def test_traefik_dns_token_sync_is_silent_when_already_current() -> None:
+    from dokploy_wizard.networking.edge_https import sync_traefik_dns_token
+
+    probe = _TraefikEnvProbe(initial="PATH=/usr/bin\nCF_DNS_API_TOKEN=tok-1")
+    notes = sync_traefik_dns_token(probe, "tok-1")
+    assert probe.written == []
+    assert "no recreate" in notes[0] and not notes[0].startswith("WARNING")
+
+
+def test_traefik_dns_token_sync_rotates_and_keeps_foreign_lines() -> None:
+    from dokploy_wizard.networking.edge_https import sync_traefik_dns_token
+
+    probe = _TraefikEnvProbe(initial="PATH=/usr/bin\nCF_DNS_API_TOKEN=old\nHOSTNAME=dokploy-traefik")
+    notes = sync_traefik_dns_token(probe, "new", poll_interval_seconds=0)
+    assert notes[0].startswith("Wrote")
+    lines = probe.written[0].splitlines()
+    assert "PATH=/usr/bin" in lines and "HOSTNAME=dokploy-traefik" in lines
+    assert lines[-1] == "CF_DNS_API_TOKEN=new"  # exactly one token line, at the end
+
+
+def test_traefik_dns_token_sync_dry_run_and_health_fail_loud() -> None:
+    from dokploy_wizard.networking.edge_https import sync_traefik_dns_token
+
+    probe = _TraefikEnvProbe()
+    notes = sync_traefik_dns_token(probe, "tok", dry_run=True)
+    assert probe.written == [] and notes[0].startswith("Would write")
+
+    probe.healthy = False
+    notes = sync_traefik_dns_token(probe, "tok", poll_attempts=2, poll_interval_seconds=0)
+    assert notes[0].startswith("WARNING")

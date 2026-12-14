@@ -54,8 +54,10 @@ from __future__ import annotations
 import base64
 import json
 import subprocess
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 from dokploy_wizard.host_cage import TRAEFIK_ACCESS_LOG_PATH
 
@@ -68,6 +70,12 @@ TRAEFIK_STATIC_FILE = TRAEFIK_DIR / TRAEFIK_STATIC_FILENAME
 TRAEFIK_SERVICE_NAME = "dokploy-traefik"
 
 ACME_STAGING_CA_URL = "https://acme-staging-v02.api.letsencrypt.org/directory"
+
+# ADR 0029 fix 9: the DNS-01 resolver that carries the coder workspace-app
+# wildcard (tls.domains[0].main on the HostRegexp router), and the env key
+# lego's cloudflare provider reads for the token.
+DNS01_RESOLVER_NAME = "letsencrypt-dns"
+DNS01_TOKEN_ENV_KEY = "CF_DNS_API_TOKEN"
 ACME_STORAGE_PATH = "/etc/dokploy/traefik/dynamic/acme.json"
 TLS_OPTIONS_NAME = "wizard-tls"
 
@@ -366,28 +374,42 @@ def _patch_acme(lines: list[str], *, acme_email: str, staging_ca: bool) -> tuple
             if stripped.startswith("storage:"):
                 storage = stripped.split(":", 1)[1].strip()
                 break
-    rendered_desired = ["certificatesResolvers:", "  letsencrypt:", "    acme:"]
+    acme_head = ["    acme:"]
     if staging_ca:
-        rendered_desired.append(f"      caServer: {ACME_STAGING_CA_URL}")
+        acme_head.append(f"      caServer: {ACME_STAGING_CA_URL}")
+    acme_identity = acme_head + [f"      email: {acme_email}", f"      storage: {storage}"]
+    rendered_desired = ["certificatesResolvers:", "  letsencrypt:", *acme_identity] + [
+        "      httpChallenge:",
+        "        entryPoint: web",
+    ]
+    # ADR 0029 fix 9 (box-measured): HTTP-01 can ONLY issue for Host() rules —
+    # a HostRegexp router (the coder workspace-app lane) contributes no ACME
+    # domain and served the self-signed TRAEFIK DEFAULT CERT after the tunnel
+    # edge went. Wildcards are dns-01 or nothing, and one wildcard cert also
+    # sidesteps the LE 50-certs/week/registered-domain burn that per-app-host
+    # issuance implies. Same storage file, same staging CA semantics.
     rendered_desired.extend(
         [
-            f"      email: {acme_email}",
-            f"      storage: {storage}",
-            "      httpChallenge:",
-            "        entryPoint: web",
+            f"  {DNS01_RESOLVER_NAME}:",
+            *acme_identity,
+            "      dnsChallenge:",
+            "        provider: cloudflare",
+            "        delayBeforeCheck: 10",
         ]
     )
     if bounds is None:
         lines = lines + rendered_desired
-        changes.append("added the letsencrypt resolver with the operator ACME email")
+        changes.append("added the ACME resolvers (HTTP-01 + DNS-01 wildcard) with the operator email")
         return lines, changes
     start, end = bounds
     if lines[start:end] == rendered_desired:
         return lines, changes
     if staging_ca:
-        changes.append("pointed the letsencrypt resolver at the staging CA (cutover proof)")
+        changes.append("pointed both ACME resolvers at the staging CA (cutover proof)")
     else:
-        changes.append("set the letsencrypt resolver: operator email, production CA, HTTP-01 on web")
+        changes.append(
+            "set the ACME resolvers: operator email, production CA, HTTP-01 on web + DNS-01 wildcard"
+        )
     return _replace_block(lines, start, end, rendered_desired), changes
 
 
@@ -674,3 +696,67 @@ def apply_direct_edge_config(
                 f"Removed the staging CA trust bundle {bundle}; production CA posture restored."
             )
     return tuple(notes)
+
+
+def sync_traefik_dns_token(
+    client: Any,
+    token: str,
+    *,
+    dry_run: bool = False,
+    poll_attempts: int = 30,
+    poll_interval_seconds: float = 3.0,
+) -> tuple[str, ...]:
+    """Ensure Dokploy's Traefik container carries the DNS-01 token (ADR 0029 fix 9).
+
+    The lane is Dokploy's own settings env API (CLI-first: read/write-traefik-env
+    verbs on the pinned CLI). read returns the CONTAINER'S CURRENT env — so the
+    merge preserves every foreign line and converges token rotation without
+    ever blanking someone else's posture. writeTraefikEnv recreates the container
+    in the background (measured: response returns before the edge is back), so
+    the sync polls health; the blip is one edge bounce, planned for it.
+    """
+    for required in ("read_traefik_env", "write_traefik_env", "settings_healthy"):
+        if not hasattr(client, required):
+            return (
+                f"WARNING: wired Dokploy client has no settings env lane ({required}); the "
+                "DNS-01 token was not converged (workspace-app hostnames keep the default cert).",
+            )
+    try:
+        current = client.read_traefik_env()
+    except Exception as exc:  # noqa: BLE001 - the lane can never kill the phase
+        return (
+            f"WARNING: settings.readTraefikEnv failed ({exc}); the DNS-01 token was not "
+            "converged this pass (workspace-app hostnames keep the default cert).",
+        )
+    lines = [line for line in current.splitlines() if line.strip()]
+    target = f"{DNS01_TOKEN_ENV_KEY}={token}"
+    present = [line for line in lines if line.startswith(f"{DNS01_TOKEN_ENV_KEY}=")]
+    if present == [target]:
+        return (
+            f"Traefik already carries {DNS01_TOKEN_ENV_KEY} (no recreate, no blip).",
+        )
+    if dry_run:
+        return (
+            f"Would write {DNS01_TOKEN_ENV_KEY} into the Traefik env through the Dokploy "
+            "settings lane (background recreate; one edge bounce).",
+        )
+    merged = [line for line in lines if not line.startswith(f"{DNS01_TOKEN_ENV_KEY}=")] + [target]
+    try:
+        client.write_traefik_env("\n".join(merged))
+    except Exception as exc:  # noqa: BLE001 - same degradation contract
+        return (
+            f"WARNING: settings.writeTraefikEnv failed ({exc}); the DNS-01 token was not "
+            "converged this pass.",
+        )
+    for _ in range(poll_attempts):
+        if client.settings_healthy():
+            return (
+                f"Wrote {DNS01_TOKEN_ENV_KEY} through the Dokploy settings env lane; Traefik "
+                "recreated and healthy — the DNS-01 wildcard lane is live.",
+            )
+        time.sleep(poll_interval_seconds)
+    return (
+        f"WARNING: wrote {DNS01_TOKEN_ENV_KEY} but the Traefik health poll did not pass "
+        f"within {int(poll_attempts * poll_interval_seconds)}s; the wildcard lane lands on "
+        "the next pass once the container is back.",
+    )

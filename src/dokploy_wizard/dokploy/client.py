@@ -224,6 +224,41 @@ class DokployApiClient:
         if not isinstance(payload, dict):
             raise DokployApiError("Dokploy compose.remove response must be an object.")
 
+    def read_traefik_env(self) -> str:
+        """The live env lines of Dokploy's own Traefik container (newline-joined).
+
+        Dokploy reads them off the running container (docker inspect of the
+        TaskTemplate/Config Env) and hands back the plain string — ADR 0029
+        fix 9; source-measured at apps/dokploy/server/api/routers/settings.ts.
+        """
+        payload = self._request_json(
+            "GET", "/api/settings.readTraefikEnv", allow_scalar=True
+        )
+        if isinstance(payload, str):
+            return payload
+        if isinstance(payload, list):
+            return "\n".join(str(item) for item in payload)
+        if isinstance(payload, dict):
+            env = payload.get("env")
+            if isinstance(env, str):
+                return env
+            if isinstance(env, list):
+                return "\n".join(str(item) for item in env)
+        return ""
+
+    def write_traefik_env(self, env: str) -> None:
+        # writeTraefikEnv returns IMMEDIATELY and recreates the container in
+        # the background (Dokploy source) — callers that care about the edge
+        # being back must poll settings.health.
+        self._request_json("POST", "/api/settings.writeTraefikEnv", {"env": env})
+
+    def settings_healthy(self) -> bool:
+        try:
+            self._request_json("GET", "/api/settings.health", allow_scalar=True)
+        except DokployApiError:
+            return False
+        return True
+
     def delete_project(self, *, project_id: str) -> None:
         payload = self._request_json(
             "POST",

@@ -6991,3 +6991,18 @@ def test_render_default_has_no_staging_trust_lane() -> None:
     compose = _render_coder_compose().compose_file
     assert "SSL_CERT_FILE" not in compose
     assert "acme-staging-ca" not in compose
+
+
+def test_render_wildcard_router_declares_the_dns01_wildcard() -> None:
+    # ADR 0029 fix 9: the workspace-app router must carry a DECLARED wildcard
+    # SAN on the DNS-01 resolver — Regexp rules alone contribute no ACME
+    # domain and the router silently serves the self-signed default cert.
+    compose = _render_coder_compose().compose_file
+    assert (
+        "traefik.http.routers.wizard-stack-coder-wildcard.tls.certresolver: letsencrypt-dns"
+        in compose
+    )
+    assert (
+        'traefik.http.routers.wizard-stack-coder-wildcard.tls.domains[0].main: "*.coder.example.com"'
+        in compose
+    )

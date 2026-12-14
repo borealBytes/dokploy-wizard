@@ -395,3 +395,43 @@ env-managed provider itself is live-env — the reseed was a no-op for OIDC but
 rewrote the unrelated instance defaults back to shipped values, acceptable
 under wizard-source-of-truth doctrine), and `/api/auth/oidc/login` 404s at
 the pin — the start route is `/api/auth/oidc/start`.
+
+
+### Addendum (2026-12-14, later that day): fix 9 — workspace-app hostnames served the self-signed default; the wildcard now rides a DNS-01 resolver
+
+User report post-reboot: `hermes-desktop--…--<user>.<root>` rendered
+`MOZILLA_PRIX_ERROR_SELF_SIGNED_CERT` and the coder app router answered a
+plain `404 page not found` (routing fine, cert lane broken). Mechanism,
+measured with a throwaway probe container read back through Traefik's API:
+the B4 recut rendered the coder workspace-app router as `HostRegexp(...)`
+with `tls.certresolver: letsencrypt` and documented "one HTTP-01 cert per
+workspace app host, minted on first request". **Regexp rules contribute NO
+domain to ACME** — the router never had a name to request, and Traefik
+served the self-signed SNI default exactly as observed. The cloudflared era
+masked this: the CF edge terminated a Universal SSL wildcard.
+
+Fix (rollout fix 9, this commit):
+- the static config (wizard-owned, same wholesale ACME patch) now renders a
+  SECOND resolver, `letsencrypt-dns`, dnsChallenge/provider cloudflare,
+  same email, same acme.json storage, same staging-CA semantics (the
+  CF_ACME_STAGING flip writes caServer on BOTH resolvers),
+  `delayBeforeCheck: 10`;
+- the coder wildcard router declares the SAN instead of hoping to earn one:
+  `tls.domains[0].main: "*.<root>"` + certresolver `letsencrypt-dns`.
+  Label parsing of `tls.domains` verified live on v3.8.0 (probe router JSON);
+- the token rides Dokploy's OWN env lane — `settings read/write-traefik-env`
+  (source-measured: read returns the live container env newline-joined, so
+  the wizard's merge preserves foreign lines and converges token ROTATION
+  without ever blanking someone else's posture; write responds immediately
+  and recreates in the BACKGROUND, so the sync polls `settings health`).
+  `CLOUDFLARE_API_TOKEN` changes already fold the networking phase (auth
+  keys), so rotation converges on the next pass with zero new keys.
+- consequences noted: ONE wildcard cert for every app host (also dodges the
+  LE 50-certificates/week/registered-domain burn that per-app-host issuance
+  means), renewals need no inbound ports at all, and the `_acme-challenge`
+  TXT is lego's own (NOT wizard-ledgered — the DNS lane's upsert-by-name set
+  never touches it). The env write recreates the container: one planned edge
+  bounce (~seconds), after which the static patch (same pass) is live too.
+- carried to B6: the wildcard A itself — `*.<root>` grey today (pre-cutover
+  residue) — joins the wizard's managed-records set alongside the new
+  SPF/DMARC hygiene records.

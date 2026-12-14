@@ -1870,6 +1870,20 @@ def _run_lifecycle_flow(
         desired_state=desired_state,
         session_client=dokploy_session_client,
     )
+    # ADR 0029 fix 9: the networking phase's traefik-env lane speaks the
+    # token client (same pattern every _build_*_backend uses), never the
+    # bootstrap AUTH client — it has no settings procedures at all.
+    _dokploy_api_url = desired_state.dokploy_api_url
+    _dokploy_api_key = raw_env.values.get("DOKPLOY_API_KEY")
+    dokploy_token_client = (
+        make_token_client(
+            api_url=str(_dokploy_api_url),
+            api_key=str(_dokploy_api_key),
+            rest_cls=DokployApiClient,
+        )
+        if _dokploy_api_url and _dokploy_api_key
+        else None
+    )
     lifecycle_backends = LifecycleBackends(
         bootstrap=backend,
         tailscale=tailscale_phase_backend,
@@ -1884,6 +1898,7 @@ def _run_lifecycle_flow(
         gitea=gitea_phase_backend,
         seaweedfs=seaweedfs_phase_backend,
         coder=coder_phase_backend,
+        dokploy=dokploy_token_client,
     )
 
     try:
