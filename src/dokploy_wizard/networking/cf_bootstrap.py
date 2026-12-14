@@ -3,11 +3,12 @@
 
 ADR 0029 demotes Cloudflare to DNS-only and puts the official ``cf`` CLI
 (ADR 0027 CLI-first, applied to networking) in charge of the *config* lane:
-the operator supplies only ``ROOT_DOMAIN``, a device-flow consent mints a
-zone-scoped ``cfat_`` token named ``{stack}-wizard``, and the wizard persists
-it in the state directory. The typed API client (:mod:`.cloudflare`) stays the
-runtime lane — the cf CLI has no machine-output mode, only the lenient
-stdout-JSON parsing documented here.
+the operator supplies only ``ROOT_DOMAIN``, a device-flow consent (asked only
+when the box session cannot already mint) produces a zone-scoped ``cfut_``
+USER token named ``{stack}-wizard``, and the wizard persists it in the state
+directory. The typed API client (:mod:`.cloudflare`) stays the runtime lane —
+the cf CLI has no machine-output mode, only the lenient stdout-JSON parsing
+documented here.
 
 Measured CLI shapes (2026-12-14, cf@1.1.0, plus the 2026-12-13 beta.28 audit
 re-verified by the B2 addendum):
@@ -45,16 +46,24 @@ re-verified by the B2 addendum):
   cloudflare/developer-platform#87). The user catalog spells groups flat
   ("Zone Read", "DNS Read", "DNS Write"); the account catalog's "Zone/…"
   spellings ride the alias sets.
-* The secret arrives at ``result.value`` on the CREATE response ONLY.
+* The secret arrives on the CREATE response ONLY — the CLI prints the
+  UNWRAPPED result (``{"id": …, "value": "cfut_…"}``; the REST envelope's
+  ``result.value`` shape rides along in the parser, but cf@1.1.0 answers the
+  bare form on create, verify, and delete).
 * Every subprocess env carries ``CF_SEND_TELEMETRY=false`` (the B2 note moved
   this from the install lane to the call site).
 
-Uninstall revokes through ``cf user tokens revoke`` authenticated with the
-token ITSELF (revoke-by-value): the zone-scoped token carries no token:edit
-permission, so self-revocation is the only lane it can present, and a token
-that already died upstream converges as "already gone" (same posture as the
-DNS/tunnel DELETE lanes). The revoke verb's exact flag is trusted from the
-API docs (``--body {"token": ...}``); the B7 fresh-box proof is the receipt.
+Destruction (uninstall and rotate) is ``cf user tokens delete <id> --force``
+ authenticated by an authority that carries user-token WRITE — the login
+session or a user-lane token (measured cf@1.1.0: there is NO ``revoke`` verb;
+the legacy ``POST /user/tokens/revoke`` self-revoke route answers 7003/7000;
+``DELETE /user/tokens`` answers 7001; and a zone-scoped wizard token 403s
+[9109] trying to delete even ITSELF — minimum privilege means exactly that).
+A token that already died upstream converges as "already gone" (1003/404 —
+same posture as the DNS/tunnel DELETE lanes). Rotate DESTROYS BEFORE MINT so
+a refused delete can never orphan a superseded token (run #7's measured
+leak). Rotate and uninstall therefore report the token ID and keep the state
+docs when no authority can delete: a later pass with a fresh login converges.
 """
 
 from __future__ import annotations
@@ -122,13 +131,14 @@ _DNS_EDIT_ALIASES = frozenset(
 DEVICE_LOGIN_SCOPES = ("zone:read", "user:read", "user-api-tokens.write")
 
 # Subprocess-detail markers meaning "the token is already not there" on the
-# revoke lane (Cloudflare error 1000 = Invalid API Token; the DELETE lanes
-# converge on 404 the same way). Matched lowercased, and pinned to the code
-# shape so unrelated numbers in the message cannot trip a false convergence.
+# destroy lane (Cloudflare error 1000 = Invalid API Token, 1003 = token not
+# found on DELETE /user/tokens/<id>; the compose/DNS DELETE lanes converge on
+# 404 the same way). Matched lowercased, and pinned to the code shape so
+# unrelated numbers in the message cannot trip a false convergence.
 _ALREADY_GONE_MARKERS = (
-    '"code":1000',
-    '"code": 1000',
-    "invalid api token",
+    '"code":1003',
+    '"code": 1003',
+    "token not found",
     "not found",
     "status 404",
 )
@@ -326,7 +336,7 @@ class CfCli:
             # zone discovery answers the REAL account.
             return env
         credential = token if token is not None else self._api_token
-        if credential is not None:
+        if credential:
             env["CLOUDFLARE_API_TOKEN"] = credential
         if account_id:
             env["CLOUDFLARE_ACCOUNT_ID"] = account_id
@@ -379,13 +389,21 @@ class CfCli:
             # A 401 on verify IS the invalid-token answer, and an unparseable
             # happy-path body can never prove the token active.
             return "invalid"
+        status: Any = None
         if isinstance(payload, dict):
             result = payload.get("result")
             if isinstance(result, dict) and isinstance(result.get("status"), str):
-                return str(result["status"])
-            if payload.get("success") is True:
-                return "active"
-        return "invalid"
+                status = result.get("status")
+            elif isinstance(payload.get("status"), str):
+                # Measured cf@1.1.0: `user tokens verify` prints the UNWRAPPED
+                # result ({"id": …, "status": "active"}) - the REST envelope's
+                # success/result keys belong to curl, not the CLI. A parser
+                # that trusted the docs shape read a live token as stale and
+                # triggered a phantom rotation on the B7 burn box.
+                status = payload["status"]
+            elif payload.get("success") is True:
+                status = "active"
+        return status if isinstance(status, str) else "invalid"
 
     def token_verify(self, token: str) -> bool:
         return self.token_status(token) == "active"
@@ -445,16 +463,28 @@ class CfCli:
             raise CfBootstrapError("cf token create did not return a JSON object.")
         return payload
 
-    def token_revoke(self, token_value: str) -> bool:
-        """Revoke by VALUE authenticated with the token itself; True = revoked now.
+    def token_delete(self, *, token_id: str, authority: str | None = None) -> bool:
+        """Destroy a wizard token BY ID; True = destroyed now, False = already gone.
 
-        False = already gone upstream (error 1000 / 404 shapes) — the same
-        convergence the compose and DNS DELETE lanes practice.
+        The measured destroy reality (cf@1.1.0, B7 burn box, 2026-12-14): the
+        CLI has NO ``revoke`` verb (``Unknown command: revoke`` - the trusted
+        B5-era verb name does not exist), the legacy REST self-revoke route is
+        dead (``POST /user/tokens/revoke`` answers 7003/7000) and a bare
+        ``DELETE /user/tokens`` answers 7001, so the ONLY lane is
+        ``cf user tokens delete <id> --force`` - which prompts without
+        ``--force`` (the coder-CLI family shape) and demands user-token-write
+        authority: a zone-scoped wizard token cannot even delete ITSELF
+        (403 [9109]). ``authority`` overrides the standing credential; the
+        caller passes ``""`` to force the login session, or leaves it None to
+        use whatever the client already carries. Success prints the unwrapped
+        ``{"id": …}``; an already-deleted id answers APIError [1003]
+        'token not found' (404) - the same convergence the compose and DNS
+        DELETE lanes practice.
         """
         try:
             self._call(
-                ["user", "tokens", "revoke", "--body", json.dumps({"token": token_value})],
-                token=token_value,
+                ["user", "tokens", "delete", token_id, "--force"],
+                token=authority,
             )
         except CfBootstrapError as exc:
             detail = str(exc).lower()
@@ -600,14 +630,14 @@ def login_for_mint(cli: CfCli, root_domain: str) -> bool:
 
 
 def mint_zone_wizard_token(cli: CfCli, *, stack_name: str, root_domain: str) -> MintedToken:
-    """Login session or env token → zone-scoped {stack}-wizard token (cfat_).
+    """Login session or env token → zone-scoped {stack}-wizard token (cfut_).
 
     Zone-scoped BY CONSTRUCTION: the policy resource is the discovered zone's
     own id, and the permission groups are the three the runtime lane needs
     (Zone Read + DNS Read + DNS Write — reads ride every adoption pass). The
     secret is only in this response. The token is USER-OWNED (the login-approvable
     lane; account-token delegation 403s to OAuth sessions as measured in
-    ``token_create``).
+    ``token_create``). Destruction rides ``token_delete`` by id.
     """
     zone_id, account_id = discover_zone(cli, root_domain)
     group_ids = resolve_permission_group_ids(cli)
@@ -624,8 +654,8 @@ def mint_zone_wizard_token(cli: CfCli, *, stack_name: str, root_domain: str) -> 
     token_id = body.get("id")
     if not isinstance(token, str) or token == "":
         raise CfBootstrapError(
-            "cf token create did not carry the secret (result.value arrives on the "
-            "create response only; the mint is incomplete)."
+            "cf token create did not carry the secret (the unwrapped value arrives "
+            "on the create response only; the mint is incomplete)."
         )
     if not isinstance(token_id, str) or token_id == "":
         raise CfBootstrapError("cf token create did not carry a token id.")
@@ -812,7 +842,7 @@ def ensure_cloudflare_bootstrap_token(
     """The B5 guard, run before every phase-bearing pass.
 
     * state file present → VERIFY: valid reuses it (no-op), stale ROTATES
-      (mint the replacement, persist, swap the ledger row, revoke the old).
+      (destroy the old, mint the replacement, persist, swap the ledger row).
     * no state file, env token present → untouched (existing boxes keep the
       hand-made-token posture).
     * no credential at all → device-flow mint when interactive + opted in
@@ -848,6 +878,12 @@ def ensure_cloudflare_bootstrap_token(
             consented = login_for_mint(cli, root_domain)
         else:
             raise CfBootstrapError(STALE_MINT_AUTHORITY_MESSAGE)
+        # DESTROY BEFORE MINT. The measured shape of burn-box run #7 was
+        # mint-first, row-replaced, destroy-failed - which left the superseded
+        # token as an untracked orphan in the account. A failed delete here
+        # leaves the state docs pointing at a token that still EXISTS and the
+        # pass retries cleanly.
+        destroyed = _destroy_superseded_token(cli, stored.token_id)
         minted = mint_zone_wizard_token(cli, stack_name=stack_name, root_domain=root_domain)
         persist_cloudflare_state(state_dir, minted)
         record_token_ledger_row(
@@ -864,12 +900,11 @@ def ensure_cloudflare_bootstrap_token(
             notes.append(
                 "Reused the existing cf CLI session for the mint (no new consent screen)."
             )
-        if cli.token_revoke(stored.token):
-            notes.append("Revoked the superseded Cloudflare bootstrap token.")
-        else:
-            notes.append(
-                "The superseded Cloudflare bootstrap token was already gone upstream."
-            )
+        notes.append(
+            "Deleted the superseded Cloudflare bootstrap token."
+            if destroyed
+            else "The superseded Cloudflare bootstrap token was already gone upstream."
+        )
         return CfBootstrapOutcome(
             action="rotated",
             account_id=minted.account_id,
@@ -925,25 +960,60 @@ def ensure_cloudflare_bootstrap_token(
 # -- uninstall lane -------------------------------------------------------------------
 
 
-def revoke_bootstrap_token(state_dir: Path, *, cli: CfCli | None = None) -> str:
-    """Teardown for one ledger row: revoke the minted token, drop the state docs.
+def _destroy_superseded_token(cli: CfCli, token_id: str) -> bool:
+    """Delete the token a rotation supersedes; False ONLY means already gone.
 
-    Tolerates already-gone (the DELETE-lane posture); a real failure raises so
-    the executor keeps the row and the retry pass resumes exactly here.
+    Tries the pass authority (the env token or the session the client already
+    carries), then the login session explicitly: a measured refusing shape is
+    a hand-made ACCOUNT-lane env token, which 403s against /user/tokens/
+    while the device session on the same box deletes fine.
+    """
+    try:
+        return cli.token_delete(token_id=token_id)
+    except CfBootstrapError:
+        pass
+    try:
+        return cli.token_delete(token_id=token_id, authority="")
+    except CfBootstrapError as refused:
+        raise CfBootstrapError(
+            f"The superseded Cloudflare token (id {token_id}) could not be deleted by "
+            "either authority this pass carries; it stays ACTIVE and the state docs "
+            f"are kept, so the rotation retries after a capable login: {refused}"
+        ) from refused
+
+
+def destroy_bootstrap_token(state_dir: Path, *, cli: CfCli | None = None) -> str:
+    """Teardown for one ledger row: destroy the minted token, drop the state docs.
+
+    Tolerates already-gone (the DELETE-lane posture); a real failure raises
+    with the token id so the executor keeps the row and the retry pass —
+    after the operator re-arms a capable login — resumes exactly here. The
+    destroy authority is the CLI's standing credential or the login session:
+    the token's own value CANNOT do it (measured 9109 — a zone-scoped user
+    token cannot delete itself, and the legacy self-revoke route is dead).
     """
     stored = load_cloudflare_state(state_dir)
     if stored is None:
         remove_cloudflare_state(state_dir)
         return (
             "Cloudflare bootstrap token row dropped: no state-dir token document remained "
-            "to revoke (already torn down by an earlier pass)."
+            "to destroy (already torn down by an earlier pass)."
         )
     revoker = cli or CfCli()
-    gone = revoker.token_revoke(stored.token)
+    try:
+        destroyed = revoker.token_delete(token_id=stored.token_id)
+    except CfBootstrapError as exc:
+        raise CfBootstrapError(
+            f"The wizard-minted Cloudflare API token could not be destroyed (id "
+            f"{stored.token_id}): {exc}. The state docs and ledger row are kept; a later "
+            "uninstall pass resumes exactly here once a capable credential is present "
+            "(a cf device login with 'API Tokens Write', or a user token carrying "
+            "user-token write - the wizard token cannot delete itself, measured)."
+        ) from exc
     remove_cloudflare_state(state_dir)
-    if gone:
+    if destroyed:
         return (
-            "Revoked the wizard-minted Cloudflare API token and removed its state docs "
+            "Destroyed the wizard-minted Cloudflare API token and removed its state docs "
             "(cloudflare/token, cloudflare/config.json)."
         )
     return (

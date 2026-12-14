@@ -20,9 +20,9 @@ from dokploy_wizard.networking.cf_bootstrap import (
     API_TOKEN_RESOURCE_TYPE,
     CfBootstrapError,
     CfCli,
+    destroy_bootstrap_token,
     ensure_cloudflare_bootstrap_token,
     load_cloudflare_state,
-    revoke_bootstrap_token,
     with_cloudflare_state,
 )
 from dokploy_wizard.state import OwnedResource, OwnershipLedger, RawEnvInput, load_state_dir
@@ -50,14 +50,12 @@ GROUPS = [
     {"id": "g-member", "name": "Member", "uuid": "uuid-member"},
 ]
 
-CREATE_RESPONSE = {
-    "success": True,
-    "result": {"id": "tok-1", "status": "active", "value": "cfat_secretvalue"},
-}
+CREATE_RESPONSE = {"id": "tok-1", "status": "active", "value": "cfut_secretvalue"}
 
 
 def _verify_response(status: str) -> str:
-    return json.dumps({"success": True, "result": {"id": "tok-1", "status": status}})
+    # Measured cf@1.1.0: the CLI prints the UNWRAPPED result.
+    return json.dumps({"id": "tok-1", "status": status})
 
 
 class FakeCfRun:
@@ -155,7 +153,7 @@ def _cli(
 def _seed_state(
     state_dir: Path,
     *,
-    token: str = "cfat_oldtoken",
+    token: str = "cfut_oldtoken",
     token_id: str = "tok-old",
     account_id: str = "acct-9",
     zone_id: str = "zone-abc123",
@@ -245,7 +243,7 @@ def test_valid_state_token_is_reused_without_device_login(tmp_path: Path) -> Non
     argv, env = run.call_for("user tokens verify")
     assert argv == ["cf", "user", "tokens", "verify"]
     # The stored token authenticates the verify call — not the ambient leak.
-    assert env["CLOUDFLARE_API_TOKEN"] == "cfat_oldtoken"
+    assert env["CLOUDFLARE_API_TOKEN"] == "cfut_oldtoken"
     assert env["CF_SEND_TELEMETRY"] == "false"
 
 
@@ -408,7 +406,7 @@ def test_fresh_device_flow_mints_persists_and_ledgers(tmp_path: Path) -> None:
     # State docs: cloudflare/token 0600 + config.json 0600 beside it.
     token_path = tmp_path / CLOUDFLARE_STATE_DIRNAME / "token"
     config_path = tmp_path / CLOUDFLARE_STATE_DIRNAME / "config.json"
-    assert token_path.read_text(encoding="utf-8").strip() == "cfat_secretvalue"
+    assert token_path.read_text(encoding="utf-8").strip() == "cfut_secretvalue"
     assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
     config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -458,7 +456,7 @@ def test_denied_device_consent_raises_typed_error(tmp_path: Path) -> None:
 # -- rotate-on-stale ---------------------------------------------------------------
 
 
-def test_stale_state_token_rotates_revokes_and_rewrites_the_row(
+def test_stale_state_token_rotates_destroys_and_rewrites_the_row(
     tmp_path: Path,
 ) -> None:
     _seed_state(tmp_path)
@@ -484,7 +482,7 @@ def test_stale_state_token_rotates_revokes_and_rewrites_the_row(
         {
             "user tokens verify": _verify_response("inactive"),
             **_mint_responses(),
-            "user tokens revoke": {"success": True, "result": {"success": True}},
+            "user tokens delete tok-old": {"id": "tok-old"},
         }
     )
 
@@ -496,17 +494,21 @@ def test_stale_state_token_rotates_revokes_and_rewrites_the_row(
     assert outcome.ledger_changed is True
     assert len(device.calls) == 1  # fresh consent to mint the replacement
 
+    # DESTROY BEFORE MINT (run #7's leak lesson): the delete of tok-old rides
+    # ahead of the create of tok-1 in the call order.
+    verbs = run.verbs()
+    assert verbs.index("user tokens delete tok-old") < verbs.index("user tokens create")
+
     # The replacement took the state docs...
     stored = load_cloudflare_state(tmp_path)
     assert stored is not None
-    assert stored.token == "cfat_secretvalue"
-    # ...the old token was revoked with itself as the credential...
-    revoke_argv, revoke_env = run.call_for("user tokens revoke")
-    assert revoke_argv[:4] == ["cf", "user", "tokens", "revoke"]
-    assert json.loads(revoke_argv[revoke_argv.index("--body") + 1]) == {
-        "token": "cfat_oldtoken"
-    }
-    assert revoke_env["CLOUDFLARE_API_TOKEN"] == "cfat_oldtoken"
+    assert stored.token == "cfut_secretvalue"
+    # ...the old token was destroyed BY ID with the login session (the CLI
+    # has no revoke verb, and the token cannot delete itself - measured)...
+    delete_argv, delete_env = run.call_for("user tokens delete")
+    assert delete_argv[:5] == ["cf", "user", "tokens", "delete", "tok-old"]
+    assert "--force" in delete_argv  # the CLI prompts without it, box-measured
+    assert "CLOUDFLARE_API_TOKEN" not in delete_env  # session authority
     # ...and the ledger carries exactly one token row, now for the new id.
     ledger = load_state_dir(tmp_path).ownership_ledger
     assert ledger is not None
@@ -528,7 +530,12 @@ def test_stale_token_rotates_on_env_authority_without_new_consent(
             "zones list": json.dumps([ZONE_ROW]),
             "user tokens permission-groups list": json.dumps(GROUPS),
             "user tokens create": CREATE_RESPONSE,
-            "user tokens revoke": CfBootstrapError("cf CLI request failed: Invalid API Token"),
+            # Measured shape: a hand-made account-lane env token 403s against
+            # /user/tokens/; the session on the box is the delete authority.
+            "user tokens delete tok-old": [
+                CfBootstrapError("cf CLI request failed: [9109] Unauthorized"),
+                {"id": "tok-old"},
+            ],
         }
     )
 
@@ -542,7 +549,18 @@ def test_stale_token_rotates_on_env_authority_without_new_consent(
     assert device.calls == []  # env token was the mint authority
     _argv, env = run.call_for("user tokens create")
     assert env["CLOUDFLARE_API_TOKEN"] == "env-mint-token"
-    assert any("already gone" in note for note in outcome.notes)
+    assert any("Deleted the superseded" in note for note in outcome.notes)
+
+    # The delete retried: first on the standing env token (refused), then on
+    # the session - the exact authority ladder of _destroy_superseded_token.
+    deletes = [
+        (argv, call_env)
+        for argv, call_env, _timeout in run.calls
+        if "user tokens delete tok-old" in " ".join(argv)
+    ]
+    assert len(deletes) == 2
+    assert deletes[0][1]["CLOUDFLARE_API_TOKEN"] == "env-mint-token"
+    assert "CLOUDFLARE_API_TOKEN" not in deletes[1][1]
 
 
 def test_stale_token_without_mint_authority_fails_actionably(tmp_path: Path) -> None:
@@ -581,7 +599,7 @@ def test_state_docs_outrank_env_values(tmp_path: Path) -> None:
 
     overlaid = with_cloudflare_state(raw_env, state_dir=tmp_path)
 
-    assert overlaid.values["CLOUDFLARE_API_TOKEN"] == "cfat_oldtoken"
+    assert overlaid.values["CLOUDFLARE_API_TOKEN"] == "cfut_oldtoken"
     assert overlaid.values["CLOUDFLARE_ACCOUNT_ID"] == "acct-9"
     assert overlaid.values["CLOUDFLARE_ZONE_ID"] == "zone-abc123"
     # The source document is never mutated.
@@ -629,39 +647,56 @@ def test_planner_prefers_the_state_token_over_the_env_token(tmp_path: Path) -> N
 
     assert phase.result.account_id == "acct-9"
     assert phase.result.zone_id == "zone-abc123"
-    assert traefik == ["CF_DNS_API_TOKEN=cfat_oldtoken"]
+    assert traefik == ["CF_DNS_API_TOKEN=cfut_oldtoken"]
 
 
 # -- uninstall lane ------------------------------------------------------------------
 
 
-def test_revoke_lane_converges_on_already_gone_and_drops_state_docs(tmp_path: Path) -> None:
+def test_destroy_lane_converges_on_already_gone_and_drops_state_docs(tmp_path: Path) -> None:
     _seed_state(tmp_path)
     cli, run, _device = _cli(
         {
-            "user tokens revoke": CfBootstrapError(
+            # Measured already-deleted shape on DELETE /user/tokens/<id>.
+            "user tokens delete tok-old": CfBootstrapError(
                 "cf CLI request failed with status 1: "
-                '{"success": false, "errors": [{"code": 1000, '
-                '"message": "Invalid API Token"}]}'
+                "[1003] token not found · 404 Not Found"
             )
         }
     )
 
-    note = revoke_bootstrap_token(tmp_path, cli=cli)
+    note = destroy_bootstrap_token(tmp_path, cli=cli)
 
     assert "already gone" in note
-    run.call_for("user tokens revoke")
+    run.call_for("user tokens delete")
     assert (tmp_path / CLOUDFLARE_STATE_DIRNAME / "token").exists() is False
 
 
-def test_revoke_lane_reports_a_real_failure_and_keeps_the_docs(tmp_path: Path) -> None:
+def test_destroy_lane_never_mistakes_a_dead_authority_for_a_gone_token(
+    tmp_path: Path,
+) -> None:
+    # Error 1000 (Invalid API Token) means the AUTHORITY died, not that the
+    # target is gone - the delete-by-id model separates the two, and the
+    # marker set follows: docs stay, the pass fails actionably.
     _seed_state(tmp_path)
     cli, _run, _device = _cli(
-        {"user tokens revoke": CfBootstrapError("connection refused")}
+        {"user tokens delete tok-old": CfBootstrapError('APIError {"code":1000}')}
+    )
+
+    with pytest.raises(CfBootstrapError, match="could not be destroyed"):
+        destroy_bootstrap_token(tmp_path, cli=cli)
+
+    assert (tmp_path / CLOUDFLARE_STATE_DIRNAME / "token").exists() is True
+
+
+def test_destroy_lane_reports_a_real_failure_and_keeps_the_docs(tmp_path: Path) -> None:
+    _seed_state(tmp_path)
+    cli, _run, _device = _cli(
+        {"user tokens delete tok-old": CfBootstrapError("connection refused")}
     )
 
     with pytest.raises(CfBootstrapError, match="connection refused"):
-        revoke_bootstrap_token(tmp_path, cli=cli)
+        destroy_bootstrap_token(tmp_path, cli=cli)
 
     assert (tmp_path / CLOUDFLARE_STATE_DIRNAME / "token").exists() is True
 
@@ -751,7 +786,7 @@ def test_uninstall_plan_orders_the_token_after_its_dns_rows() -> None:
 def _seed_state_docs(
     tmp_path: Path,
     *,
-    token: str = "cfat_secretvalue",
+    token: str = "cfut_secretvalue",
     config: dict[str, Any] | None = None,
 ) -> Path:
     directory = tmp_path / CLOUDFLARE_STATE_DIRNAME
@@ -781,7 +816,7 @@ def test_inspect_lane_reports_state_docs_without_echoing_the_secret(
     monkeypatch.setattr(
         CfCli,
         "token_status",
-        lambda self, token: "active" if token == "cfat_secretvalue" else "invalid",
+        lambda self, token: "active" if token == "cfut_secretvalue" else "invalid",
     )
 
     section = cf_bootstrap.inspect_credential_lane(tmp_path, env_token_present=True)
@@ -793,7 +828,7 @@ def test_inspect_lane_reports_state_docs_without_echoing_the_secret(
     assert section["zone_id"] == "zone-1"
     assert section["verify_status"] == "active"
     # The stored value never rides out of the lane.
-    assert "cfat_secretvalue" not in json.dumps(section)
+    assert "cfut_secretvalue" not in json.dumps(section)
 
 
 def test_inspect_lane_says_unavailable_when_the_cf_binary_is_missing(

@@ -842,3 +842,50 @@ the wizard verifies CAPABILITY, not PROVENANCE — an operator's own
 the credential the flow would hold seconds after consenting. The burn
 runbook becomes: log in once when you have five minutes; start the proof
 whenever; no second screen.
+
+### Addendum (2026-12-14, midnight): proof run #7 minted for real and corrected the destroy lane
+
+Run #7 got the from-zero story over the line: the resumed install verified the
+session (`session_can_mint` reuse — the outcome note reads "on the
+already-capable cf CLI session (no new consent screen)"), MINTED the
+zone-scoped user token, wrote `cloudflare/token` (0600) + `config.json` +
+the `account:<«account»>:api-token:<«stack»>-wizard` ledger row, folded the
+DNS adoption, applied every phase, and passed service verification. The
+STRICT second pass then died with `Unknown command: revoke` — and the
+forensics turned up a chain of trusted-from-docs lies, all measured now:
+
+- **The minted secret is `cfut_`, not `cfat_`** — `cfat_` is the ACCOUNT-token
+  prefix, and the pivot moved the mint to the user lane. Docs/plan updated.
+- **`cf user tokens verify` answers UNWRAPPED** — `{"id": …, "status":
+  "active"}`, no REST `success`/`result` envelope (the CLI prints the result
+  document, not the HTTP body). The B5-era parser trusted the envelope and
+  therefore read a LIVE token as stale on pass 2 — the phantom rotation that
+  then reached the revoke lane at all.
+- **The CLI has NO `revoke` verb** (cf@1.1.0: create/delete/get/list/
+  permission-groups/roll/update/verify). The legacy self-revoke REST route is
+  dead too: `POST /user/tokens/revoke` answers 7003/7000 "No route for that
+  URI", and `DELETE /user/tokens` (no id) answers 7001. The ONLY destroy lane
+  is `cf user tokens delete <token-id> --force` — and it prompts (Aborted)
+  without `--force`, the coder-CLI family shape.
+- **Delete demands user-token-write authority; the wizard token CANNOT delete
+  itself** (403 [9109] measured on a live zone-scoped token). Minimum
+  privilege has a real consequence: rotate and uninstall authenticate the
+  delete with the login session (or a user-lane env token that carries the
+  right); an ACCOUNT-lane env token 403s against `/user/tokens/`, so the
+  lane retries once on the session and otherwise fails ACTIONABLY — id
+  printed, state docs kept, later pass converges.
+- **Rotate now DESTROYS BEFORE MINT.** Run #7's sequence (mint, swap the row,
+  failed revoke) left the superseded token ACTIVE and untracked — the account
+  kept `«stack»-wizard` ×2 until this addendum's cleanup swept the orphan.
+  Delete-first leaves the docs pointing at a token that exists on every
+  failure path, and the retry converges (delete of a gone id converges on
+  1003/404).
+- **The already-gone markers narrowed to the NOT-FOUND family (1003/404).**
+  Error 1000 "Invalid API Token" under delete-by-id means the AUTHORITY died,
+  not that the target is gone — conflating them would report a surviving
+  token as destroyed. Pinned by a dedicated test.
+
+The B5 addendum's "the revoke verb/flag is trusted from the API docs; the B7
+fresh-box proof is the receipt" clause is now fully retired: every verb the
+lane speaks is box-measured, and the trusted-shape residue in the module is
+zero.

@@ -82,8 +82,8 @@ from dokploy_wizard.networking import (
 )
 from dokploy_wizard.networking.cf_bootstrap import (
     CfCli,
+    destroy_bootstrap_token,
     ensure_cloudflare_bootstrap_token,
-    revoke_bootstrap_token,
     with_cloudflare_state,
 )
 from dokploy_wizard.packs.coder import CoderBackend, CoderError, ShellCoderBackend
@@ -1502,7 +1502,7 @@ def _build_uninstall_backend(
 
     def cf_token_teardown(resource: Any) -> str:
         del resource
-        return revoke_bootstrap_token(state_dir)
+        return destroy_bootstrap_token(state_dir)
 
     return ShellUninstallBackend(
         cloudflare_raw_input,

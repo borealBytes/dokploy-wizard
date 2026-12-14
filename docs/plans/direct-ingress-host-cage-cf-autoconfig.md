@@ -221,15 +221,15 @@ device env, lenient result_info/JSON parsing), the verify-guard orchestration
 state docs (`cloudflare/token` 0600 + `config.json` 0600), the exact
 `account:{id}:api-token:{stack}-wizard` ledger row, the state-over-env
 consumption overlay (raw-input.json captured pre-overlay so the classifier
-stays noop-clean), and the uninstall revoke-by-value lane (row priority 62,
+stays noop-clean), and the uninstall destroy-by-id lane (row priority 62,
 after its own DNS rows; already-gone converges). Wired into
 `_run_lifecycle_flow` (summary field `cloudflare_bootstrap`),
 `_build_uninstall_backend`, and the modify classifier ignore sets.
-`CLOUDFLARE_BOOTSTRAP=1` opts in; env-token boxes change nothing. The revoke
-and verify verbs are trusted from the API docs (no cf binary on the dev box);
-B7's fresh-box `proof` is the receipt that closes this rung with a ✅.
+`CLOUDFLARE_BOOTSTRAP=1` opts in; env-token boxes change nothing.
 Full suite 1537 passed / 1 skipped, ruff and mypy clean; doctrine in the ADR
-2026-12-14 B5 addendum.
+2026-12-14 B5 addendum. (The B5-era "verify/revoke verbs trusted from the API
+docs" note is now retired — the burn box measured them wrong; see the
+destroy-lane correction below.)
 
 **Pivot (same day, measured at the B7 burn, ADR 0029 B7-burn addendum):** the
 mint is USER-lane (`cf user tokens permission-groups list` + `cf user tokens
@@ -247,6 +247,18 @@ lanes already spoke user; state docs and the ledger row shape are unchanged.
 zone lookup is blind to the root zone) — a capable operator login, done at
 their leisure, is reused with no second consent screen and the outcome note
 says so.
+**Destroy-lane correction (proof run #7, same night, ADR 0029 addendum):** the
+CLI has no `revoke` verb and the legacy REST self-revoke route is dead
+(7003/7000; bare `DELETE /user/tokens` answers 7001; a zone-scoped wizard
+token 403s deleting even itself). Destroy is `cf user tokens delete <id>
+--force` with an authority that carries user-token write (the login session,
+or a user-lane token; an account-lane env token 403s and the lane retries on
+the session). Rotate DESTROYS BEFORE MINT so a refused delete cannot orphan
+the superseded token (run #7 leaked one this way); `user tokens verify`
+answers UNWRAPPED (`{"id","status"}` — the docs-era envelope parse read a
+live token as stale and drove the whole phantom rotation), user-token secrets
+are `cfut_`-prefixed, and the already-gone markers are the not-found family
+only (1003/404 — a 1000 means the AUTHORITY died, not the token).
 
 ## B4 CLOSED (2026-12-14): reference-box cutover converged, receipts in ADR 0029's rollout-closure addendum
 
