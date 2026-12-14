@@ -112,12 +112,12 @@ class CloudflareApiBackend:
     def __init__(self, raw_env: RawEnvInput) -> None:
         values = raw_env.values
         self._token = _require_env_value(values, "CLOUDFLARE_API_TOKEN")
-        self._mock_tunnel_name = values.get("CLOUDFLARE_TUNNEL_NAME", "mock-tunnel")
         self._mock_account_ok = _optional_bool(values, "CLOUDFLARE_MOCK_ACCOUNT_OK")
         self._mock_zone_ok = _optional_bool(values, "CLOUDFLARE_MOCK_ZONE_OK")
-        self._mock_existing_tunnel_id = values.get("CLOUDFLARE_MOCK_EXISTING_TUNNEL_ID")
-        # The mock zone answers with direct grey A records on this address;
-        # fixtures that predate ADR 0029 name the tunnel id they no longer use.
+        # ADR 0029 B6: the mock zone is direct-era only — the tunnel-era
+        # CLOUDFLARE_TUNNEL_NAME / CLOUDFLARE_MOCK_EXISTING_TUNNEL_ID fixtures
+        # are retired (CLOUDFLARE_MOCK_EXISTING_* keeps prefix-level live-run
+        # protection via the mock-contamination guard in cli).
         self._mock_vps_host = values.get("VPS_HOST", "203.0.113.9")
         self._mock_existing_hostnames = {
             item.strip().lower()
@@ -132,8 +132,8 @@ class CloudflareApiBackend:
         if self._mock_account_ok is not None:
             if not self._mock_account_ok:
                 msg = (
-                    "Cloudflare token cannot access the configured account for Cloudflare Tunnel "
-                    "Read/Edit operations."
+                    "Cloudflare token cannot access the configured account (the legacy "
+                    "tunnel/Access teardown lane needs account scope)."
                 )
                 raise CloudflareError(msg)
             return
@@ -198,6 +198,21 @@ class CloudflareApiBackend:
             # ADR 0029 mock zone shape: wizard hostnames exist as unproxied
             # grey A records on VPS_HOST — the steady state the direct planner
             # must be able to converge against in tests.
+            if record_type == "TXT":
+                # B6 mail-policy TXT lane: the steady shape is exactly what
+                # the planner wants, so an exact-content query answers with a
+                # deterministic TXT row (adopt convergence).
+                if content is None:
+                    return ()
+                return (
+                    CloudflareDnsRecord(
+                        record_id=f"{_mock_dns_record_id(hostname)}-txt",
+                        name=hostname.lower(),
+                        record_type="TXT",
+                        content=content,
+                        proxied=False,
+                    ),
+                )
             if record_type is not None and record_type != "A":
                 return ()
             grey = CloudflareDnsRecord(
@@ -536,12 +551,6 @@ def _require_env_value(values: dict[str, str], key: str) -> str:
 
 def _mock_dns_record_id(hostname: str) -> str:
     return hostname.lower().replace(".", "-")
-
-def _mock_certificate_pack_id(hostname: str) -> str:
-    return f"cert-{hostname.lower().replace('.', '-')}"
-
-def _mock_tunnel_id(tunnel_name: str) -> str:
-    return tunnel_name
 
 def _mock_access_provider_id() -> str:
     return "access-otp-provider"

@@ -93,7 +93,6 @@ def test_several_packs_can_be_selected_together(tmp_path: Path) -> None:
                 "CLOUDFLARE_API_TOKEN=token-123",
                 "CLOUDFLARE_ACCOUNT_ID=account-123",
                 "CLOUDFLARE_ZONE_ID=zone-123",
-                "CLOUDFLARE_TUNNEL_NAME=multi-pack-stack-tunnel",
                 "CLOUDFLARE_MOCK_ACCOUNT_OK=true",
                 "CLOUDFLARE_MOCK_ZONE_OK=true",
                 "",

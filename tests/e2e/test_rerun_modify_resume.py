@@ -282,7 +282,7 @@ def test_cli_install_then_rerun_surfaces_explicit_noop(tmp_path: Path) -> None:
             "CLOUDFLARE_MOCK_EXISTING_TUNNEL_ID",
             "lifecycle-stack-tunnel",
         )
-        + "\nCLOUDFLARE_MOCK_EXISTING_HOSTNAMES=dokploy.example.com,headscale.example.com,litellm.example.com,auth.example.com"
+        + "\nCLOUDFLARE_MOCK_EXISTING_HOSTNAMES=dokploy.example.com,headscale.example.com,litellm.example.com,auth.example.com,*.example.com"
         + "\nHEADSCALE_MOCK_EXISTING_SERVICE_ID=lifecycle-stack-headscale\n"
     )
     rerun_env = _write_env(tmp_path / "rerun.env", base_env)
@@ -311,6 +311,13 @@ def test_cli_install_then_rerun_surfaces_explicit_noop(tmp_path: Path) -> None:
                     "cloudflare_dns_record",
                     "auth-example-com",
                     "zone:zone-123:auth.example.com",
+                ),
+                # ADR 0029 B6: the managed zone wildcard rides the same
+                # steady-state posture as every other wizard hostname.
+                OwnedResource(
+                    "cloudflare_dns_record",
+                    "*-example-com",
+                    "zone:zone-123:*.example.com",
                 ),
                 OwnedResource(
                     "shared_core_network",
@@ -432,6 +439,26 @@ def test_cli_inspect_state_persists_live_drift_snapshot(tmp_path: Path) -> None:
         "host_local_route",
         "unknown_unmanaged",
     }
+    # ADR 0029 B6: the direct-ingress posture rides the same snapshot — the
+    # managed DNS set (with the zone wildcard), the credential lane, and one
+    # INFO line for the retired tunnel key the fixture env still carries.
+    direct = payload["cloudflare_direct"]
+    assert direct["zone_id"] == "zone-123"
+    managed = {(entry["name"], entry["record_type"]): entry for entry in direct["managed_dns"]}
+    assert managed[("*.example.com", "A")] == {
+        "name": "*.example.com",
+        "record_type": "A",
+        "content": "203.0.113.9",
+        "optional": True,
+    }
+    assert ("dokploy.example.com", "A") in managed
+    assert not any(record_type == "TXT" for _, record_type in managed)  # no mail relay planned
+    assert direct["credential"]["credential_lane"] == "env-file"
+    assert direct["credential"]["state_docs"] == {"present": False}
+    assert direct["notes"] == [
+        next(note for note in direct["notes"] if "CLOUDFLARE_TUNNEL_NAME" in note)
+    ]
+    assert all("retired (ADR 0029 B6)" in note for note in direct["notes"])
     snapshot = json.loads((state_dir / "inspection-snapshot.json").read_text(encoding="utf-8"))
     assert snapshot["desired_state"] == payload
     assert snapshot["raw_input"]["format_version"] == 1

@@ -387,6 +387,65 @@ def test_compute_remaining_completed_steps_still_completes_legacy_retired_pack_p
     )
 
 
+def test_compute_remaining_completed_steps_direct_era_needs_no_tunnel_row() -> None:
+    # ADR 0029 B6 regression: the B4-era inversion required a cloudflare_tunnel
+    # row for networking completeness — a ledger the direct planner never
+    # writes. A grey-cloud box with its hostname rows is complete.
+    requested = resolve_desired_state(
+        _raw(
+            {
+                "STACK_NAME": "wizard-stack",
+                "ROOT_DOMAIN": "example.com",
+                "ENABLE_HEADSCALE": "true",
+            }
+        )
+    )
+    direct_ledger = OwnershipLedger(
+        format_version=1,
+        resources=(
+            OwnedResource("cloudflare_dns_record", "dns-1", "zone:one:dokploy.example.com"),
+            OwnedResource("cloudflare_dns_record", "dns-2", "zone:one:headscale.example.com"),
+            # The managed wildcard and mail TXT rows are degradable extras.
+            OwnedResource("cloudflare_dns_record", "dns-3", "zone:one:*.example.com"),
+            OwnedResource("shared_core_network", "net-1", "stack:wizard-stack:shared-network"),
+            OwnedResource("shared_core_postgres", "pg-1", "stack:wizard-stack:shared-postgres"),
+            OwnedResource("shared_core_litellm", "lm-1", "stack:wizard-stack:shared-litellm"),
+            OwnedResource("shared_core_casdoor", "cas-1", "stack:wizard-stack:shared-casdoor"),
+            OwnedResource("headscale_service", "hs-1", "stack:wizard-stack:headscale"),
+        ),
+    )
+
+    completed = compute_remaining_completed_steps(
+        desired_state=requested,
+        raw_input=_raw({"STACK_NAME": "wizard-stack", "ROOT_DOMAIN": "example.com"}),
+        ownership_ledger=direct_ledger,
+    )
+
+    assert completed == (
+        "preflight",
+        "dokploy_bootstrap",
+        "networking",
+        "cloudflare_access",
+        "shared_core",
+        "headscale",
+    )
+
+    # And the negative: a hostname without its grey row truncates at bootstrap.
+    partial = OwnershipLedger(
+        format_version=1,
+        resources=tuple(
+            resource
+            for resource in direct_ledger.resources
+            if resource.scope != "zone:one:headscale.example.com"
+        ),
+    )
+    assert compute_remaining_completed_steps(
+        desired_state=requested,
+        raw_input=_raw({"STACK_NAME": "wizard-stack", "ROOT_DOMAIN": "example.com"}),
+        ownership_ledger=partial,
+    ) == ("preflight", "dokploy_bootstrap")
+
+
 def test_access_is_complete_only_when_the_admin_hostname_has_its_resources() -> None:
     from dokploy_wizard.networking.planner import (
         ACCESS_APPLICATION_RESOURCE_TYPE,

@@ -365,6 +365,7 @@ def test_install_reconciles_headscale_and_persists_runtime_ledger(tmp_path: Path
         for resource in loaded_state.ownership_ledger.resources
     } == {
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:*.example.com"),  # ADR 0029 B6 managed wildcard
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),
@@ -516,7 +517,6 @@ def test_install_skips_headscale_when_explicitly_disabled(tmp_path: Path) -> Non
                 "CLOUDFLARE_API_TOKEN": "token-123",
                 "CLOUDFLARE_ACCOUNT_ID": "account-123",
                 "CLOUDFLARE_ZONE_ID": "zone-123",
-                "CLOUDFLARE_TUNNEL_NAME": "headscale-stack-tunnel",
             },
         ),
         bootstrap_backend=FakeDokployBackend(True, True),

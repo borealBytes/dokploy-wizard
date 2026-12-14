@@ -45,6 +45,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -834,3 +835,43 @@ def revoke_bootstrap_token(state_dir: Path, *, cli: CfCli | None = None) -> str:
         "The wizard-minted Cloudflare API token was already gone upstream; its state docs "
         "and ledger row came out."
     )
+
+
+def cf_binary_present() -> bool:
+    """Whether the pinned cf CLI answers on PATH (B5 host lane, B6 inspection)."""
+    return shutil.which("cf") is not None
+
+
+def inspect_credential_lane(
+    state_dir: Path, *, env_token_present: bool
+) -> dict[str, Any]:
+    """ADR 0029 B6 inspect-state lane: describe the Cloudflare credential posture.
+
+    Read-only and never raising — inspecting a sick box must not fail because
+    its credential is sick; it must say so. The state-docs token value is
+    verified through a read-only ``cf user tokens verify`` and never echoed.
+    Key names dodge the inspect-state redactor (no ``token`` substring).
+    """
+    section: dict[str, Any] = {
+        "credential_lane": "env-file" if env_token_present else "none"
+    }
+    try:
+        stored = load_cloudflare_state(state_dir)
+    except StateValidationError as error:
+        section["state_docs"] = {"present": True, "status": "unreadable"}
+        section["verify_status"] = "unreadable"
+        section["detail"] = str(error)
+        return section
+    if stored is None:
+        section["state_docs"] = {"present": False}
+        return section
+    section["credential_lane"] = "state-docs"
+    section["state_docs"] = {"present": True, "minted_at": stored.minted_at}
+    section["credential_id"] = stored.token_id
+    section["account_id"] = stored.account_id
+    section["zone_id"] = stored.zone_id
+    if not cf_binary_present():
+        section["verify_status"] = "unavailable: cf CLI not installed"
+        return section
+    section["verify_status"] = CfCli(api_token=stored.token).token_status(stored.token)
+    return section

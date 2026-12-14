@@ -77,7 +77,6 @@ def _base_install_values(**overrides: str) -> dict[str, str]:
         "CLOUDFLARE_API_TOKEN": "token-123",
         "CLOUDFLARE_ACCOUNT_ID": "account-123",
         "CLOUDFLARE_ZONE_ID": "zone-123",
-        "CLOUDFLARE_TUNNEL_NAME": "wizard-stack-tunnel",
     }
     values.update(overrides)
     return values
@@ -641,6 +640,7 @@ def test_no_ai_pack_install_includes_litellm(tmp_path: Path) -> None:
         for resource in loaded_state.ownership_ledger.resources
     } == {
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:*.example.com"),  # ADR 0029 B6 managed wildcard
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("shared_core_litellm", "stack:wizard-stack:shared-litellm"),
         ("shared_core_network", "stack:wizard-stack:shared-network"),

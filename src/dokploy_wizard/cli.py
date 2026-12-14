@@ -40,7 +40,6 @@ from dokploy_wizard.dokploy import (
     DokployBootstrapAuthClient,
     DokployBootstrapAuthError,
     DokployCliApiClient,
-    DokployCloudflaredBackend,
     DokployCoderBackend,
     DokployDocuSealBackend,
     DokployFilexBackend,
@@ -893,6 +892,14 @@ def _handle_inspect_state(args: argparse.Namespace) -> int:
             desired_state=desired_state,
             ownership_ledger=loaded_state.ownership_ledger,
         )
+        # ADR 0029 B6: the direct-ingress posture — the managed DNS set the
+        # networking phase converges, the credential lane that signs for it,
+        # and one INFO line per retired tunnel-era key still carried.
+        snapshot["cloudflare_direct"] = _build_cloudflare_direct_status(
+            raw_env=raw_env,
+            desired_state=desired_state,
+            state_dir=args.state_dir,
+        )
         snapshot = cast(dict[str, Any], redact_data(snapshot))
         if not args.dry_run:
             write_inspection_snapshot(args.state_dir, _redacted_raw_env_input(raw_env), snapshot)
@@ -902,6 +909,50 @@ def _handle_inspect_state(args: argparse.Namespace) -> int:
     print(json.dumps(snapshot, indent=2, sort_keys=True))
     return 0
 
+
+def _build_cloudflare_direct_status(
+    *, raw_env: RawEnvInput, desired_state: DesiredState, state_dir: Path
+) -> dict[str, Any]:
+    from dokploy_wizard.networking.cf_bootstrap import inspect_credential_lane
+    from dokploy_wizard.networking.cloudflare import CloudflareError
+    from dokploy_wizard.networking.planner import managed_dns_specs
+
+    section: dict[str, Any] = {}
+    try:
+        specs = managed_dns_specs(raw_env=raw_env, desired_state=desired_state)
+    except CloudflareError:
+        specs = ()
+        section["dns_error"] = (
+            "managed DNS set unavailable: VPS_HOST must be the box's IPv4 (ADR 0029)."
+        )
+    section["managed_dns"] = [
+        {
+            "name": spec.name,
+            "record_type": spec.record_type,
+            "content": spec.content,
+            "optional": spec.optional,
+        }
+        for spec in specs
+    ]
+    zone_id = str(raw_env.values.get("CLOUDFLARE_ZONE_ID", "") or "").strip()
+    if zone_id:
+        section["zone_id"] = zone_id
+    section["credential"] = inspect_credential_lane(
+        state_dir, env_token_present=bool(raw_env.values.get("CLOUDFLARE_API_TOKEN", "").strip())
+    )
+    notes: list[str] = []
+    for retired_key in sorted(_RETIRED_CLOUDFLARE_ENV_KEYS):
+        if retired_key in raw_env.values:
+            notes.append(
+                f"INFO: {retired_key} is retired (ADR 0029 B6): ignored on every pass, "
+                "safe to delete from the env file."
+            )
+    if notes:
+        section["notes"] = notes
+    return section
+
+
+_RETIRED_CLOUDFLARE_ENV_KEYS = frozenset({"CLOUDFLARE_TUNNEL_NAME", "CLOUDFLARE_TUNNEL_TOKEN"})
 
 _INSPECT_REDACTION_VALUE = "<redacted>"
 _INSPECT_SECRET_KEYS = (
@@ -1879,14 +1930,6 @@ def _run_lifecycle_flow(
         raw_env=raw_env,
         api_url=desired_state.dokploy_api_url or LOCAL_HEALTH_URL,
     )
-    cloudflared_connector_backend = None
-    if networking_backend is None:
-        cloudflared_connector_backend = _build_cloudflared_connector_backend(
-            raw_env=raw_env,
-            state_dir=state_dir,
-            desired_state=desired_state,
-            session_client=dokploy_session_client,
-        )
     shared_core_phase_backend = shared_core_backend or _build_shared_core_backend(
         raw_env=raw_env,
         state_dir=state_dir,
@@ -1960,7 +2003,6 @@ def _run_lifecycle_flow(
         bootstrap=backend,
         tailscale=tailscale_phase_backend,
         networking=cloudflare_backend,
-        cloudflared=cloudflared_connector_backend,
         shared_core=shared_core_phase_backend,
         headscale=headscale_phase_backend,
         matrix=matrix_phase_backend,
@@ -2547,34 +2589,6 @@ def _build_shared_core_backend(
             ),
         )
     return ShellSharedCoreBackend()
-
-
-def _build_cloudflared_connector_backend(
-    *,
-    raw_env: RawEnvInput,
-    state_dir: Path,
-    desired_state: DesiredState,
-    session_client: DokployBootstrapAuthClient | None = None,
-) -> Any | None:
-    if raw_env.values.get("DOKPLOY_MOCK_API_MODE") == "true":
-        return None
-    api_url = desired_state.dokploy_api_url
-    api_key = raw_env.values.get("DOKPLOY_API_KEY")
-    if not api_url or not api_key:
-        return None
-    return DokployCloudflaredBackend(
-        api_url=api_url,
-        api_key=api_key,
-        state_dir=state_dir,
-        stack_name=desired_state.stack_name,
-        public_url=desired_state.dokploy_url,
-        client=_build_dokploy_api_client(
-            raw_env=raw_env,
-            api_url=api_url,
-            api_key=api_key,
-            session_client=session_client,
-        ),
-    )
 
 
 def _build_headscale_backend(

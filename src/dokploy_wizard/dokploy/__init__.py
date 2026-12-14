@@ -24,7 +24,6 @@ from dokploy_wizard.dokploy.client import (
     DokployProjectSummary,
     DokployScheduleRecord,
 )
-from dokploy_wizard.dokploy.cloudflared import DokployCloudflaredBackend
 from dokploy_wizard.dokploy.coder import (
     DokployCoderBackend,
     parse_collaborator_passwords,
@@ -58,7 +57,6 @@ __all__ = [
     "ComposeApplyResult",
     "DokployComposeRecord",
     "DokployComposeSummary",
-    "DokployCloudflaredBackend",
     "DokployCoderBackend",
     "DokployDocuSealBackend",
     "DokployFilexBackend",

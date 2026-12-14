@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Dokploy Wizard is a Python-first installer that stands up a real self-hosted stack on a single fresh Ubuntu VPS. It deploys Dokploy as the control plane, wires Cloudflare for public ingress (Cloudflare is DNS-only: every wizard hostname is an unproxied grey A on the box's IPv4 and Traefik mints its own TLS — ADR 0029, B1–B4 landed with the cage rollout in flight; the Access OTP lane is retired and its phase is a teardown-only sweep), enables optional Tailscale host access, and installs opinionated application packs including Moodle, DocuSeal, SeaweedFS, FileX, Gitea, and Coder. The wizard supports full lifecycle operations: install, modify, rerun, inspect-state, and uninstall.
+Dokploy Wizard is a Python-first installer that stands up a real self-hosted stack on a single fresh Ubuntu VPS. It deploys Dokploy as the control plane, wires Cloudflare for public ingress (Cloudflare is DNS-only: every wizard hostname is an unproxied grey A on the box's IPv4 and Traefik mints its own TLS — ADR 0029, B1–B4 landed with the cage rollout in flight; the Cloudflare Tunnel era is retired outright — B6 swept the module, the connector lane now rides the Dokploy API, and the managed DNS set covers the zone wildcard plus the mail SPF/DMARC TXT trio; the Access OTP lane is retired and its phase is a teardown-only sweep), enables optional Tailscale host access, and installs opinionated application packs including Moodle, DocuSeal, SeaweedFS, FileX, Gitea, and Coder. The wizard supports full lifecycle operations: install, modify, rerun, inspect-state, and uninstall.
 
 This guide covers day-to-day commands, secret handling, testing, and safety rules. For bin-level wrapper details, see [bin/AGENTS.md](bin/AGENTS.md).
 
@@ -243,8 +243,8 @@ runtime). Availability and shapes below were measured on the reference box
   re-wraps the same endpoints whose traps our client already documents
   (ADR 0020 addendum, 2026-12-10).
 - **`cf`** — the official Cloudflare CLI (v1.0.0-beta.28, `~/.local/bin/cf`)
-  for verifying zone records, tunnel mappings, and Access policies the wizard
-  creates. Authenticate with `cf auth` or `CLOUDFLARE_API_TOKEN`. Wrangler is
+  for verifying zone records and Access policies the wizard creates (the
+  tunnel verbs are operator-only legacy since ADR 0029 B6). Authenticate with `cf auth` or `CLOUDFLARE_API_TOKEN`. Wrangler is
   only needed for Workers projects, not for wizard flows. Measured 2026-12-12
   (ADR 0027 cf-audit addendum): tunnel/dns/ssl/zone/access-app/IdP verbs exist
   but app-scoped Access policy CRUD has no cf verb (`... applications
@@ -283,7 +283,7 @@ runtime). Availability and shapes below were measured on the reference box
   remote helper and all box probes need it, and the bin shims exec `python3`
   directly. On machines whose system interpreter lacks paramiko, run through
   the project venv: `HOME=/home/clay uv run python3 …`. Connect probes with
-  `allow_agent=False, look_for_keys=False`, and reach tunnel-only https URLs
+  `allow_agent=False, look_for_keys=False`, and reach the box's https URLs
   through a direct-tcpip channel to `127.0.0.1` on the box.
 
 ## .install.env

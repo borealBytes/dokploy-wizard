@@ -573,3 +573,66 @@ not a bug in this rung). The guided first-run prompt still asks for the
 hand-made token; the ROOT_DOMAIN-only flow is the `--env-file` lane B7 proves.
 
 Full suite 1537 passed / 1 skipped, ruff and mypy clean.
+
+## Addendum (2026-12-14, B6 code lands): the tunnel era is swept, the managed DNS set grows
+
+The ladder's lifecycle rung lands as a sweep, not a feature: the Cloudflare
+Tunnel era's last moving part — `dokploy/cloudflared.py`, the compose-app
+backend that minted and retired the connector — is deleted, and every caller
+moves to lanes that already exist. What the commit locks in:
+
+- **Connector retirement rides the Dokploy API.** `_retire_connector_compose`
+  (networking/planner.py) enumerates `project.all` on the same token client
+  fix 9's traefik-env lane already uses, finds `{stack}-cloudflared` in the
+  stack project, and deletes it with `compose delete` (`--deleteVolumes` is
+  required by the CLI at the pin — ADR 0027's measured shape). Ordering
+  doctrine survives unchanged: connector BEFORE tunnel delete, because live
+  WS connections make the tunnel DELETE answer 1022; the retry ladder in
+  `CloudflareApiBackend.delete_tunnel` stays for legacy ledger rows. Dry-run
+  answers `Would retire…` (verified when a client is wired, never mutating).
+- **The managed DNS set is spec-driven.** `managed_dns_specs()` (pure, exported)
+  renders: a grey A per public hostname, `*.<root>` (the single-label
+  workspace-app lane — fix 9's "carried to B6" note; a singleton with the
+  coder pack's own wildcard hostname when that resolves to the same name,
+  and `optional=True` so a foreign zone neighbour degrades instead of
+  failing, exactly like the coder wildcard today), and — gated on
+  `shared_core.mail_relay`, the same gate that deploys postfix — SPF TXT on
+  the apex and on the mail hostname (`v=spf1 ip4:<VPS_HOST> -all`) plus DMARC
+  TXT on `_dmarc.<root>` (`v=DMARC1; p=none;`). Values come from planner-known
+  data only. `_acme-challenge.` TXT stays lego's — the managed set never
+  touches it (fix 9's line, kept).
+- **TXT ledger scopes carry the type.** A rows keep `zone:{zone}:{name}`;
+  TXT rows are `zone:{zone}:{name}:TXT`, so a hostname that carries both an A
+  and a wizard TXT keeps one row per record. The prune lane parses the
+  suffix, deletes only wizard-shaped residue (A/CNAME on `VPS_HOST`, tunnel
+  CNAMEs, TXTs that start `v=spf1 ip4:` or equal the DMARC string), and an
+  operator-repurposed record is left standing with a note. TXT adoption is
+  by-name-exact-content (fix 6's doctrine, unchanged for A records).
+- **Retired env contract.** `CLOUDFLARE_TUNNEL_TOKEN`/`CLOUDFLARE_TUNNEL_NAME`
+  join both raw-env ignore sets (present/changed/removed is plan-neutral), and
+  inspect-state reports a carried key as one INFO note — never a failure. The
+  mock zone sheds its tunnel fixtures (`CLOUDFLARE_MOCK_EXISTING_TUNNEL_ID`
+  and friends); the mock-contamination guard keeps the whole
+  `CLOUDFLARE_MOCK_EXISTING_*` prefix, so live-run protection survives. The
+  upgrade drift report drops the connector candidate.
+- **inspect-state grows the posture section.** The snapshot carries
+  `cloudflare_direct`: the rendered managed set, the zone id, and a
+  credential lane (B5 state docs presence, `credential_id`, minted-at, and a
+  read-only verify through `cf user tokens verify` — `unavailable` when the
+  cf binary is absent, `unreadable` when the state pair is corrupt, never a
+  raise, and the secret itself never echoes — key names dodge the redactor's
+  `token` substring on purpose).
+- **B4-era inversion swept** (found live during the audit):
+  `uninstall/planner._networking_complete` still REQUIRED a `cloudflare_tunnel`
+  row, inverting the direct era — it truncated `compute_remaining_completed_steps`
+  at bootstrap for every grey-cloud ledger. Completeness is now the grey-A set
+  (every planned hostname owns a row; the degradable wildcard/TXT extras are
+  not required). Legacy tunnel rows still tear down through the executor's
+  getattr lane and still leave the ledger through the builder's filter.
+
+Reference-box note for the rollout: a plain modify on an already-installed box
+does NOT fold the wildcard or the TXT trio by itself — the classifier diffs
+env, and the managed-set growth is invisible there. The box proof runs
+`modify --force-phase networking`, which converges the set and re-ledgers it;
+the drift report flags the same pending creates, so a resume-path pass folds
+them automatically. Full suite 1543 passed / 1 skipped, ruff and mypy clean.

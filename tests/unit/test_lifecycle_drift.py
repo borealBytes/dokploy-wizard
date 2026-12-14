@@ -617,6 +617,12 @@ def _direct_drift_ledger(*, with_tunnel: bool) -> OwnershipLedger:
             resource_id="dns-4",
             scope="zone:zone-123:auth.openmerge.me",
         ),
+        # ADR 0029 B6: the zone wildcard is managed on every apply.
+        OwnedResource(
+            resource_type="cloudflare_dns_record",
+            resource_id="dns-5",
+            scope="zone:zone-123:*.openmerge.me",
+        ),
     ]
     if with_tunnel:
         rows.append(
@@ -634,6 +640,7 @@ DIRECT_LEDGER_IDS = {
     "headscale.openmerge.me": "dns-2",
     "litellm.openmerge.me": "dns-3",
     "auth.openmerge.me": "dns-4",
+    "*.openmerge.me": "dns-5",
 }
 
 

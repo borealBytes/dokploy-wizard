@@ -660,3 +660,88 @@ def test_uninstall_plan_orders_the_token_after_its_dns_rows() -> None:
     ordered = [deletion.resource.resource_type for deletion in plan.deletions]
     assert ordered == ["cloudflare_dns_record", API_TOKEN_RESOURCE_TYPE]
     assert all(deletion.policy == "retain_safe" for deletion in plan.deletions)
+
+
+# -- ADR 0029 B6: inspect-state credential lane --------------------------------
+
+
+def _seed_state_docs(
+    tmp_path: Path,
+    *,
+    token: str = "cfat_secretvalue",
+    config: dict[str, Any] | None = None,
+) -> Path:
+    directory = tmp_path / CLOUDFLARE_STATE_DIRNAME
+    directory.mkdir(parents=True)
+    (directory / "token").write_text(f"{token}\n", encoding="utf-8")
+    payload = {
+        "format_version": 1,
+        "token_id": "tok-1",
+        "token_name": "wizard-stack-wizard",
+        "account_id": "acct-1",
+        "zone_id": "zone-1",
+        "minted_at": "2026-12-14T00:00:00+00:00",
+    }
+    (directory / "config.json").write_text(
+        json.dumps(payload if config is None else config), encoding="utf-8"
+    )
+    return directory
+
+
+def test_inspect_lane_reports_state_docs_without_echoing_the_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dokploy_wizard.networking import cf_bootstrap
+
+    _seed_state_docs(tmp_path)
+    monkeypatch.setattr(cf_bootstrap, "cf_binary_present", lambda: True)
+    monkeypatch.setattr(
+        CfCli,
+        "token_status",
+        lambda self, token: "active" if token == "cfat_secretvalue" else "invalid",
+    )
+
+    section = cf_bootstrap.inspect_credential_lane(tmp_path, env_token_present=True)
+
+    assert section["credential_lane"] == "state-docs"
+    assert section["state_docs"] == {"present": True, "minted_at": "2026-12-14T00:00:00+00:00"}
+    assert section["credential_id"] == "tok-1"
+    assert section["account_id"] == "acct-1"
+    assert section["zone_id"] == "zone-1"
+    assert section["verify_status"] == "active"
+    # The stored value never rides out of the lane.
+    assert "cfat_secretvalue" not in json.dumps(section)
+
+
+def test_inspect_lane_says_unavailable_when_the_cf_binary_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dokploy_wizard.networking import cf_bootstrap
+
+    _seed_state_docs(tmp_path)
+    monkeypatch.setattr(cf_bootstrap, "cf_binary_present", lambda: False)
+
+    section = cf_bootstrap.inspect_credential_lane(tmp_path, env_token_present=False)
+
+    assert section["verify_status"] == "unavailable: cf CLI not installed"
+
+
+def test_inspect_lane_survives_unreadable_state_docs(tmp_path: Path) -> None:
+    from dokploy_wizard.networking import cf_bootstrap
+
+    _seed_state_docs(tmp_path, config={"token_id": "tok-1"})  # account/zone fields missing
+
+    section = cf_bootstrap.inspect_credential_lane(tmp_path, env_token_present=False)
+
+    assert section["state_docs"] == {"present": True, "status": "unreadable"}
+    assert section["verify_status"] == "unreadable"
+
+
+def test_inspect_lane_reports_a_bare_env_file_box(tmp_path: Path) -> None:
+    from dokploy_wizard.networking import cf_bootstrap
+
+    section = cf_bootstrap.inspect_credential_lane(tmp_path, env_token_present=True)
+
+    assert section["credential_lane"] == "env-file"
+    assert section["state_docs"] == {"present": False}
+    assert "verify_status" not in section

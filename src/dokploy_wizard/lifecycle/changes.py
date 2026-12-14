@@ -122,6 +122,11 @@ _HOST_SWAP_ENV_KEYS = {
 }
 _IGNORED_INSTALL_RAW_ENV_KEYS = {
     "CLOUDFLARE_API_TOKEN",
+    # ADR 0029 B6: the tunnel era's env pair is retired. Carrying the keys
+    # must not fail a plan — old env files keep them, and inspect-state says
+    # one INFO line about it; a delta is plan-neutral either way.
+    "CLOUDFLARE_TUNNEL_NAME",
+    "CLOUDFLARE_TUNNEL_TOKEN",
     # ADR 0029 B5: the device-flow opt-in switch is read fresh by the bootstrap
     # guard on every pass (and the state-dir token outranks env values at
     # consumption), so a CLOUDFLARE_BOOTSTRAP delta is never a change a phase
@@ -143,6 +148,10 @@ _IGNORED_INSTALL_RAW_ENV_KEYS = {
     "DOCKER_PAT",
 } | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS
 _IGNORED_MODIFY_RAW_ENV_KEYS = {
+    # ADR 0029 B6: retired tunnel-era pair, ignored on both sides of the diff
+    # (see the install-ignore comment for the doctrine).
+    "CLOUDFLARE_TUNNEL_NAME",
+    "CLOUDFLARE_TUNNEL_TOKEN",
     "DOKPLOY_API_URL",
     "DOKPLOY_API_KEY",
     "DOKPLOY_BOOTSTRAP_MOCK_API_KEY",

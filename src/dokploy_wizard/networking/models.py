@@ -13,6 +13,7 @@ class PlannedDnsRecord:
     record_id: str
     content: str
     proxied: bool
+    record_type: str = "A"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -21,6 +22,7 @@ class PlannedDnsRecord:
             "hostname": self.hostname,
             "proxied": self.proxied,
             "record_id": self.record_id,
+            "record_type": self.record_type,
         }
 
 

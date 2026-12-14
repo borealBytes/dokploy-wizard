@@ -448,6 +448,7 @@ def test_install_plans_and_persists_shared_core_once_for_matrix(tmp_path: Path) 
         for resource in loaded_state.ownership_ledger.resources
     } == {
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:*.example.com"),  # ADR 0029 B6 managed wildcard
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),

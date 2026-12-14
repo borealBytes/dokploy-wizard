@@ -384,8 +384,21 @@ def test_shell_backend_dns_and_tunnel_rows_hit_the_cloudflare_lane() -> None:
     cf = FakeCf()
     backend = _shell_backend(cloudflare_backend=cf)
     backend.delete(_planned("cloudflare_dns_record", "rec-1", "zone:zone-9:gitea.example.com"))
+    # ADR 0029 B6: the whole managed set leaves the same by-id lane — the
+    # wildcard row and the ":TXT"-suffixed mail-policy rows included. The
+    # Cloudflare backend converges already-gone records itself (HTTP 404).
+    backend.delete(_planned("cloudflare_dns_record", "rec-2", "zone:zone-9:*.example.com"))
+    backend.delete(_planned("cloudflare_dns_record", "rec-3", "zone:zone-9:example.com:TXT"))
+    backend.delete(_planned("cloudflare_dns_record", "rec-4", "zone:zone-9:_dmarc.example.com:TXT"))
+    # The tunnel row is legacy residue: still torn down when one is found.
     backend.delete(_planned("cloudflare_tunnel", "tun-1", "account:acct-4"))
-    assert cf.calls == [("dns", "zone-9/rec-1"), ("tunnel", "acct-4/tun-1")]
+    assert cf.calls == [
+        ("dns", "zone-9/rec-1"),
+        ("dns", "zone-9/rec-2"),
+        ("dns", "zone-9/rec-3"),
+        ("dns", "zone-9/rec-4"),
+        ("tunnel", "acct-4/tun-1"),
+    ]
 
 
 def test_quiescence_waits_for_the_daemon_to_let_go(monkeypatch: pytest.MonkeyPatch) -> None:

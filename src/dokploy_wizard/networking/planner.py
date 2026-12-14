@@ -9,12 +9,17 @@ record on ``VPS_HOST``, TLS terminates at this box's Traefik (Let's Encrypt via
 HTTP-01), and identity is Casdoor's, not Access's. What is left here:
 
 * a migration lane: a tunnel row in the ownership ledger means the box is
-  mid-cutover — retire the connector compose app, delete the tunnel, and the
-  row (and the ledger builder's filter) take it out of the record;
-* the DNS reconciler — grey A records adopted/retargeted/created, with the
-  same self-healing posture the headscale direct lane proved during the
-  rehearsal (the zone, not the ledger, is the authority on a hostname the
-  proxy era kept getting wrong);
+  mid-cutover — retire the connector compose app (a Dokploy API pass over
+  the stack project; the cloudflared module is gone as of B6), delete the
+  tunnel, and the row (and the ledger builder's filter) take it out of the
+  record;
+* the DNS reconciler over the managed set (``managed_dns_specs``): grey A
+  records for every public hostname, the ``*.{root}`` wildcard (adopting a
+  pre-existing unmanaged one), and — when the mail relay is planned — the
+  apex/mail SPF TXT and the ``_dmarc.`` TXT, with the same self-healing
+  posture the headscale direct lane proved during the rehearsal (the zone,
+  not the ledger, is the authority on a hostname the proxy era kept getting
+  wrong). ``_acme-challenge.`` TXTs stay lego's — not managed (fix 9);
 * the Access teardown sweep (ledger-owned apps/policies/providers plus stale
   apps over wizard hostnames — correction 12's directive, now unconditional);
 * the stale-record pruner for de-exposed hostnames.
@@ -82,6 +87,87 @@ class CloudflareCredentials:
     zone_id: str
 
 
+@dataclass(frozen=True)
+class ManagedDnsSpec:
+    """One record in the wizard-managed DNS set (ADR 0029 B6).
+
+    ``ledger_key`` is the segment the ownership scope is built from: the bare
+    name for A records (the B4 shape) and ``{name}:TXT`` for TXT records, so
+    a hostname that carries both an A and a wizard TXT keeps one ledger row
+    per record instead of fighting over a single scope.
+    """
+
+    name: str
+    content: str
+    record_type: str = "A"
+    optional: bool = False
+
+    @property
+    def ledger_key(self) -> str:
+        if self.record_type == "A":
+            return self.name
+        return f"{self.name}:{self.record_type}"
+
+
+def spf_txt_content(vps_ip: str) -> str:
+    return f"v=spf1 ip4:{vps_ip} -all"
+
+
+DMARC_TXT_CONTENT = "v=DMARC1; p=none;"
+
+
+def managed_dns_specs(
+    *, raw_env: RawEnvInput, desired_state: DesiredState
+) -> tuple[ManagedDnsSpec, ...]:
+    """The full managed DNS set, rendered from pure inputs (planning doctrine:
+    no backend calls).
+
+    The set is: a grey A per public hostname, the ``*.{root}`` wildcard (the
+    workspace-app lane of ADR 0029 fix 10 — workspace hosts are single labels,
+    so the zone-wide wildcard is the managed shape; it is a singleton with
+    the coder pack's own wildcard hostname when that resolves to the same
+    name), and the mail TXT trio gated on the shared-core mail relay plan —
+    the same gate that deploys postfix.
+    """
+    vps_ip = str(raw_env.values.get("VPS_HOST", "") or "").strip().lower()
+    root = desired_state.root_domain.lower()
+    litellm_admin_hostname = resolve_litellm_admin_hostname(
+        raw_env=raw_env, desired_state=desired_state
+    )
+    public = _public_hostnames(desired_state, litellm_admin_hostname=litellm_admin_hostname)
+
+    degradable = _degradable_dns_conflict_hostnames(desired_state)
+    specs: list[ManagedDnsSpec] = [
+        ManagedDnsSpec(name=name.lower(), content=vps_ip, optional=name.lower() in degradable)
+        for name in sorted(public.values())
+    ]
+    seen_ledger_keys = {spec.ledger_key for spec in specs}
+
+    wildcard = ManagedDnsSpec(name=f"*.{root}", content=vps_ip, optional=True)
+    if wildcard.ledger_key not in seen_ledger_keys:
+        specs.append(wildcard)
+        seen_ledger_keys.add(wildcard.ledger_key)
+
+    mail_plan = desired_state.shared_core.mail_relay
+    if mail_plan is not None and root and _looks_like_ipv4(vps_ip):
+        spf = spf_txt_content(vps_ip)
+        for mail_name in dict.fromkeys(
+            [root, mail_plan.mail_hostname.strip().lower()]
+        ):
+            txt = ManagedDnsSpec(name=mail_name, content=spf, record_type="TXT")
+            if txt.ledger_key not in seen_ledger_keys:
+                specs.append(txt)
+                seen_ledger_keys.add(txt.ledger_key)
+        dmarc = ManagedDnsSpec(
+            name=f"_dmarc.{root}", content=DMARC_TXT_CONTENT, record_type="TXT"
+        )
+        if dmarc.ledger_key not in seen_ledger_keys:
+            specs.append(dmarc)
+            seen_ledger_keys.add(dmarc.ledger_key)
+    return tuple(specs)
+
+
+
 def reconcile_networking(
     *,
     dry_run: bool,
@@ -89,7 +175,6 @@ def reconcile_networking(
     desired_state: DesiredState,
     ownership_ledger: OwnershipLedger,
     backend: CloudflareBackend,
-    connector_backend: Any | None = None,
     traefik_dir: Any | None = None,
     restart_traefik: Any | None = None,
     dokploy_client: Any | None = None,
@@ -110,23 +195,17 @@ def reconcile_networking(
         stack_name=desired_state.stack_name,
         ownership_ledger=ownership_ledger,
         backend=backend,
-        connector_backend=connector_backend,
+        dokploy_client=dokploy_client,
     )
     notes.extend(retired_notes)
     if retired_notes:
         validation_checks = (*validation_checks, "account_cloudflare_tunnel_scope_validated")
 
-    # The LiteLLM admin hostname is not part of the desired hostnames, so it
-    # has to be published here explicitly; in the default wildcard-off mode
-    # nothing else would ever create the record.
-    litellm_admin_hostname = resolve_litellm_admin_hostname(
-        raw_env=raw_env, desired_state=desired_state
-    )
-    public = _public_hostnames(desired_state, litellm_admin_hostname=litellm_admin_hostname)
+    specs = managed_dns_specs(raw_env=raw_env, desired_state=desired_state)
     dns_records, dns_resource_ids, dns_notes, dns_actions = _reconcile_dns_records(
         dry_run=dry_run,
         zone_id=credentials.zone_id,
-        hostnames=tuple(sorted(public.values())),
+        specs=specs,
         raw_env=raw_env,
         degradable_conflict_hostnames=_degradable_dns_conflict_hostnames(desired_state),
         ownership_ledger=ownership_ledger,
@@ -137,7 +216,7 @@ def reconcile_networking(
     prune_notes = _prune_stale_dns_records(
         dry_run=dry_run,
         zone_id=credentials.zone_id,
-        desired_hostnames=set(public.values()),
+        desired_keys={spec.ledger_key for spec in specs},
         ownership_ledger=ownership_ledger,
         backend=backend,
     )
@@ -223,11 +302,11 @@ def _retire_tunnel_lane(
     stack_name: str,
     ownership_ledger: OwnershipLedger,
     backend: CloudflareBackend,
-    connector_backend: Any | None,
+    dokploy_client: Any | None,
 ) -> tuple[list[str], bool]:
     """Take the tunnel era out: connector first, then the tunnel itself.
 
-    The order is measured, not stylistic: while cloudflared holds its WS
+    The order is measured, not stylistic: while the connector holds its WS
     connections, Cloudflare refuses the delete (error 1022), which is the
     same reason the uninstaller force-removes the container before retrying.
     A zone-scoped token cannot even reach the tunnel API, so account access
@@ -244,12 +323,13 @@ def _retire_tunnel_lane(
     notes = [
         "Tunnel-era resources found in the ledger; retiring the Cloudflare Tunnel lane (ADR 0029)."
     ]
-    if connector_backend is not None:
-        retired = connector_backend.retire_service(f"{stack_name}-cloudflared")
-        if retired:
-            notes.append(
-                f"Cloudflare Tunnel connector {stack_name}-cloudflared retired from the box."
-            )
+    notes.extend(
+        _retire_connector_compose(
+            dry_run=dry_run,
+            stack_name=stack_name,
+            dokploy_client=dokploy_client,
+        )
+    )
     for entry in entries:
         if not entry.resource_id:
             continue
@@ -263,6 +343,62 @@ def _retire_tunnel_lane(
     return notes, True
 
 
+def _retire_connector_compose(
+    *,
+    dry_run: bool,
+    stack_name: str,
+    dokploy_client: Any | None,
+) -> list[str]:
+    """Remove the tunnel-era connector compose app from the box (ADR 0029 B6).
+
+    The cloudflared module this used to drive is retired; the lane now rides
+    the same Dokploy API client the rest of the phase uses — enumerate the
+    projects, find ``{stack}-cloudflared``, delete it with its volumes. The
+    lookup is by ledger-independent name because the connector was never a
+    ledger row (the proxy-era planner only rowed the tunnel and DNS records).
+    """
+    from dokploy_wizard.dokploy.client import DokployApiError
+
+    resource_name = f"{stack_name}-cloudflared"
+    list_projects = getattr(dokploy_client, "list_projects", None)
+    delete_compose = getattr(dokploy_client, "delete_compose", None)
+    if dokploy_client is None or not callable(list_projects) or not callable(delete_compose):
+        if dry_run:
+            return [
+                f"Would retire the tunnel-era connector compose {resource_name} "
+                "(not verified without a Dokploy project API client)."
+            ]
+        return [
+            f"WARNING: no Dokploy client with the project API wired; the connector compose "
+            f"{resource_name} was not retired this pass (tunnel delete may hit error 1022 "
+            "until it does)."
+        ]
+    try:
+        projects = list_projects()
+    except DokployApiError as error:
+        return [
+            f"WARNING: could not enumerate Dokploy projects to retire {resource_name}: "
+            f"{error}; the tunnel delete may hit error 1022 until it does."
+        ]
+    compose_ids = [
+        compose.compose_id
+        for project in projects
+        for environment in project.environments
+        for compose in environment.composes
+        if compose.name == resource_name
+    ]
+    if not compose_ids:
+        return []
+    if dry_run:
+        return [
+            f"Would retire the tunnel-era connector compose {resource_name} from the box."
+        ]
+    for compose_id in compose_ids:
+        delete_compose(compose_id=compose_id, delete_volumes=True)
+    return [f"Tunnel-era connector compose {resource_name} retired from the box."]
+
+
+
 # -- DNS ----------------------------------------------------------------------
 
 
@@ -270,23 +406,26 @@ def _reconcile_dns_records(
     *,
     dry_run: bool,
     zone_id: str,
-    hostnames: tuple[str, ...],
+    specs: tuple[ManagedDnsSpec, ...],
     raw_env: RawEnvInput,
     degradable_conflict_hostnames: set[str],
     ownership_ledger: OwnershipLedger,
     backend: CloudflareBackend,
 ) -> tuple[tuple[PlannedDnsRecord, ...], dict[str, str], tuple[str, ...], set[str]]:
-    """Grey-cloud A records on VPS_HOST for every public hostname.
+    """Converge the managed set (ADR 0029 B6) on the zone.
 
-    The target follows ``VPS_HOST`` so a re-run against a new box address
-    re-points the records themselves. A manually placed grey A with the right
-    shape is adopted into the ledger rather than fought; a record still
-    wearing a tunnel CNAME is retargeted — the cutover the rehearsal proved
-    record by record. Foreign records are a hard error unless the hostname is
-    optional (the coder wildcard): the wizard will not silently step on
-    someone else's name, and never on the zone's non-wizard neighbors.
+    A records follow ``VPS_HOST`` so a re-run against a new box address
+    re-points them; a manually placed grey A with the right shape is adopted
+    into the ledger rather than fought; a record still wearing a tunnel CNAME
+    is retargeted — the cutover the rehearsal proved record by record.
+    Foreign records are a hard error unless the spec is optional (the zone
+    wildcard): the wizard will not silently step on someone else's name, and
+    never on the zone's non-wizard neighbors. TXT specs (the mail trio)
+    adopt by exact content, retarget an owned wrong-content row, and treat a
+    foreign TXT as a hard error — the one exception is the optional wildcard
+    name, degradable exactly like its A sibling.
     """
-    if not hostnames:
+    if not specs:
         return (), {}, (), set()
     expected = str(raw_env.values.get("VPS_HOST", "") or "").strip().lower()
     if not _looks_like_ipv4(expected):
@@ -298,11 +437,41 @@ def _reconcile_dns_records(
     resource_ids: dict[str, str] = {}
     notes: list[str] = []
     actions: set[str] = set()
+    # Wizard-shaped TXT content the A lane must not read as a foreign record
+    # (our own mail SPF can share a name with a service A record, and the
+    # first pass creates the TXT before/after the A lane lists the name).
+    wizard_txt_contents = {spec.content for spec in specs if spec.record_type == "TXT"}
 
-    for hostname in hostnames:
+    for spec in specs:
+        if spec.record_type == "TXT":
+            _converge_txt_spec(
+                dry_run=dry_run,
+                zone_id=zone_id,
+                spec=spec,
+                planned=planned,
+                resource_ids=resource_ids,
+                notes=notes,
+                actions=actions,
+                ownership_ledger=ownership_ledger,
+                backend=backend,
+            )
+            continue
+
+        hostname = spec.name
         owned = _find_owned_dns_record(ownership_ledger, zone_id, hostname)
-        existing = backend.list_dns_records(
-            zone_id, hostname=hostname, record_type=None, content=None
+        existing = tuple(
+            record
+            for record in backend.list_dns_records(
+                zone_id, hostname=hostname, record_type=None, content=None
+            )
+            if not (
+                record.record_type == "TXT"
+                and (
+                    record.content in wizard_txt_contents
+                    or record.content == spf_txt_content(expected)
+                    or record.content == DMARC_TXT_CONTENT
+                )
+            )
         )
         matching = _grey_a(existing, expected)
         owned_match = (
@@ -385,7 +554,7 @@ def _reconcile_dns_records(
 
         if existing:
             kinds = ", ".join(sorted({f"{r.record_type}{' (proxied)' if r.proxied else ''}" for r in existing}))
-            if hostname in degradable_conflict_hostnames:
+            if spec.optional or hostname in degradable_conflict_hostnames:
                 notes.append(
                     f"Skipped optional DNS for '{hostname}' because the zone already holds "
                     f"an unrelated record ({kinds}). The wizard did not adopt, overwrite, "
@@ -431,9 +600,142 @@ def _reconcile_dns_records(
         resource_ids[hostname] = created.record_id
 
     notes.append(
-        f"Direct (grey-cloud) DNS reconciled for {len(planned)} hostname(s) on {expected}."
+        f"Direct (grey-cloud) DNS reconciled for {len(planned)} managed record(s) on {expected}."
     )
     return tuple(planned), resource_ids, tuple(notes), actions
+
+
+def _converge_txt_spec(
+    *,
+    dry_run: bool,
+    zone_id: str,
+    spec: ManagedDnsSpec,
+    planned: list[PlannedDnsRecord],
+    resource_ids: dict[str, str],
+    notes: list[str],
+    actions: set[str],
+    ownership_ledger: OwnershipLedger,
+    backend: CloudflareBackend,
+) -> None:
+    """TXT lane of the managed-set reconciler (ADR 0029 B6 mail trio).
+
+    Exact-content adoption keeps the pass noop-clean; an owned row with the
+    wrong content (a moved box changes the SPF's ip4) is retargeted in place.
+    """
+    owned = _find_owned_dns_record(ownership_ledger, zone_id, spec.ledger_key)
+    exact = [
+        record
+        for record in backend.list_dns_records(
+            zone_id, hostname=spec.name, record_type="TXT", content=spec.content
+        )
+        if record.record_type == "TXT" and record.content == spec.content
+    ]
+    if exact:
+        record = exact[0]
+        action = "reuse_owned" if owned is not None and record.record_id == owned.resource_id else "reuse_existing"
+        planned.append(
+            PlannedDnsRecord(
+                action=action,
+                hostname=spec.name,
+                record_id=record.record_id,
+                content=record.content,
+                proxied=False,
+                record_type="TXT",
+            )
+        )
+        actions.add(action)
+        resource_ids[spec.ledger_key] = record.record_id
+        if action == "reuse_existing":
+            notes.append(
+                f"Adopted the existing TXT record for '{spec.name}' "
+                f"({spec.content}) into the ownership ledger."
+            )
+        return
+
+    others = [
+        record
+        for record in backend.list_dns_records(
+            zone_id, hostname=spec.name, record_type="TXT", content=None
+        )
+        if record.record_type == "TXT"
+    ]
+    owned_wrong = [record for record in others if owned is not None and record.record_id == owned.resource_id]
+    if owned_wrong:
+        stale = owned_wrong[0]
+        if dry_run:
+            record_id = stale.record_id
+        else:
+            record_id = backend.update_dns_record(
+                zone_id,
+                record_id=stale.record_id,
+                hostname=spec.name,
+                content=spec.content,
+                proxied=False,
+                record_type="TXT",
+            ).record_id
+        planned.append(
+            PlannedDnsRecord(
+                action="update_existing",
+                hostname=spec.name,
+                record_id=record_id,
+                content=spec.content,
+                proxied=False,
+                record_type="TXT",
+            )
+        )
+        actions.add("update_existing")
+        resource_ids[spec.ledger_key] = record_id
+        notes.append(f"Retargeted the owned TXT record for '{spec.name}' to {spec.content}.")
+        return
+
+    if others:
+        kinds = ", ".join(sorted(record.content for record in others))
+        if spec.optional:
+            notes.append(
+                f"Skipped optional TXT for '{spec.name}' because the zone already holds "
+                f"an unrelated TXT ({kinds}). The wizard did not adopt, overwrite, "
+                "delete, or retarget it."
+            )
+            return
+        raise CloudflareError(
+            f"The zone holds a foreign TXT record for '{spec.name}' ({kinds}); the mail "
+            "policy set needs our TXT shape there (ADR 0029 B6) and the wizard will not "
+            "overwrite an unowned record."
+        )
+
+    if dry_run:
+        planned.append(
+            PlannedDnsRecord(
+                action="create",
+                hostname=spec.name,
+                record_id=f"planned-{spec.ledger_key}",
+                content=spec.content,
+                proxied=False,
+                record_type="TXT",
+            )
+        )
+        actions.add("create")
+        return
+    created = backend.create_dns_record(
+        zone_id,
+        hostname=spec.name,
+        content=spec.content,
+        proxied=False,
+        record_type="TXT",
+    )
+    planned.append(
+        PlannedDnsRecord(
+            action="create",
+            hostname=spec.name,
+            record_id=created.record_id,
+            content=created.content,
+            proxied=False,
+            record_type="TXT",
+        )
+    )
+    actions.add("create")
+    resource_ids[spec.ledger_key] = created.record_id
+
 
 
 def _grey_a(records: tuple[CloudflareDnsRecord, ...], expected: str) -> CloudflareDnsRecord | None:
@@ -483,7 +785,7 @@ def _prune_stale_dns_records(
     *,
     dry_run: bool,
     zone_id: str,
-    desired_hostnames: set[str],
+    desired_keys: set[str],
     ownership_ledger: OwnershipLedger,
     backend: CloudflareBackend,
 ) -> tuple[str, ...]:
@@ -494,9 +796,12 @@ def _prune_stale_dns_records(
         prefix = f"zone:{zone_id}:"
         if not resource.scope.startswith(prefix):
             continue
-        hostname = resource.scope.removeprefix(prefix)
-        if hostname in desired_hostnames:
+        key = resource.scope.removeprefix(prefix)
+        if key in desired_keys:
             continue
+        # A ":TXT"-suffixed scope segment carries the record type (B6 mail
+        # trio); the bare form is the A record.
+        hostname = key.partition(":")[0]
         # List by name but match by the LEDGER'S RECORD ID: a retargeted record
         # (proxy-era CNAME -> direct A) keeps its id while changing type and
         # content, and a type-filtered lookup would miss it.
@@ -518,9 +823,9 @@ def _prune_stale_dns_records(
         if dry_run:
             notes.append(f"Would delete stale DNS record for '{hostname}'.")
             continue
-        # Only delete shapes the wizard writes (grey/any-content A, or a tunnel
-        # CNAME still standing from the proxy era); an operator who repurposed
-        # the name keeps their record.
+        # Only delete shapes the wizard writes (grey/any-content A, a tunnel
+        # CNAME still standing from the proxy era, or one of its own mail TXT
+        # policies); an operator who repurposed the name keeps their record.
         if matching.record_type == "CNAME" and not matching.content.lower().endswith(
             _CLOUDFLARE_TUNNEL_CNAME_SUFFIX
         ):
@@ -528,7 +833,17 @@ def _prune_stale_dns_records(
                 f"DNS record for '{hostname}' no longer points at a tunnel; left in place."
             )
             continue
-        if matching.record_type != "A" and matching.record_type != "CNAME":
+        if matching.record_type == "TXT":
+            wizard_txt = matching.content == DMARC_TXT_CONTENT or matching.content.startswith(
+                "v=spf1 ip4:"
+            )
+            if not wizard_txt:
+                notes.append(
+                    f"TXT record for '{hostname}' is no longer a wizard policy record; "
+                    "left in place."
+                )
+                continue
+        elif matching.record_type != "A" and matching.record_type != "CNAME":
             notes.append(
                 f"DNS record for '{hostname}' is no longer a wizard record type; left in place."
             )
@@ -536,6 +851,7 @@ def _prune_stale_dns_records(
         backend.delete_dns_record(zone_id, record_id=matching.record_id)
         notes.append(f"Deleted stale DNS record for '{hostname}'.")
     return tuple(notes)
+
 
 
 def _degradable_dns_conflict_hostnames(desired_state: DesiredState) -> set[str]:

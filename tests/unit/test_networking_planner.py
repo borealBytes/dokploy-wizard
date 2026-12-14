@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -125,6 +126,9 @@ class FakeCloudflareBackend:
     def delete_tunnel(self, account_id: str, tunnel_id: str) -> None:
         del account_id
         self.tunnel_deletions.append(tunnel_id)
+        events = getattr(self, "tunnel_events", None)  # set by the ordering test
+        if events is not None:
+            events.append(f"tunnel-delete:{tunnel_id}")
 
     def find_access_application_by_domain(
         self, account_id: str, domain: str
@@ -149,12 +153,42 @@ class FakeCloudflareBackend:
 
 
 @dataclass
-class FakeConnectorBackend:
-    retired: list[str] = field(default_factory=list)
+class FakeDokployProjects:
+    """Dokploy client seam for the connector-retirement lane (ADR 0029 B6).
 
-    def retire_service(self, resource_name: str) -> bool:
-        self.retired.append(resource_name)
-        return True
+    ``events`` is shared with the Cloudflare fake so the ordering doctrine
+    (connector BEFORE tunnel delete, error 1022) stays observable.
+    """
+
+    composes: list[tuple[str, str]]  # (compose_id, name)
+    events: list[str] = field(default_factory=list)
+
+    def list_projects(self) -> tuple[Any, ...]:
+        from dokploy_wizard.dokploy.client import (
+            DokployComposeSummary,
+            DokployEnvironmentSummary,
+            DokployProjectSummary,
+        )
+
+        env = DokployEnvironmentSummary(
+            environment_id="env-1",
+            name="Production",
+            is_default=True,
+            composes=tuple(
+                DokployComposeSummary(compose_id=compose_id, name=name, status=None)
+                for compose_id, name in self.composes
+            ),
+        )
+        return (
+            DokployProjectSummary(project_id="proj-1", name="wizard-stack", environments=(env,)),
+        )
+
+    def delete_compose(self, *, compose_id: str, delete_volumes: bool = False) -> None:
+        # The compose carried a volume-less connector; volumes ride anyway
+        # (the API requires the flag, ADR 0027) — assert the call shape.
+        assert delete_volumes is True
+        self.composes = [item for item in self.composes if item[0] != compose_id]
+        self.events.append(f"compose-delete:{compose_id}")
 
 
 def _raw_env(overrides: dict[str, str] | None = None) -> RawEnvInput:
@@ -178,6 +212,8 @@ def _desired_state(
     enabled_packs: tuple[str, ...] = (),
     cloudflare_access_otp_emails: tuple[str, ...] = (),
     litellm: bool = False,
+    shared_core_values: dict[str, str] | None = None,
+    shared_core: SharedCorePlan | None = None,
 ) -> DesiredState:
     return DesiredState(
         format_version=1,
@@ -197,14 +233,27 @@ def _desired_state(
         hostnames=hostnames or {"dokploy": "dokploy.example.com"},
         seaweedfs_access_key=None,
         seaweedfs_secret_key=None,
-        shared_core=_shared_core(enabled_packs=enabled_packs, litellm=litellm),
+        shared_core=(
+            shared_core
+            if shared_core is not None
+            else _shared_core(
+                enabled_packs=enabled_packs, litellm=litellm, values=shared_core_values
+            )
+        ),
     )
 
 
-def _shared_core(*, enabled_packs: tuple[str, ...], litellm: bool) -> SharedCorePlan:
+def _shared_core(
+    *,
+    enabled_packs: tuple[str, ...],
+    litellm: bool,
+    values: dict[str, str] | None = None,
+) -> SharedCorePlan:
     from dataclasses import replace
 
-    plan = build_shared_core_plan(stack_name="wizard-stack", enabled_packs=enabled_packs)
+    plan = build_shared_core_plan(
+        stack_name="wizard-stack", enabled_packs=enabled_packs, values=values or {}
+    )
     if not litellm:
         # The builder always ships a LiteLLM plan; hostname-focused tests opt
         # out so the published record set is exactly what the test names.
@@ -280,7 +329,9 @@ def test_every_hostname_gets_a_grey_a_on_the_box(tmp_path: Path) -> None:
         restart_traefik=lambda _s: True,
     )
     assert phase.result.outcome == "applied"
+    # ADR 0029 B6: the zone wildcard is part of the managed set on every apply.
     assert sorted(phase.dns_resource_ids) == [
+        "*.example.com",
         "dokploy.example.com",
         "gitea.example.com",
         "headscale.example.com",
@@ -314,7 +365,10 @@ def test_tunnel_cnames_are_retargeted_not_recreated(tmp_path: Path) -> None:
 
 def test_correct_grey_a_converges_to_reuse_owned(tmp_path: Path) -> None:
     backend = FakeCloudflareBackend(
-        dns_records={"dokploy.example.com": [_grey_a("dokploy.example.com")]}
+        dns_records={
+            "dokploy.example.com": [_grey_a("dokploy.example.com")],
+            "*.example.com": [_grey_a("*.example.com")],
+        }
     )
     phase = reconcile_networking(
         dry_run=False,
@@ -513,31 +567,41 @@ def test_dry_run_plans_creates_without_writing(tmp_path: Path) -> None:
 
 def test_owned_tunnel_row_retires_connector_first_then_tunnel(tmp_path: Path) -> None:
     backend = FakeCloudflareBackend(
-        dns_records={"dokploy.example.com": [_grey_a("dokploy.example.com")]}
+        dns_records={
+            "dokploy.example.com": [_grey_a("dokploy.example.com")],
+            "*.example.com": [_grey_a("*.example.com")],
+        }
     )
-    connector = FakeConnectorBackend()
+    events: list[str] = []
+    connector = FakeDokployProjects([("compose-77", "wizard-stack-cloudflared")], events)
+    backend.tunnel_events = events  # type: ignore[attr-defined]
     phase = reconcile_networking(
         dry_run=False,
         raw_env=_raw_env(),
         desired_state=_desired_state(),
         ownership_ledger=_ledger(TUNNEL_ROW, _dns_row("dokploy.example.com")),
         backend=backend,
-        connector_backend=connector,
+        dokploy_client=connector,
         traefik_dir=_traefik_home(tmp_path),
         restart_traefik=lambda _s: True,
     )
-    # Connector FIRST: cloudflared's live WS connections make Cloudflare refuse
-    # the tunnel delete (error 1022) — the ordering the uninstaller learned.
-    assert connector.retired == ["wizard-stack-cloudflared"]
-    assert backend.tunnel_deletions == ["tunnel-123"]
+    # Connector FIRST: the connector's live WS connections make Cloudflare
+    # refuse the tunnel delete (error 1022) — the ordering the uninstaller
+    # learned, observable through the shared event log.
+    assert events == ["compose-delete:compose-77", "tunnel-delete:tunnel-123"]
+    assert connector.composes == []
     assert phase.result.outcome == "applied"  # retirement counts as a real change
     assert any("retiring the Cloudflare Tunnel lane" in note for note in phase.result.notes)
+    assert any("retired from the box" in note for note in phase.result.notes)
     assert "account_cloudflare_tunnel_scope_validated" in phase.result.validation_checks
 
 
 def test_no_tunnel_row_costs_no_account_calls(tmp_path: Path) -> None:
     backend = FakeCloudflareBackend(
-        dns_records={"dokploy.example.com": [_grey_a("dokploy.example.com")]},
+        dns_records={
+            "dokploy.example.com": [_grey_a("dokploy.example.com")],
+            "*.example.com": [_grey_a("*.example.com")],
+        },
         account_scope_ok=False,  # the ADR 0029 zone-scoped token shape
     )
     phase = reconcile_networking(
@@ -563,11 +627,14 @@ def test_dry_run_retirement_only_plans(tmp_path: Path) -> None:
         desired_state=_desired_state(),
         ownership_ledger=_ledger(TUNNEL_ROW, _dns_row("dokploy.example.com")),
         backend=backend,
-        connector_backend=None,
         traefik_dir=_traefik_home(tmp_path),
         restart_traefik=lambda _s: True,
     )
     assert backend.tunnel_deletions == []
+    assert any(
+        "Would retire the tunnel-era connector compose" in note
+        for note in phase.result.notes
+    )
     assert any("Would delete the wizard-owned Cloudflare Tunnel" in note for note in phase.result.notes)
 
 
@@ -820,3 +887,253 @@ def test_traefik_dns_token_sync_dry_run_and_health_fail_loud() -> None:
     probe.healthy = False
     notes = sync_traefik_dns_token(probe, "tok", poll_attempts=2, poll_interval_seconds=0)
     assert notes[0].startswith("WARNING")
+
+
+# -- B6 managed set: zone wildcard + mail TXT lane -----------------------------
+
+SPF = f"v=spf1 ip4:{BOX_IP} -all"
+
+
+def _txt(name: str, content: str) -> CloudflareDnsRecord:
+    return CloudflareDnsRecord(
+        record_id=f"dns-{name}-txt", name=name, record_type="TXT", content=content, proxied=False
+    )
+
+
+def _dns_txt_row(name: str) -> OwnedResource:
+    return OwnedResource(
+        resource_type="cloudflare_dns_record",
+        resource_id=f"dns-{name}-txt",
+        scope=f"zone:zone-123:{name}:TXT",
+    )
+
+
+def _mail_state(**overrides: Any) -> DesiredState:
+    # The mail relay lane plans on ROOT_DOMAIN (core/planner); enabling the
+    # moodle pack is what makes the relay planned, which gates the TXT trio.
+    # The Casdoor hostname is stripped so the managed A set stays exactly the
+    # names the tests name (its own publish lane is tested where it lives).
+    from dataclasses import replace
+
+    core = replace(
+        build_shared_core_plan(
+            stack_name="wizard-stack",
+            enabled_packs=("moodle",),
+            values={"ROOT_DOMAIN": "example.com"},
+        ),
+        casdoor=None,
+        litellm=None,
+    )
+    return _desired_state(shared_core=core, **overrides)
+
+
+def _steady_direct_backend() -> FakeCloudflareBackend:
+    return FakeCloudflareBackend(
+        dns_records={
+            "dokploy.example.com": [_grey_a("dokploy.example.com")],
+            "*.example.com": [_grey_a("*.example.com")],
+        }
+    )
+
+
+def _steady_direct_ledger() -> OwnershipLedger:
+    return _ledger(_dns_row("dokploy.example.com"), _dns_row("*.example.com"))
+
+
+def test_managed_dns_specs_render_the_b6_set() -> None:
+    from dokploy_wizard.networking import (
+        DMARC_TXT_CONTENT,
+        managed_dns_specs,
+        spf_txt_content,
+    )
+
+    specs = managed_dns_specs(raw_env=_raw_env(), desired_state=_mail_state())
+    assert [(spec.name, spec.record_type) for spec in specs] == [
+        ("dokploy.example.com", "A"),
+        ("*.example.com", "A"),
+        ("example.com", "TXT"),
+        ("mail.example.com", "TXT"),
+        ("_dmarc.example.com", "TXT"),
+    ]
+    by_key = {(spec.name, spec.record_type): spec for spec in specs}
+    assert by_key[("*.example.com", "A")].optional is True
+    assert by_key[("example.com", "TXT")].content == spf_txt_content(BOX_IP)
+    assert by_key[("mail.example.com", "TXT")].content == SPF
+    assert by_key[("_dmarc.example.com", "TXT")].content == DMARC_TXT_CONTENT
+    assert len({spec.ledger_key for spec in specs}) == len(specs)
+
+
+def test_no_mail_plan_costs_no_txt_specs() -> None:
+    from dokploy_wizard.networking import managed_dns_specs
+
+    specs = managed_dns_specs(raw_env=_raw_env(), desired_state=_desired_state())
+    assert [spec.record_type for spec in specs] == ["A", "A"]
+
+
+def test_coder_wildcard_hostname_does_not_duplicate_the_managed_wildcard() -> None:
+    from dokploy_wizard.networking import managed_dns_specs
+
+    state = _desired_state(
+        hostnames={"dokploy": "dokploy.example.com", "coder-wildcard": "*.example.com"},
+        enabled_packs=("coder",),
+    )
+    specs = managed_dns_specs(raw_env=_raw_env(), desired_state=state)
+    wildcards = [spec for spec in specs if spec.name == "*.example.com"]
+    assert len(wildcards) == 1
+    assert wildcards[0].optional is True
+    assert len({spec.ledger_key for spec in specs}) == len(specs)
+
+
+def test_mail_txt_trio_is_created_and_a_manual_wildcard_is_adopted(tmp_path: Path) -> None:
+    from dokploy_wizard.networking import DMARC_TXT_CONTENT
+
+    backend = FakeCloudflareBackend(
+        dns_records={
+            "dokploy.example.com": [_grey_a("dokploy.example.com")],
+            "*.example.com": [_grey_a("*.example.com")],
+        }
+    )
+    phase = reconcile_networking(
+        dry_run=False,
+        raw_env=_raw_env(),
+        desired_state=_mail_state(),
+        ownership_ledger=_ledger(_dns_row("dokploy.example.com")),
+        backend=backend,
+        traefik_dir=_traefik_home(tmp_path),
+        restart_traefik=lambda _s: True,
+    )
+    assert backend.dns_creates == [
+        ("example.com", SPF, False, "TXT"),
+        ("mail.example.com", SPF, False, "TXT"),
+        ("_dmarc.example.com", DMARC_TXT_CONTENT, False, "TXT"),
+    ]
+    assert sorted(phase.dns_resource_ids) == [
+        "*.example.com",
+        "_dmarc.example.com:TXT",
+        "dokploy.example.com",
+        "example.com:TXT",
+        "mail.example.com:TXT",
+    ]
+    assert any("Adopted the existing grey A record for '*.example.com'" in note for note in phase.result.notes)
+
+
+def test_txt_lane_retargets_owned_wrong_content_and_adopts_the_exact_match(tmp_path: Path) -> None:
+    from dokploy_wizard.networking import DMARC_TXT_CONTENT
+
+    backend = FakeCloudflareBackend(
+        dns_records={
+            "dokploy.example.com": [_grey_a("dokploy.example.com")],
+            "*.example.com": [_grey_a("*.example.com")],
+            "example.com": [_txt("example.com", "v=spf1 -all")],
+            "mail.example.com": [_txt("mail.example.com", SPF)],
+        }
+    )
+    phase = reconcile_networking(
+        dry_run=False,
+        raw_env=_raw_env(),
+        desired_state=_mail_state(),
+        ownership_ledger=_ledger(
+            _dns_row("dokploy.example.com"),
+            _dns_row("*.example.com"),
+            _dns_txt_row("example.com"),
+        ),
+        backend=backend,
+        traefik_dir=_traefik_home(tmp_path),
+        restart_traefik=lambda _s: True,
+    )
+    # A moved box rewrites our own SPF in place; an operator-placed exact
+    # match is adopted, not recreated; only the never-published name creates.
+    assert backend.dns_updates == [("example.com", "dns-example.com-txt", SPF, False, "TXT")]
+    assert backend.dns_creates == [("_dmarc.example.com", DMARC_TXT_CONTENT, False, "TXT")]
+    actions = {(record.hostname, record.action) for record in phase.result.dns_records}
+    assert ("example.com", "update_existing") in actions
+    assert ("mail.example.com", "reuse_existing") in actions
+    assert any("Adopted the existing TXT record for 'mail.example.com'" in note for note in phase.result.notes)
+    assert phase.result.outcome == "applied"
+
+
+def test_foreign_txt_on_a_mail_policy_name_is_a_hard_error(tmp_path: Path) -> None:
+    backend = _steady_direct_backend()
+    backend.dns_records["example.com"] = [
+        _txt("example.com", "v=spf1 include:_spf.other.example -all")
+    ]
+    with pytest.raises(CloudflareError, match="foreign TXT"):
+        reconcile_networking(
+            dry_run=False,
+            raw_env=_raw_env(),
+            desired_state=_mail_state(),
+            ownership_ledger=_steady_direct_ledger(),
+            backend=backend,
+            traefik_dir=_traefik_home(tmp_path),
+            restart_traefik=lambda _s: True,
+        )
+
+
+def test_prune_takes_a_stale_wizard_txt_row_and_spares_a_repurposed_one(tmp_path: Path) -> None:
+    backend = _steady_direct_backend()
+    backend.dns_records["mail.example.com"] = [_txt("mail.example.com", SPF)]
+    backend.dns_records["example.com"] = [
+        CloudflareDnsRecord(
+            record_id="dns-old-spf",
+            name="example.com",
+            record_type="TXT",
+            content="look up our mail policy",
+            proxied=False,
+        )
+    ]
+    phase = reconcile_networking(
+        dry_run=False,
+        raw_env=_raw_env(),
+        # No mail pack this pass: the relay is gone, so its SPF TXT is stale.
+        desired_state=_desired_state(),
+        ownership_ledger=_ledger(
+            _dns_row("dokploy.example.com"),
+            _dns_row("*.example.com"),
+            _dns_txt_row("mail.example.com"),
+            OwnedResource(
+                resource_type="cloudflare_dns_record",
+                resource_id="dns-old-spf",
+                scope="zone:zone-123:example.com:TXT",
+            ),
+        ),
+        backend=backend,
+        traefik_dir=_traefik_home(tmp_path),
+        restart_traefik=lambda _s: True,
+    )
+    assert backend.dns_deletions == ["dns-mail.example.com-txt"]
+    assert any("Deleted stale DNS record for 'mail.example.com'" in note for note in phase.result.notes)
+    assert any("no longer a wizard policy record" in note for note in phase.result.notes)
+
+
+def test_module_gone_no_cloudflared_lane_remains() -> None:
+    # ADR 0029 B6: the tunnel-era module and every import of it are gone; the
+    # grep-style guard keeps them from creeping back.
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    grep = subprocess.run(
+        ["grep", "-rn", "cloudflared", "src/dokploy_wizard", "--include=*.py"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    survivors = [
+        line
+        for line in grep.stdout.splitlines()
+        # Comments and the compose-NAME constant may remember the era; an
+        # import or a module attribute may not.
+        if "import" in line.split(":", 2)[2] or "cloudflared.py" in line
+    ]
+    assert survivors == []
+    assert not (root / "src/dokploy_wizard/dokploy/cloudflared.py").exists()
+    result = subprocess.run(
+        [sys.executable, "-c", "import dokploy_wizard.dokploy.cloudflared"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "No module named" in result.stderr

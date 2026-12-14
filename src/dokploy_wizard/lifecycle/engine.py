@@ -68,7 +68,6 @@ class LifecycleBackends:
     bootstrap: DokployBootstrapBackend
     tailscale: TailscaleBackend
     networking: CloudflareBackend
-    cloudflared: Any | None
     shared_core: SharedCoreBackend
     headscale: HeadscaleBackend
     matrix: MatrixBackend
@@ -166,7 +165,7 @@ def execute_lifecycle_plan(
                 desired_state=desired_state,
                 ownership_ledger=current_ledger,
                 backend=backends.networking,
-                connector_backend=backends.cloudflared,
+                # ADR 0029 B6: connector retirement rides the same client.
                 dokploy_client=backends.dokploy,
             )
             phase_results[phase] = networking.result.to_dict()
@@ -491,7 +490,8 @@ def _preserved_result(
             desired_state=desired_state,
             ownership_ledger=ownership_ledger,
             backend=backends.networking,
-            connector_backend=backends.cloudflared,
+            # ADR 0029 B6: connector retirement rides the same client.
+            dokploy_client=backends.dokploy,
         ).result.to_dict()
         result["outcome"] = "already_present"
         return result

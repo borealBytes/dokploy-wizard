@@ -240,9 +240,11 @@ def test_install_non_dry_run_reconciles_networking_and_persists_ledger(tmp_path:
     # ADR 0029: the first pass publishes grey A records — no tunnel is created.
     assert all(record["proxied"] is False and record["content"] == "203.0.113.9"
                for record in summary["networking"]["dns_records"])
-    # dokploy, headscale, the LiteLLM admin hostname, and the Casdoor IdP
-    # hostname (ADR 0020: auth.<ROOT_DOMAIN> ships on every ROOT_DOMAIN box).
-    assert networking_backend.create_dns_calls == 4
+    # dokploy, headscale, the LiteLLM admin hostname, the Casdoor IdP
+    # hostname (ADR 0020: auth.<ROOT_DOMAIN> ships on every ROOT_DOMAIN box),
+    # and the B6 zone wildcard (workspace-app hosts are single labels, so
+    # *.<ROOT_DOMAIN> is managed on every apply).
+    assert networking_backend.create_dns_calls == 5
     assert loaded_state.applied_state is not None
     assert loaded_state.applied_state.completed_steps == (
         "preflight",
@@ -261,6 +263,7 @@ def test_install_non_dry_run_reconciles_networking_and_persists_ledger(tmp_path:
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:*.example.com"),
         ("shared_core_network", "stack:wizard-stack:shared-network"),
         ("shared_core_postgres", "stack:wizard-stack:shared-postgres"),
         ("shared_core_litellm", "stack:wizard-stack:shared-litellm"),
@@ -314,6 +317,14 @@ def test_install_rerun_uses_ledger_owned_networking_resources(tmp_path: Path) ->
             "auth.example.com": CloudflareDnsRecord(
                 record_id="dns-auth.example.com",
                 name="auth.example.com",
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
+            ),
+            # ADR 0029 B6: same posture for the managed zone wildcard.
+            "*.example.com": CloudflareDnsRecord(
+                record_id="dns-*.example.com",
+                name="*.example.com",
                 record_type="A",
                 content="203.0.113.9",
                 proxied=False,

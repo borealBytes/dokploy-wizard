@@ -12,7 +12,6 @@ import pytest
 import dokploy_wizard.dokploy.docuseal as docuseal_module
 from dokploy_wizard.core.models import SharedPostgresAllocation
 from dokploy_wizard.core.planner import build_shared_core_plan
-from dokploy_wizard.dokploy.cloudflared import _render_compose_file as render_cloudflared_compose
 from dokploy_wizard.dokploy.coder import _render_compose_file as render_coder_compose
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, RenderedCompose
 from dokploy_wizard.dokploy.gitea import _render_compose_file as render_gitea_compose
@@ -44,12 +43,6 @@ _DOCUSEAL_POSTGRES = SharedPostgresAllocation(
 )
 
 _SENTINEL_SECRETS = (
-    _SentinelSecret(
-        key="CLOUDFLARE_TUNNEL_TOKEN",
-        value="SECRET_TEST_CLOUDFLARED_TUNNEL_VALUE",
-        expected_owner="cloudflared",
-        expected_target_services=("wizard-stack-cloudflared",),
-    ),
     _SentinelSecret(
         key="LITELLM_MASTER_KEY",
         value="SECRET_TEST_LITELLM_MASTER_VALUE",
@@ -155,14 +148,6 @@ def _representative_artifacts() -> tuple[_RenderedArtifact, ...]:
     )
 
     return (
-        _artifact_from_rendered(
-            owner="cloudflared",
-            service_names=("wizard-stack-cloudflared",),
-            rendered=render_cloudflared_compose(
-                "wizard-stack-cloudflared",
-                tunnel_token="SECRET_TEST_CLOUDFLARED_TUNNEL_VALUE",
-            ),
-        ),
         _artifact_from_rendered(
             owner="shared-core",
             service_names=(

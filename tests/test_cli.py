@@ -5939,7 +5939,6 @@ def test_execute_lifecycle_plan_initializes_checkpoint_before_compose_hash_persi
             bootstrap=cast(Any, object()),
             tailscale=cast(Any, object()),
             networking=cast(Any, object()),
-            cloudflared=None,
             shared_core=cast(Any, object()),
             headscale=cast(Any, object()),
             matrix=cast(Any, object()),

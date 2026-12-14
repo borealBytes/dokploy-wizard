@@ -30,7 +30,6 @@ def root_install_env() -> RawEnvInput:
             "CLOUDFLARE_ACCOUNT_ID": "account-123",
             "CLOUDFLARE_API_TOKEN": "token-123",
             "CLOUDFLARE_ZONE_ID": "zone-123",
-            "CLOUDFLARE_TUNNEL_NAME": "openmerge-tunnel",
             # Access OTP is opt-in; the synthetic root env opts in so contract
             # tests keep exercising the gated path.
             "CLOUDFLARE_ACCESS_OTP_EMAILS": "operator@example.com",

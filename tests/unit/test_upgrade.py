@@ -266,7 +266,10 @@ def test_build_upgrade_drift_report_classifies_digest_drift(tmp_path: Path) -> N
     # A floating tag running from a bare ref cannot be digest-compared.
     assert by_service["wizard-stack-coder"]["drift"] == "tag_only_ref"
     # A candidate the fake host reports nothing for still shows up as missing.
-    assert by_service["wizard-stack-cloudflared"]["status"] == "missing"
+    # ADR 0029 B6: that candidate is now the mail relay — the tunnel-era
+    # connector left the drift report with the module.
+    assert by_service["wizard-stack-shared-postfix"]["status"] == "missing"
+    assert "wizard-stack-cloudflared" not in by_service
     # Packs that are not enabled never appear as candidates.
     assert "wizard-stack-gitea" not in by_service
 

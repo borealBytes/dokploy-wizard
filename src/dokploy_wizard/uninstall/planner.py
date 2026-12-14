@@ -568,15 +568,19 @@ def compute_remaining_completed_steps(
 def _networking_complete(
     desired_state: DesiredState, resources_by_type: dict[str, list[OwnedResource]]
 ) -> bool:
-    if not _has_resource_type(resources_by_type, TUNNEL_RESOURCE_TYPE):
-        return False
+    # ADR 0029 B6: the direct era keeps no cloudflare_tunnel row — the row the
+    # tunnel era required here inverted the truth, truncating
+    # remaining_completed_steps at bootstrap for every grey-cloud box.
+    # Completeness is the grey-A set: every planned hostname owns a DNS row.
+    # Records beyond the pack map (the LiteLLM admin hostname, the Casdoor
+    # hostname, the B6 wildcard and mail TXT trio) are additions the publish
+    # lane made on purpose; the wildcard and TXT are degradable (a foreign
+    # zone neighbor can strand them), so they are not required here either.
     dns_scopes = [resource.scope for resource in resources_by_type.get(DNS_RESOURCE_TYPE, ())]
-    # Every desired hostname must own at least one DNS record; records beyond
-    # the pack map (the LiteLLM admin hostname, the Casdoor hostname) are
-    # additions the publish lane made on purpose, not evidence of incompleteness.
     return all(
         any(scope.endswith(f":{hostname}") for scope in dns_scopes)
         for hostname in set(desired_state.hostnames.values())
+        if not hostname.startswith("*")
     )
 
 

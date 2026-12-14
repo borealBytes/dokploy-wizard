@@ -552,6 +552,8 @@ def _looks_like_managed_task(*, container_name: str, expected_service_name: str)
 def _ignore_known_auxiliary_container(*, container_name: str, stack_name: str) -> bool:
     normalized_name = container_name.lower()
     normalized_stack = stack_name.lower()
+    # Old-box compat (ADR 0029 B6): a tunnel-era connector container that
+    # outlived its compose row is auxiliary, not a drift finding.
     if normalized_name.startswith(f"{normalized_stack}-cloudflared-"):
         return True
     if normalized_name.startswith(f"{normalized_stack}-dokploy-wizard-auth-probe-"):

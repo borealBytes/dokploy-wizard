@@ -277,9 +277,9 @@ def test_install_non_dry_run_persists_scaffold_and_marks_bootstrap_steps(tmp_pat
         # always LAST.
         "cloudflare_access",
     )
-    # 7 stack resources plus the LiteLLM admin and Casdoor hostnames' DNS
-    # records. ADR 0029: the Cloudflare Tunnel row is gone from the ledger.
-    assert len(loaded_state.ownership_ledger.resources) == 9
+    # 7 stack resources plus the LiteLLM admin, Casdoor, and B6 zone-wildcard
+    # DNS records. ADR 0029: the Cloudflare Tunnel row is gone from the ledger.
+    assert len(loaded_state.ownership_ledger.resources) == 10
     assert summary["networking"]["outcome"] == "applied"
     assert summary["shared_core"]["outcome"] == "applied"
     assert summary["headscale"]["outcome"] == "applied"
@@ -330,6 +330,14 @@ def test_install_reuses_existing_matching_state_and_detects_already_present(tmp_
             "auth.example.com": CloudflareDnsRecord(
                 record_id="dns-auth.example.com",
                 name="auth.example.com",
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
+            ),
+            # ADR 0029 B6: the managed zone wildcard rides the same posture.
+            "*.example.com": CloudflareDnsRecord(
+                record_id="dns-*.example.com",
+                name="*.example.com",
                 record_type="A",
                 content="203.0.113.9",
                 proxied=False,
@@ -814,7 +822,6 @@ def _full_stack_raw_env(**overrides: str) -> RawEnvInput:
         "CLOUDFLARE_API_TOKEN": "token-123",
         "CLOUDFLARE_ACCOUNT_ID": "account-123",
         "CLOUDFLARE_ZONE_ID": "zone-123",
-        "CLOUDFLARE_TUNNEL_NAME": "wizard-stack-tunnel",
         "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
         "ENABLE_MOODLE": "true",
         "ENABLE_DOCUSEAL": "true",

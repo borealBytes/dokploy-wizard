@@ -457,6 +457,7 @@ def test_install_reconciles_matrix_and_persists_runtime_ledger(tmp_path: Path) -
         for resource in loaded_state.ownership_ledger.resources
     } == {
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
+        ("cloudflare_dns_record", "zone:zone-123:*.example.com"),  # ADR 0029 B6 managed wildcard
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),

@@ -587,9 +587,6 @@ def managed_service_candidates(desired_state: DesiredState) -> tuple[dict[str, s
                 "component": "casdoor",
             }
         )
-    candidates.append(
-        {"service_name": f"{stack}-cloudflared", "pack": "networking", "component": "tunnel"}
-    )
     pack_services = {
         "moodle": (f"{stack}-moodle", "moodle"),
         "docuseal": (f"{stack}-docuseal", "docuseal"),
