@@ -31,7 +31,7 @@ commits, not from memory.
 | # | Title | Status | Decided | Implementing commits |
 |---|---|---|---|---|
 | [0001](0001-dokploy-is-the-control-plane.md) | Dokploy is the control plane | Accepted | 2026-04-08 | `f34f17d` |
-| [0002](0002-cloudflare-tunnel-only-ingress.md) | Cloudflare Tunnel-only ingress; HTTPS-only at the box | Accepted | 2026-11-18 | `c26437f` `4b0a306` `96920c3` |
+| [0002](0002-cloudflare-tunnel-only-ingress.md) | Cloudflare Tunnel-only ingress; HTTPS-only at the box | Superseded by [0029](0029-direct-ingress-host-cage-cf-autoconfig.md) (2026-12-13: grey-A direct ingress; the HTTPS-only-at-the-box doctrine survives, the tunnel does not) | 2026-11-18 | `c26437f` `4b0a306` `96920c3` |
 | [0003](0003-shared-core-not-per-pack-infrastructure.md) | Shared core: one Postgres/Redis/Postfix | Accepted | 2026-11-17 | `7b106d4` `96920c3` |
 | [0004](0004-one-coder-template-stable-workspace-name.md) | One Coder template; stable workspace name | Accepted | 2026-11-17 | `dd78ba9` `444bfaf` `ae339f4` |
 | [0005](0005-pin-by-digest-gated-upgrades.md) | Pin by digest; gated upgrades | Accepted | 2026-11-17 | `0d3ac80` `42683e7` |

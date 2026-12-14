@@ -348,7 +348,7 @@ applicable federated pack into one plan.
 
 ```mermaid
 graph TB
-    B["person's browser"] --> CF["Cloudflare proxy"]
+    B["person's browser"] --> CF["Cloudflare DNS — grey A, unproxied"]
     N["tailscale node login"] -->|grey-cloud direct| EDGE["Traefik edge — HTTPS-only"]
     CF --> EDGE
     EDGE --> DP["Dokploy — local auth, the anchor"]
@@ -456,9 +456,10 @@ graph TB
 - **DocuSeal.** The one **measured gap**: the free self-hosted image ships
   no omniauth/saml gem at all — SAML arrives only in the private Pro image
   (`ee.docuseal.com`, license-checked), configured UI-only, and there is no
-  OIDC lane. DocuSeal therefore keeps its local password login; the optional
-  Cloudflare Access gate is the practical free front there (ADR 0020 roster
-  addendum).
+  OIDC lane. DocuSeal therefore keeps its local password login (ADR 0020
+  roster addendum). It once could ride an optional Cloudflare Access gate as
+  the practical free front; ADR 0029 retired that lane, so today the login
+  form is the front and the stack password is the credential.
 - **Casdoor itself.** Consumer app rows carry the real single-login pair
   (`enableSigninSession` + `enableAutoSignin`) and each row's `homepageUrl`
   points at its own surface, so the portal at `auth.<root-domain>` is a

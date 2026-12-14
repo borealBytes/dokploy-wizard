@@ -1,6 +1,11 @@
 # 0002. Cloudflare Tunnel is the only public ingress; HTTPS-only at the box
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0029](0029-direct-ingress-host-cage-cf-autoconfig.md) (accepted
+  2026-12-13; B4 cutover landed on the reference box 2026-12-14). The tunnel is retired —
+  Cloudflare is DNS-only and every wizard hostname is an unproxied grey A on the box's IPv4.
+  What survives: the HTTPS-only-at-the-box doctrine, now enforced by the host cage and the
+  Traefik edge instead of the tunnel (see ADR 0029 and [docs/ingress-and-cage.md](../ingress-and-cage.md)).
+  Accepted 2026-11-18; never rewritten.
 - **Decided:** 2026-11-18 (retro-captured 2026-12-09)
 - **Implementing commits:** `c26437f`, `4b0a306`, `96920c3`
 
