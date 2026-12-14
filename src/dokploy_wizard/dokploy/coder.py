@@ -1573,7 +1573,6 @@ def _render_compose_file(
     data_name = _data_name(stack_name)
     shared_network = _shared_network_name(stack_name)
     wildcard_suffix = _wildcard_suffix(wildcard_hostname)
-    wildcard_host_pattern = re.escape(wildcard_suffix).replace("\\", "\\\\")
     pg_url_env = "CODER_PG_CONNECTION_URL"
     pg_url = (
         f"postgres://{postgres.user_name}:change-me@{postgres_service_name}:5432/"
@@ -1636,12 +1635,19 @@ def _render_compose_file(
         f'      traefik.http.routers.{service_name}.tls: "true"\n'
         f'      traefik.http.routers.{service_name}.tls.certresolver: letsencrypt\n'
         f'      traefik.http.routers.{service_name}-wildcard.entrypoints: "websecure"\n'
-        # ADR 0029: the {name:...} capture template keeps coder's
-        # login--agent--workspace shape (base
-        # label plus at least two '--label' segments, lowercase by coder's own
-        # rules) and avoids brace quantifiers: the template parser splits on
-        # the first '}', so '{{2,}}' inside the capture would end it early.
-        f'      traefik.http.routers.{service_name}-wildcard.rule: "HostRegexp(`{{name:[a-z0-9-]+(?:--[a-z0-9-]+)(?:--[a-z0-9-]+)*\\\\.{wildcard_host_pattern}`)"\n'
+        # ADR 0029 fix 10 (box-measured on v3.8.0): the {name:...} capture
+        # syntax is V2 rule syntax. Under the v3 default the braces are a
+        # literal RE2 fragment — the router COMPILES, shows status "enabled"
+        # in the API, and never matches: every workspace-app hostname fell
+        # through to Traefik's no-router 404 ("404 page not found", no
+        # upstream hit, access log RouterName null). The v3-native lane is
+        # the Host() wildcard: coder's app hostnames are ONE DNS label
+        # (app--ws--owner joined by '--', never dots), so the single-star
+        # form covers them exactly, and its computed priority (stars don't
+        # count toward rule length) keeps every concrete Host() router
+        # ahead of it. Coder's own subdomain proxy answers the structural
+        # check — an unknown shape is its 404, not ours.
+        f'      traefik.http.routers.{service_name}-wildcard.rule: "Host(`*.{wildcard_suffix}`)"\n'
         f'      traefik.http.routers.{service_name}-wildcard.middlewares: "{service_name}-forwarded-https"\n'
         f'      traefik.http.routers.{service_name}-wildcard.tls: "true"\n'
         # ADR 0029 fix 9 (box-measured): Regexp rules contribute NO domain to

@@ -452,3 +452,35 @@ the apps healthy — under triage as the subdomain-proxy config question
 (`CODER_WILDCARD_ACCESS_URL` shipping on the compose render since B1),
 tracked below B4's rung, not a blocker for the TLS claim this addendum
 proves.
+
+### Addendum (2026-12-14, evening): fix 10 — the HostRegexp capture was v2 syntax; the v3-native wildcard lane is Host()
+
+The fix-9 addendum's closing "one live defect" is resolved, and it was never
+the cert lane. Box-proven mechanism on the pinned traefik v3.8.0: the
+`{name:regex}` placeholder inside `HostRegexp(...)` is **v2 rule syntax**.
+Under the v3 default (no `ruleSyntax` set) the braces are parsed as a literal
+RE2 fragment — the router COMPILES, reports `status: enabled` in the API, and
+**never matches**. Every workspace-app hostname therefore fell to Traefik's
+no-router 404 (plain `404 page not found`; the widened access log caught it
+with `RouterName: null, OriginStatus: 0` — nothing upstream). The user's
+browser met the same 404 for a second, orthogonal reason worth recording:
+Firefox's HTTPSE Upgrade had *invented* the app hostnames against the
+cloudflared era, so post-cutover visits replayed before the wildcard A was
+wizard-managed. Three probe traps paid for on the way:
+`curl -H 'Host: https://…'` (URL form, not a hostname) is silently dropped by
+libcurl — use `curl https://host/ --resolve host:443:ip`; a shell pipe with an
+empty output file fakes a "200 + HTML" verdict (check the `<title>`: it was
+Dokploy's own SPA, and Dokploy answers 200 HTML for ANY Host, which had been
+reading as "coderd routes it fine"); and Traefik's access-log filter shipped
+401/403-only, hiding the 404 verdict until temporarily widened (then restored).
+
+Fix (rollout fix 10, this commit): the coder wildcard router rule is now the
+v3-native wildcard `Host(`*.<root>`)`. Coder's app hostnames are exactly ONE
+DNS label (`app--ws--owner`, dashes not dots), so the single-star form covers
+the lane precisely; its computed priority (stars excluded from rule length)
+keeps every concrete `Host()` router ahead of it, and coder's own subdomain
+proxy owns the structural check (unknown shape = its 404, not the edge's).
+`tls.domains[0].main` (fix 9) is untouched and remains the SAN source —
+wildcard `Host()` rules contribute nothing to ACME either. Dropped from the
+render: the capture template, its brace-quantifier caveat, and the
+regex-escape helper (no longer needed).
