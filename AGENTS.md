@@ -88,6 +88,15 @@ To deploy to a fresh remote VPS, use the remote helper:
   --env-file ./.install.env
 ```
 
+Remote modify/rerun (the env file may be positional; it carries host and
+password, and the remote wizard always runs non-interactively — do not pass
+`--non-interactive`, that flag is local-CLI-only and the remote parser
+rejects it):
+
+```bash
+./bin/dokploy-wizard-remote modify ./.install.env
+```
+
 The remote helper requires `paramiko`, and the shim execs `python3` directly. On
 machines where the system interpreter lacks paramiko, invoke it through the project
 venv: `uv run ./bin/dokploy-wizard-remote …`.
