@@ -670,3 +670,29 @@ modify passes, the uninstall quiescence wait never trips on a ghost, and a
 proof's leftover gate stays green. The probe stays ledger-external (ADR
 0006's documented exception: the sweep is by wizard-owned name prefix, so
 it can only ever remove what the wizard created).
+
+### Addendum (2026-12-14, late): B8 closed — the cage receipts, and the one CLI measured gap
+
+External TCP sweep of the reference box (44 ports, leisurely connect with
+pauses — not a SYN flood, see the ban note above): **only 22, 80, 443
+answer**. Everything else — Dokploy's 3000, the pack ports, the
+30000-30100 swarm publish range — is invisible from outside. The on-box
+truth matches the render: ufw carries the numbered LIMIT-22 / tailscale0 /
+80/443-tcp / 443-udp set (v4+v6), DOCKER-USER carries the f2b-traefik
+multiport chain and the unconditional DROP of the control-plane port, and
+both jails (sshd, traefik) are live and actively banning — the same ban
+lane that ate the operator laptop mid-sweep is the proof they work.
+
+Measured gap, recorded per the CLI-first law: `dokploy server security`
+cannot answer for this box. The server table is empty (`server all --json`
+returns `[]`), the procedure takes a `serverId` that does not exist for a
+local install (`--serverId local` answers HTTP 400), and the verb does not
+take `--json`. It is a REMOTE-server inventory: it reads the cage of a box
+Dokploy manages over SSH, not the machine it runs on. The host-cage receipt
+therefore stays the OS-level capture above — the CLI gap is the product's,
+not the wizard's, and no lane change follows.
+
+Gallery duty folded in the same sweep: the `day2/cli-dokploy` fixture now
+prints the post-B6 roster (cloudflared gone from the box and the frame),
+and the studio measures terminal frames from the document instead of
+guessing line pitch, so a growing roster can never clip again.
