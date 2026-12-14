@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from dokploy_wizard.host_cage import (
     APT_AUTO_UPGRADES_PATH,
     CAGE_SERVICE_UNIT_PATH,
@@ -145,6 +147,44 @@ def test_fail2ban_jails_ship_finite_bantimes() -> None:
     assert "maxretry = 5" in rendered  # sshd
     assert "maxretry = 20" in rendered  # edge: 401/403 chatter needs headroom
     assert "bantime = 1h" in rendered
+
+
+def test_traefik_jail_pins_the_file_backend() -> None:
+    # Rollout-measured (B4 pass 2-4): the [DEFAULT] backend=systemd bled into
+    # the traefik jail — a journal reader never sees wizard-access.log, so
+    # the jail stayed dark while every file looked alive.
+    section = render_fail2ban_jails(tailscale_enabled=False).split("[traefik]")[1]
+    assert "backend  = polling" in section
+
+
+def test_cage_drift_flags_a_traefik_jail_that_is_not_tailing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess as subprocess_module
+
+    from dokploy_wizard.host_cage import TRAEFIK_ACCESS_LOG_PATH
+
+    backend = UbuntuAptHostPrerequisiteBackend(_raw_env({"HOST_CAGE_DISABLE": "false"}))
+    def fake_capture(command: tuple[str, ...]) -> str:
+        return "Status: active\n22/tcp LIMIT\n80/tcp\n443/tcp\n443/udp\n"
+
+    monkeypatch.setattr(backend, "_run_capture", fake_capture)
+    monkeypatch.setattr(backend, "_path_matches_rendered", lambda *a, **k: True)
+    monkeypatch.setattr(backend, "_daemon_posture_current", lambda: True)
+
+    class Result:
+        returncode = 0
+        stdout = "No file is currently monitored\n"
+
+    monkeypatch.setattr(subprocess_module, "run", lambda *a, **k: Result())
+    drift = backend.cage_drift()
+    assert "traefik jail is not tailing the edge access log" in drift
+
+    class Tailing(Result):
+        stdout = TRAEFIK_ACCESS_LOG_PATH + "\n"
+
+    monkeypatch.setattr(subprocess_module, "run", lambda *a, **k: Tailing())
+    assert backend.cage_drift() == ()
 
 
 def test_traefik_filter_matches_v3_json_fields() -> None:

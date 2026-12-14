@@ -146,6 +146,12 @@ def render_fail2ban_jails(*, tailscale_enabled: bool) -> str:
         "\n"
         "[traefik]\n"
         "enabled  = true\n"
+        # The .local twin keeps backend=systemd for the journald jails, and
+        # fail2ban 1.0.2 inherits [DEFAULT] per jail — a journal reader never
+        # sees the JSON access log (measured at the B4 rollout: config alive,
+        # jail born dark, "Jail 'traefik' uses systemd {}" in the log). File
+        # tailing must be pinned for the edge jail.
+        "backend  = polling\n"
         "port     = 80,443\n"
         "protocol = tcp\n"
         "filter   = dokploy-wizard-traefik\n"

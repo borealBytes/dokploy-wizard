@@ -374,6 +374,22 @@ class UbuntuAptHostPrerequisiteBackend:
             ("systemctl", "is-active", "--quiet", "fail2ban"), check=False
         ).returncode != 0:
             drift.append("fail2ban is not running")
+        # A jail can be enabled, reloaded, and still dark (B4 rollout: the
+        # inherited systemd backend read the journal, not our log file). The
+        # config-file check above cannot see that; this one can.
+        try:
+            monitored = subprocess.run(
+                ("fail2ban-client", "get", "traefik", "logpath"),
+                check=False,
+                capture_output=True,
+                text=True,
+            ).stdout
+        except FileNotFoundError:
+            # No CLI means the jail cannot be tailing anything (bare test
+            # machines ride this lane; the apt step owns installation).
+            monitored = ""
+        if TRAEFIK_ACCESS_LOG_PATH not in monitored:
+            drift.append("traefik jail is not tailing the edge access log")
         return tuple(drift)
 
     def apply_cage(self) -> None:
