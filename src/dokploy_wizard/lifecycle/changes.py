@@ -560,10 +560,15 @@ def classify_modify_request(
         phases_to_run.add("networking")
     if effective_changed_keys & _SUPPORTED_ACME_KEYS:
         # The staging/prod CA flip is the cutover pass itself: networking
-        # rewrites the Traefik static posture (add/remove caServer) and the
-        # Access sweep rides the same pass so a tunnel-era box retires the
-        # proxy leftovers while the edge is being re-pointed anyway (ADR 0029).
-        phases_to_run.update({"networking", "cloudflare_access"})
+        # rewrites the Traefik static posture (add/remove caServer, write/
+        # remove the staging CA bundle), the coder compose re-renders to gain
+        # or shed the bundle mount + SSL_CERT_FILE pin, and the Access sweep
+        # rides the same pass so a tunnel-era box retires the proxy leftovers
+        # while the edge is being re-pointed anyway (ADR 0029).
+        phases_to_run.add("networking")
+        phases_to_run.add("cloudflare_access")
+        if "coder" in requested_desired.enabled_packs:
+            phases_to_run.add("coder")
     # ADR 0029: the Access phase is teardown-only, so every rule that used to
     # fold it in "when Access is enabled" now folds it in unconditionally:
     # the pass either sheds owned rows/stale gates or converges to skipped

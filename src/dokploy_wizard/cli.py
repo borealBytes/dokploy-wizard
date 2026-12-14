@@ -3100,9 +3100,14 @@ def _build_coder_backend(
     ai_default_provider = _shared_ai_default_provider(raw_env)
     ai_default_model = _shared_ai_default_model(raw_env)
     hermes_model = raw_env.values.get("HERMES_MODEL", "").strip() or f"{ai_default_provider}/{ai_default_model}"
+    from dokploy_wizard.networking.edge_https import acme_staging_enabled
+
     return DokployCoderBackend(
         api_url=api_url,
         api_key=api_key,
+        # ADR 0029: the coder compose carries the staging CA mount while the
+        # cutover knob is on; the classifier folds this phase into the flip.
+        acme_staging=acme_staging_enabled(raw_env.values),
         stack_name=desired_state.stack_name,
         hostname=hostname,
         wildcard_hostname=wildcard_hostname,

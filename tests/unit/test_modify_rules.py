@@ -92,29 +92,42 @@ def test_modify_domain_change_starts_at_networking() -> None:
     assert plan.phases_to_run == ("networking", "shared_core", "moodle", "cloudflare_access")
 
 
-def test_modify_acme_staging_flip_reruns_the_edge_and_the_retirement_sweep() -> None:
+def test_modify_acme_staging_flip_reruns_the_edge_the_coder_pack_and_the_sweep() -> None:
     # ADR 0029: CF_ACME_STAGING is the cutover knob and a supported mutable
     # key; flipping it (either direction) re-runs the static-edge pass that
-    # reads it AND the Access sweep, so one modify carries the whole cutover
-    # on a tunnel-era box.
-    existing_raw = _raw(
-        {
-            "STACK_NAME": "wizard-stack",
-            "ROOT_DOMAIN": "example.com",
-            "CF_ACME_STAGING": "true",
-        }
-    )
-    requested_raw = _raw(
-        {
-            "STACK_NAME": "wizard-stack",
-            "ROOT_DOMAIN": "example.com",
-            "CF_ACME_STAGING": "false",
-        }
-    )
+    # reads it, the coder phase whose compose carries the trust mount, and
+    # the Access sweep — one modify carries the whole cutover.
+    plan = _staging_flip_plan(packs="coder", completed=("coder",))
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("networking", "coder", "cloudflare_access")
+    assert plan.start_phase == "networking"
+
+
+def test_modify_acme_staging_flip_without_the_coder_pack_skips_the_phase() -> None:
+    # The fold is pack-gated like every other pack rule: a coder-less box
+    # flips the CA without ever scheduling the phase.
+    plan = _staging_flip_plan(packs="", completed=())
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("networking", "cloudflare_access")
+
+
+def _staging_flip_plan(
+    *, packs: str, completed: tuple[str, ...]
+) -> LifecyclePlan:
+    existing = {
+        "STACK_NAME": "wizard-stack",
+        "ROOT_DOMAIN": "example.com",
+        "CF_ACME_STAGING": "true",
+    }
+    requested = dict(existing, CF_ACME_STAGING="false")
+    if packs:
+        existing["PACKS"] = packs
+        requested["PACKS"] = packs
+    existing_raw = _raw(existing)
+    requested_raw = _raw(requested)
     existing_desired = resolve_desired_state(existing_raw)
     requested_desired = resolve_desired_state(requested_raw)
-
-    plan = classify_modify_request(
+    return classify_modify_request(
         existing_raw=existing_raw,
         existing_desired=existing_desired,
         existing_applied=AppliedStateCheckpoint(
@@ -125,6 +138,7 @@ def test_modify_acme_staging_flip_reruns_the_edge_and_the_retirement_sweep() -> 
                 "dokploy_bootstrap",
                 "networking",
                 "shared_core",
+                *completed,
                 "cloudflare_access",
             ),
         ),
@@ -133,9 +147,6 @@ def test_modify_acme_staging_flip_reruns_the_edge_and_the_retirement_sweep() -> 
         requested_desired=requested_desired,
     )
 
-    assert plan.mode == "modify"
-    assert plan.phases_to_run == ("networking", "cloudflare_access")
-    assert plan.start_phase == "networking"
 
 
 def test_modify_cloudflare_auth_rotation_reruns_networking_and_the_access_sweep() -> None:

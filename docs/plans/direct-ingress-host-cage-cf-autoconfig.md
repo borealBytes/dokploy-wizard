@@ -237,14 +237,32 @@ skipped, ruff + mypy clean.
 
 Rollout plan (staging first): add `CF_ACME_STAGING=true` to the operator
 env and run a plain `modify` — the supported-key rule folds `networking`
-(static-edge rewrite incl. caServer) and `cloudflare_access` (retirement
-sweep) into the ONE plan, so a single pass carries the whole cutover.
-`--force-phase` folds exactly one phase by design (single-valued, CLI and
-remote helper alike); for a box that converged without retiring, the
-fallback is one forced pass per phase. Receipts owed: cloudflared stack gone, tunnel
+(static-edge rewrite incl. caServer + the staging trust bundle), `coder`
+(compose re-render gaining or shedding the CA mount), and
+`cloudflare_access` (retirement sweep) into the ONE plan, so a single pass
+carries the whole cutover. `--force-phase` folds exactly one phase by design
+(single-valued, CLI and remote helper alike); for a box that converged
+without retiring, the fallback is one forced pass per phase.
+
+The staging trust lane is box-measured doctrine: a grey edge on the staging
+CA serves a chain that exists in NO stock trust store, and the coder server
+fetches its own OIDC discovery across that edge — it crash-looped on x509.
+The pinned v2.40.1 binary carries no `CODER_TLS_*` custom-CA knob
+(strings-measured; the sorted match list would place `CODER_TLS_CA_FILE`
+before `CODER_TLS_CERT_FILE` and it is absent), but it is static Go and
+crypto/x509 honors `SSL_CERT_FILE` (control reproduced the crash on system
+roots alone; the test bundle cleared it and the server served for 25s). So
+networking writes `/etc/dokploy/traefik/dynamic/acme-staging-ca.pem` — the
+system roots *plus* the (STAGING) Ersatz Emmer YR2 anchor, captured from the
+box's serving chain; superset by necessity, since SSL_CERT_FILE replaces the
+pool it points at — and the coder compose bind-mounts it read-only with the
+env pin. Production posture sheds both files and the mount.
+
+Receipts owed: cloudflared stack gone, tunnel
 deleted at Cloudflare, every wizard record a grey A, issuer reads the
-staging LE directory; then re-run with staging off → production issuer
-and the caServer line gone; `fail2ban-client status traefik` shows lines
+staging LE directory, coder holds its OIDC config instead of crash-looping;
+then re-run with staging off → production issuer, the caServer line gone, the
+bundle and the coder mount gone; `fail2ban-client status traefik` shows lines
 flowing (jail no longer dark).
 
 ## B3 CLOSED (2026-12-13): cage live on the reference box

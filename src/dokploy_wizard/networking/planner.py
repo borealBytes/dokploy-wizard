@@ -31,7 +31,7 @@ from dokploy_wizard.networking.cloudflare import (
     CloudflareDnsRecord,
     CloudflareError,
 )
-from dokploy_wizard.networking.edge_https import apply_direct_edge_config
+from dokploy_wizard.networking.edge_https import acme_staging_enabled, apply_direct_edge_config
 from dokploy_wizard.networking.models import (
     AccessPhase,
     AccessResult,
@@ -71,12 +71,6 @@ _LITELLM_ADMIN_DEFAULT_SUBDOMAIN = "litellm"
 _LITELLM_INTERNAL_PORT = 4000
 _DNS_LABEL_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _CLOUDFLARE_TUNNEL_CNAME_SUFFIX = ".cfargotunnel.com"
-
-# The cutover proof asks Let's Encrypt's staging CA first (5 production certs
-# per identifier-set per week will bite a flappy cutover; the ADR calls the
-# receipt). Any truthy value flips the resolver's caServer.
-_ACME_STAGING_ENV_KEY = "CF_ACME_STAGING"
-
 
 @dataclass(frozen=True)
 class CloudflareCredentials:
@@ -145,12 +139,9 @@ def reconcile_networking(
     notes.extend(prune_notes)
 
     acme_email = str(raw_env.values.get("DOKPLOY_ADMIN_EMAIL", "") or "").strip()
-    staging_ca = str(raw_env.values.get(_ACME_STAGING_ENV_KEY, "") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    # Cutover knob: staging first, production after (rate-limit insurance;
+    # ADR 0029 calls the receipt). Key + truthy set live in edge_https.
+    staging_ca = acme_staging_enabled(raw_env.values)
     notes.extend(
         apply_direct_edge_config(
             acme_email=acme_email or "test@localhost.com",

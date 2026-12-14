@@ -10,6 +10,8 @@ import pytest
 from dokploy_wizard.networking.edge_https import (
     ACME_STAGING_CA_URL,
     EDGE_HTTPS_FILENAME,
+    STAGING_CA_BUNDLE_FILENAME,
+    STAGING_YR2_ANCHOR_PEM,
     TRAEFIK_STATIC_FILENAME,
     apply_direct_edge_config,
     ensure_direct_edge_config,
@@ -267,3 +269,98 @@ def test_restart_failure_warns_but_keeps_the_patch(tmp_path: Path) -> None:
     )
     assert "email: ops@example.com" in (home / TRAEFIK_STATIC_FILENAME).read_text()
     assert any(note.startswith("WARNING") and "restarting" in note for note in notes)
+
+
+# -- staging CA trust bundle (ADR 0029 cutover) --------------------------------
+
+_FAKE_SYSTEM_PEM = "-----BEGIN CERTIFICATE-----\nSYSTEMROOT\n-----END CERTIFICATE-----\n"
+
+
+def _fake_system_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the candidate list at one synthetic system bundle in tmp."""
+    import dokploy_wizard.networking.edge_https as edge_module
+
+    store = tmp_path / "system-ca.pem"
+    store.write_text(_FAKE_SYSTEM_PEM, encoding="utf-8")
+    monkeypatch.setattr(edge_module, "SYSTEM_CA_BUNDLE_CANDIDATES", (store,))
+    return store
+
+
+def test_staging_apply_writes_the_system_plus_anchor_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The staging chain exists in no stock trust store (box-measured: the coder
+    # server crash-looped on x509 verifying its own edge). The bundle is a
+    # SUPERSET — SSL_CERT_FILE replaces the pool it points at, so the system
+    # roots ride along or every public CA would go dark for the container.
+    home = _traefik_home(tmp_path)
+    _fake_system_store(tmp_path, monkeypatch)
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=True,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: True,
+    )
+    bundle = home / "dynamic" / STAGING_CA_BUNDLE_FILENAME
+    assert bundle.read_text(encoding="utf-8") == _FAKE_SYSTEM_PEM + STAGING_YR2_ANCHOR_PEM
+    assert bundle.stat().st_mode & 0o777 == 0o644
+    assert any("Wrote the staging CA trust bundle" in note for note in notes)
+
+
+def test_staging_bundle_second_pass_is_quiet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _traefik_home(tmp_path)
+    _fake_system_store(tmp_path, monkeypatch)
+    apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=True,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: True,
+    )
+    bundle = home / "dynamic" / STAGING_CA_BUNDLE_FILENAME
+    first = bundle.read_bytes()
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=True,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: pytest.fail("must not restart on a converged box"),
+    )
+    assert bundle.read_bytes() == first
+    assert not any("trust bundle" in note for note in notes)
+
+
+def test_production_posture_removes_the_bundle(tmp_path: Path) -> None:
+    # Convergence is symmetric with the caServer line: staging off sheds the
+    # anchor (the coder re-render sheds the mount on the same pass).
+    home = _traefik_home(tmp_path)
+    bundle = home / "dynamic" / STAGING_CA_BUNDLE_FILENAME
+    bundle.write_text("stale\n", encoding="utf-8")
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=False,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: True,
+    )
+    assert not bundle.exists()
+    assert any("Removed the staging CA trust bundle" in note for note in notes)
+
+
+def test_dry_run_plans_the_bundle_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _traefik_home(tmp_path)
+    _fake_system_store(tmp_path, monkeypatch)
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=True,
+        traefik_dir=home,
+        dry_run=True,
+        restart=lambda _service: True,
+    )
+    assert not (home / "dynamic" / STAGING_CA_BUNDLE_FILENAME).exists()
+    assert any("Would write the staging CA trust bundle" in note for note in notes)

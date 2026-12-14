@@ -173,6 +173,10 @@ class DokployCoderBackend:
         # stack root domain — the inputs the render-time re-read needs.
         casdoor_hostname: str = "",
         casdoor_front_door: bool = False,
+        # ADR 0029 cutover trust: while CF_ACME_STAGING is on, the compose
+        # mounts the staging CA bundle and pins SSL_CERT_FILE (see
+        # _render_compose_file). The classifier folds this phase on the flip.
+        acme_staging: bool = False,
         image_ref: str = "ghcr.io/coder/coder:v2.40.1",
         root_domain: str = "",
         # ADR 0020 rung F roster pivot: the seed-lane input + an Api to run
@@ -189,6 +193,7 @@ class DokployCoderBackend:
         self._compose_name = _service_name(stack_name)
         self._hostname = hostname
         self._wildcard_hostname = wildcard_hostname
+        self._acme_staging = bool(acme_staging)
         self._admin_email = admin_email
         self._admin_password = admin_password
         self._postgres_service_name = postgres_service_name
@@ -1171,6 +1176,7 @@ class DokployCoderBackend:
             postgres=self._postgres,
             oidc_values=oidc_values,
             image_ref=self._image_ref,
+            acme_staging=self._acme_staging,
         )
         if self._applied_locator is not None and self._created_in_process:
             # Proof run 8 (box-measured): the run-7 guard returned
@@ -1536,11 +1542,32 @@ def _render_compose_file(
     postgres: SharedPostgresAllocation,
     oidc_values: Mapping[str, str] | None = None,
     image_ref: str = "ghcr.io/coder/coder:v2.40.1",
+    acme_staging: bool = False,
 ) -> RenderedCompose:
     # ADR 0020 rung F: the Casdoor OIDC block. Imported lazily because the
     # casdoor package's seed_config imports this module — the same doctrine
     # as the planner's deferred shared-core import.
     from dokploy_wizard.casdoor.clients import CODER_OIDC_ENV_ORDER, CODER_OIDC_SENSITIVE_KEYS
+    from dokploy_wizard.networking.edge_https import (
+        STAGING_CA_BUNDLE_CONTAINER_PATH,
+        STAGING_CA_BUNDLE_HOST_PATH,
+    )
+
+    # ADR 0029 cutover trust (box-measured): with the resolver on the staging
+    # CA this server's own OIDC discovery fetch fails x509 against the served
+    # chain. The bundle mounts read-only and SSL_CERT_FILE points at it — the
+    # static Go binary honors the env (v2.40.1 carries no CODER_TLS_*
+    # custom-CA knob; control/test-proven on the reference box).
+    staging_env_lines = (
+        f"      SSL_CERT_FILE: {_yaml_quote(STAGING_CA_BUNDLE_CONTAINER_PATH)}\n"
+        if acme_staging
+        else ""
+    )
+    staging_mount_lines = (
+        f"      - {STAGING_CA_BUNDLE_HOST_PATH}:{STAGING_CA_BUNDLE_CONTAINER_PATH}:ro\n"
+        if acme_staging
+        else ""
+    )
 
     service_name = _service_name(stack_name)
     data_name = _data_name(stack_name)
@@ -1599,6 +1626,7 @@ def _render_compose_file(
         # explicit, so the ceiling never silently moves again.
         '      CODER_MAX_TOKEN_LIFETIME: "2160h"\n'
         '      CODER_MAX_ADMIN_TOKEN_LIFETIME: "2160h"\n'
+        + staging_env_lines
         + "".join(oidc_lines) +
         "    labels:\n"
         '      traefik.enable: "true"\n'
@@ -1630,6 +1658,7 @@ def _render_compose_file(
         "      retries: 10\n"
         f"    volumes:\n      - {data_name}:/home/coder\n"
         "      - /var/run/docker.sock:/var/run/docker.sock\n"
+        + staging_mount_lines +
         "    expose:\n"
         "      - '3000'\n"
         "    networks:\n"

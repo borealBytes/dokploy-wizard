@@ -6970,3 +6970,24 @@ def test_secret_sync_survives_a_container_swap_mid_pass(
 
     assert seen == ["coder-old", "coder-new"]
     assert slept == [5.0]
+
+
+def test_render_acme_staging_mounts_the_trust_bundle() -> None:
+    # ADR 0029 cutover trust (box-measured): the staging chain is trusted by
+    # nobody, so the flip adds the read-only bundle mount plus the Go
+    # SSL_CERT_FILE pin — v2.40.1's static binary carries no CODER_TLS_*
+    # custom-CA knob (strings-measured; control/test-proven on the box).
+    compose = _render_coder_compose(acme_staging=True).compose_file
+    assert '      SSL_CERT_FILE: "/etc/ssl/certs/dokploy-wizard-ca.pem"\n' in compose
+    assert (
+        "      - /etc/dokploy/traefik/dynamic/acme-staging-ca.pem:"
+        "/etc/ssl/certs/dokploy-wizard-ca.pem:ro\n" in compose
+    )
+
+
+def test_render_default_has_no_staging_trust_lane() -> None:
+    # Production posture is the stated default; the mount and the pin appear
+    # only while CF_ACME_STAGING is on and both leave on the flip's pass.
+    compose = _render_coder_compose().compose_file
+    assert "SSL_CERT_FILE" not in compose
+    assert "acme-staging-ca" not in compose

@@ -20,6 +20,15 @@ Traefik-NATIVE shape:
   (the shipped placeholder is ``test@localhost.com``); the cutover proof points
   ``caServer`` at the staging directory first, and convergence REMOVES the
   caServer line once staging is off so the production CA is the stated posture.
+* while ``caServer`` rides the staging directory, a trust bundle lands in the
+  shared dynamic dir (``acme-staging-ca.pem``: the system roots plus the
+  (STAGING) Ersatz Emmer YR2 intermediate, captured from the cutover box's
+  serving chain). A server-side client of a wizard origin cannot verify a
+  staging chain through any stock trust store — measured: the coder server's
+  OIDC discovery against its own public edge crash-looped on x509. The coder
+  compose bind-mounts the bundle and pins SSL_CERT_FILE to it (v2.40.1's
+  static binary carries no CODER_TLS_* custom-CA knob; Go's x509 honors the
+  env, control/test-proven on the box). Production posture removes the file.
 * a top-level ``accessLog`` block feeds the cage's traefik jail: JSON to the
   shared dynamic dir (mounted at the SAME path on both sides of the bind —
   box-measured), filtered to 401/403 so the file stays small (Dokploy's own
@@ -37,7 +46,7 @@ no DNS token ever placed on the box.
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from dokploy_wizard.host_cage import TRAEFIK_ACCESS_LOG_PATH
@@ -53,6 +62,80 @@ TRAEFIK_SERVICE_NAME = "dokploy-traefik"
 ACME_STAGING_CA_URL = "https://acme-staging-v02.api.letsencrypt.org/directory"
 ACME_STORAGE_PATH = "/etc/dokploy/traefik/dynamic/acme.json"
 TLS_OPTIONS_NAME = "wizard-tls"
+
+# ADR 0029 cutover trust: the staging CA's chain exists in no system store, so
+# while the resolver points at it the box ships its own trust bundle into the
+# shared dynamic dir. The coder compose (the one wizard service that fetches
+# its own origin server-side at startup) bind-mounts the bundle and pins
+# SSL_CERT_FILE to the mount — v2.40.1's static Go binary has no CODER_TLS_*
+# custom-CA knob (strings-measured), and Go's crypto/x509 honors the env.
+_ACME_STAGING_ENV_KEY = "CF_ACME_STAGING"
+_ACME_STAGING_TRUTHY = frozenset({"1", "true", "yes", "on"})
+STAGING_CA_BUNDLE_FILENAME = "acme-staging-ca.pem"
+STAGING_CA_BUNDLE_HOST_PATH = TRAEFIK_DYNAMIC_DIR / STAGING_CA_BUNDLE_FILENAME
+STAGING_CA_BUNDLE_CONTAINER_PATH = "/etc/ssl/certs/dokploy-wizard-ca.pem"
+SYSTEM_CA_BUNDLE_CANDIDATES = (
+    Path("/etc/ssl/certs/ca-certificates.crt"),
+    Path("/etc/pki/tls/certs/ca-bundle.crt"),
+)
+
+# (STAGING) Ersatz Emmer YR2, the LE staging RSA intermediate, captured from
+# the reference box's serving chain (Traefik serves leaf+YR2+Yam; anchoring on
+# YR2 verifies with partial-chain semantics in both openssl and Go).
+STAGING_YR2_ANCHOR_PEM = """-----BEGIN CERTIFICATE-----
+MIIFDjCCAvagAwIBAgIQP62QbC8DAdGNbaR7NzBv3jANBgkqhkiG9w0BAQsFADBD
+MQswCQYDVQQGEwJVUzENMAsGA1UEChMESVNSRzElMCMGA1UEAxMcKFNUQUdJTkcp
+IFlvbmRlciBZYW0gUm9vdCBZUjAeFw0yNTA5MDMwMDAwMDBaFw0yODA5MDIyMzU5
+NTlaMEoxCzAJBgNVBAYTAlVTMRYwFAYDVQQKEw1MZXQncyBFbmNyeXB0MSMwIQYD
+VQQDExooU1RBR0lORykgRXJzYXR6IEVtbWVyIFlSMjCCASIwDQYJKoZIhvcNAQEB
+BQADggEPADCCAQoCggEBALVKXXQ+HfIdsroHx2TzhU3yBaocETY0MRoMHnS8CXUd
+X3GYyVh/rHVgbiN3Kl8uBUl9PULcgNL5ltGEaPbQpQ6Ydb3SCAUTkJYySlJRFTdd
+VnreV5Rv+zkcwWiyCVxjT1q10MDHQwIqKzfQqNK0bPn/RTUMgdGREPZsDdHaRjNS
+t3zTECX/UUkeKSGwRqQLmdpmT0cV1XgUnNdCSeZoChX/WGTy5ntWD7ejHUo/KQG5
+bhbD+XZ7Lm7us4Q5eBa10wgF9n7Q5JK/ZzwJ3Hx/o889zV+ZOlxWiQJi2K4E0DM9
+Oj3hPPHW6NEWNjVqvDOWd8WqlgrM06JKWukGgZzzieECAwEAAaOB9jCB8zAOBgNV
+HQ8BAf8EBAMCAYYwEwYDVR0lBAwwCgYIKwYBBQUHAwEwEgYDVR0TAQH/BAgwBgEB
+/wIBADAdBgNVHQ4EFgQURf/2+BQuZ/bfqVTyRaVnwNZqg2wwHwYDVR0jBBgwFoAU
+ULHXmAJQX9syRhtYwWhAciRvSsEwNgYIKwYBBQUHAQEEKjAoMCYGCCsGAQUFBzAC
+hhpodHRwOi8vc3RnLXlyLmkubGVuY3Iub3JnLzATBgNVHSAEDDAKMAgGBmeBDAEC
+ATArBgNVHR8EJDAiMCCgHqAchhpodHRwOi8vc3RnLXlyLmMubGVuY3Iub3JnLzAN
+BgkqhkiG9w0BAQsFAAOCAgEAhUIaqp4M/cqLqKqb5zyG9kJkGYzOWq2YHV558vCK
+CeLDkc12Jlll7u+AqkfkqwnLmqUHolHPQFNdL6HPW+f9lX68Kv4kaznRT7rxqXbX
+xWO5ylgpJibwDKmVt581OcyhleZ8fajL2LfcDbY24ivsWOwlKevbLBV2C+HKS+IM
+yvKxJovnbQsd2NfEiizPfrHXJAqyOv49yYeeE+eorvQHe8HJrNrYVjSs6PI51dbv
+Lac6+SwfiwbtGZqddS7t8IY+IfOksamRe78s4kiA99nLOEGrQXhxNZIryngqL8p8
+FKIi4UIC4Jez5wF8aSS/SG5IhCGbixgSYj/NpttpHOuWQFij54/eaFC8JXgDXafz
++XXFuuTXpEzQdD0exRnRj5DU0GUR174KagSiYgK2ND0RAPMkwtdOND+2wCN6UC5x
+9fAjsDETMOe0aDAA1MKITiZ27MAxvxIDuAqTcVKYLu8NA37r2oC0k8ucAipMSUxt
+OYQ03+hl+7GCx14j9LYYG3PfVt/qD5wsp6ys2GcJX0GPj2FziTs0FoIb1zrKTD1v
+66xRtYZJIJmFfeSeZf7D0UcD3YA5Mbjmuz/6h43mws2nG/ZHbwPOtZV2N4cbXszu
+fEciE157FGkWTBabn3GeUd2uyMvuhbPKM6UajJ4TyjFBM8AVZyNPFR0IqRLZX64h
+DS4=
+-----END CERTIFICATE-----
+"""
+
+
+def acme_staging_enabled(values: Mapping[str, str]) -> bool:
+    """Read the cutover-only staging knob from raw env (ADR 0029)."""
+    return str(values.get(_ACME_STAGING_ENV_KEY, "") or "").strip().lower() in _ACME_STAGING_TRUTHY
+
+
+def render_staging_ca_bundle() -> str:
+    """Bundle text: the system trust store plus the staging anchor.
+
+    Superset by design — SSL_CERT_FILE *replaces* the pool it points at, so
+    shipping the anchor alone would untrust every public CA for the mounting
+    container while staging is on. No readable system bundle (non-Debian
+    exotic) degrades to the anchor alone: better a narrow store than a
+    crash-looping origin client.
+    """
+    for candidate in SYSTEM_CA_BUNDLE_CANDIDATES:
+        try:
+            system = candidate.read_text(encoding="utf-8").rstrip("\n")
+        except OSError:
+            continue
+        return f"{system}\n{STAGING_YR2_ANCHOR_PEM}"
+    return STAGING_YR2_ANCHOR_PEM
 
 DEFAULT_ACME_EMAIL = "test@localhost.com"
 
@@ -398,4 +481,33 @@ def apply_direct_edge_config(
         else:
             route_file.unlink()
             notes.append(f"Removed the legacy HTTPS-edge drop-in {route_file}.")
+
+    # Staging trust bundle: write while caServer rides the staging directory,
+    # remove on production posture (ADR 0029 — the classifier's ACME rule puts
+    # the coder re-render on the same modify pass).
+    bundle = traefik_dir / TRAEFIK_DYNAMIC_SUBDIR / STAGING_CA_BUNDLE_FILENAME
+    if staging_ca:
+        wanted = render_staging_ca_bundle()
+        current_bundle = bundle.read_text(encoding="utf-8") if bundle.is_file() else None
+        if current_bundle == wanted:
+            pass
+        elif dry_run:
+            notes.append(f"Would write the staging CA trust bundle {bundle}.")
+        else:
+            bundle.parent.mkdir(parents=True, exist_ok=True)
+            bundle.write_text(wanted, encoding="utf-8")
+            bundle.chmod(0o644)
+            notes.append(
+                f"Wrote the staging CA trust bundle {bundle} (system roots + LE staging "
+                f"anchor); the coder compose mounts it at {STAGING_CA_BUNDLE_CONTAINER_PATH} "
+                "and pins SSL_CERT_FILE to the mount."
+            )
+    elif bundle.is_file():
+        if dry_run:
+            notes.append(f"Would remove the staging CA trust bundle {bundle}.")
+        else:
+            bundle.unlink()
+            notes.append(
+                f"Removed the staging CA trust bundle {bundle}; production CA posture restored."
+            )
     return tuple(notes)
