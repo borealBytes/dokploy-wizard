@@ -1583,6 +1583,11 @@ def _build_uninstall_dokploy_lanes(
                     removed += 1
                 except (DokployApiError, DokployBootstrapAuthError, OSError):
                     pass
+        # Row deletes alone leak the sleep-3600 container on some passes
+        # (box-measured 2026-12-14): sweep by name prefix so the quiescence
+        # wait never trips on a ghost probe and the next proof's leftover
+        # gate stays green.
+        _gc_auth_probe_containers(stack_name)
         return removed
 
     return _delete, _clean_probes
@@ -3404,6 +3409,10 @@ def _qualify_dokploy_mutation_auth(
                 delete_project(project_id=stale_project.project_id)
             except DokployApiError:
                 pass
+    # Rows can be pristine while containers survive (box-measured 2026-12-14:
+    # 14 orphans behind zero rows) — sweep the name prefix on every qualifying
+    # pass, entry and exit, so a half-finished qualification can never stack.
+    _gc_auth_probe_containers(desired_state.stack_name)
     projects = client.list_projects()
     project = _find_dokploy_project(projects, probe_project_name)
     probe_project_id = project.project_id if project is not None else None
@@ -3478,7 +3487,12 @@ def _qualify_dokploy_mutation_auth(
         # containers keep running. Measured 2026-12-10 on the reference box:
         # a day of gates left 23 live auth-probe containers, because only
         # compose.remove runs the `docker compose down` teardown. Tear the
-        # compose down first, then delete the project row.
+        # compose down first, then delete the project row. Second measurement
+        # (2026-12-14, 14 survivors with pristine project/compose rows): even
+        # compose.remove can leave the sleep-3600 container behind when the
+        # delete races swarm teardown — so the lane finishes with a
+        # name-prefixed docker sweep that closes every leaked generation,
+        # this pass's included.
         delete_compose = getattr(client, "delete_compose", None)
         if compose_id is not None and callable(delete_compose):
             try:
@@ -3492,6 +3506,49 @@ def _qualify_dokploy_mutation_auth(
                     delete_project(project_id=probe_project_id)
             except DokployApiError:
                 pass
+        _gc_auth_probe_containers(desired_state.stack_name)
+
+
+def _gc_auth_probe_containers(stack_name: str) -> int:
+    """Docker-side sweep of leaked auth-probe containers; returns how many went.
+
+    Dokploy's compose.remove deletes the row, but the deployed ``sleep 3600``
+    container is box-measured (2026-12-14, reference box: 14 survivors across
+    clean project/compose rows — the delete raced swarm teardown on some
+    passes) to sometimes keep running. The probe is deliberately transient
+    and never ledger-owned (ADR 0006 exception documented at the probe lane),
+    so a name-prefixed ``docker rm -f`` is safe, and it closes both the
+    modify-pass leak and uninstall's quiescence pollution. Best-effort: a
+    missing or unresponsive docker CLI degrades to 0, never an error.
+    """
+    try:
+        listing = subprocess.run(
+            ["docker", "ps", "-a", "--format", "{{.Names}}"],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    names = [
+        line.strip()
+        for line in listing.stdout.splitlines()
+        if line.strip().startswith(f"{stack_name}-dokploy-wizard-auth-probe")
+    ]
+    if not names:
+        return 0
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", *names],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    return len(names)
 
 
 def _delete_probe_composes(client: object, project: object) -> None:

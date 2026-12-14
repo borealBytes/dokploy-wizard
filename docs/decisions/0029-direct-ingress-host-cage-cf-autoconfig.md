@@ -652,3 +652,21 @@ A live observation for B7: the operator laptop's probes tripped the cage
 (fail2ban all-ports ban after a 34-port SYN sweep — the cage works; run
 external sweeps from a NON-probing host or wait out the ban, and mind the
 bantime when scripting receipt passes).
+
+### Addendum (2026-12-14, late): auth-probe containers survive Dokploy's row deletes — the lane now sweeps by name
+
+A B8-era leftover sweep counted fourteen
+`{stack}-dokploy-wizard-auth-probe-*-auth-probe-1` containers live on the
+reference box while Dokploy's own tables showed zero probe projects and zero
+probe composes. The qualification lane's teardown (compose row, then project
+row) had succeeded every time — yet the sleep-3600 containers survived,
+which narrows the 2026-12-10 finding: `compose.remove`'s `docker compose
+down` can itself race swarm teardown and strand the task container. The
+lane is deliberately row-blind now: both `_qualify_dokploy_mutation_auth`
+(entry and `finally`) and uninstall's probe cleaner finish with a
+name-prefixed `docker rm -f` sweep (best-effort — a missing docker CLI
+degrades to zero, never an error), so the probe can never stack across
+modify passes, the uninstall quiescence wait never trips on a ghost, and a
+proof's leftover gate stays green. The probe stays ledger-external (ADR
+0006's documented exception: the sweep is by wizard-owned name prefix, so
+it can only ever remove what the wizard created).

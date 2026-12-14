@@ -4151,6 +4151,7 @@ def test_dokploy_mutation_auth_qualification_detects_write_auth_failure_after_li
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(cli, "DokployApiClient", FailingMutationClient)
         monkeypatch.setattr(cli, "_build_dokploy_session_client", lambda **_: None)
+        monkeypatch.setattr(cli, "_gc_auth_probe_containers", lambda stack_name: 0)
 
         with pytest.raises(
             StateValidationError,
@@ -4234,6 +4235,7 @@ def test_dokploy_mutation_auth_qualification_reuses_existing_probe_when_create_c
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(cli, "DokployApiClient", DuplicateThenUpdateClient)
         monkeypatch.setattr(cli, "_build_dokploy_session_client", lambda **_: None)
+        monkeypatch.setattr(cli, "_gc_auth_probe_containers", lambda stack_name: 0)
         cli._qualify_dokploy_mutation_auth(
             raw_env=raw_env,
             desired_state=desired_state,
@@ -4299,6 +4301,7 @@ def test_dokploy_mutation_auth_qualification_fails_fast_when_deploy_remains_unau
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(cli, "DokployApiClient", DeployUnauthorizedClient)
         monkeypatch.setattr(cli, "_build_dokploy_session_client", lambda **_: None)
+        monkeypatch.setattr(cli, "_gc_auth_probe_containers", lambda stack_name: 0)
         with pytest.raises(
             StateValidationError,
             match="Dokploy mutation auth qualification failed during compose.deploy",
@@ -6149,6 +6152,12 @@ def test_dokploy_mutation_auth_qualification_tears_compose_before_project() -> N
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(cli, "DokployApiClient", TearingClient)
         monkeypatch.setattr(cli, "_build_dokploy_session_client", lambda **_: None)
+        monkeypatch.setattr(cli, "_gc_auth_probe_containers", lambda stack_name: 0)
+        monkeypatch.setattr(
+            cli,
+            "_gc_auth_probe_containers",
+            lambda stack_name: recorded.append(f"gc:{stack_name}") or 0,
+        )
         cli._qualify_dokploy_mutation_auth(
             raw_env=raw_env,
             desired_state=desired_state,
@@ -6157,10 +6166,55 @@ def test_dokploy_mutation_auth_qualification_tears_compose_before_project() -> N
         )
 
     assert recorded == [
+        "gc:wizard-stack",
         "deploy:cmp-1",
         "delete_compose:cmp-1",
         "delete_project:proj-1",
+        "gc:wizard-stack",
     ]
+
+
+def test_auth_probe_container_gc_sweeps_only_prefixed_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    listing = "\n".join(
+        [
+            "wizard-stack-dokploy-wizard-auth-probe-nixrq3-auth-probe-1",
+            "wizard-stack-dokploy-wizard-auth-probe-rpvxjo-auth-probe-1",
+            "wizard-stack-gitea-web-1",
+            "unrelated-box-dokploy-wizard-auth-probe-abc123-auth-probe-1",
+        ]
+    )
+
+    def fake_run(argv: list[str], **_: object):
+        calls.append(argv)
+        if argv[:3] == ["docker", "ps", "-a"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=listing, stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+    removed = cli._gc_auth_probe_containers("wizard-stack")
+
+    assert removed == 2
+    rm = next(call for call in calls if call[:2] == ["docker", "rm"])
+    assert rm[2:] == [
+        "-f",
+        "wizard-stack-dokploy-wizard-auth-probe-nixrq3-auth-probe-1",
+        "wizard-stack-dokploy-wizard-auth-probe-rpvxjo-auth-probe-1",
+    ]
+
+
+def test_auth_probe_container_gc_degrades_without_docker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    assert cli._gc_auth_probe_containers("wizard-stack") == 0
 
 
 def _oidc_doc(tmp_path: Path) -> Any:
