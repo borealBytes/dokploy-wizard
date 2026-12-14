@@ -61,11 +61,17 @@ def _verify_response(status: str) -> str:
 
 
 class FakeCfRun:
-    """Queue-free dispatcher: answers by verb path (argv up to the first flag)."""
+    """Queue-free dispatcher: answers by verb path (argv up to the first flag).
+
+    A verb's response may be a LIST: successive calls pop from it and the
+    last entry sticks — the shape the session-probe tests need (a call that
+    fails BEFORE the device login and succeeds after it).
+    """
 
     def __init__(self, responses: Mapping[str, Any]) -> None:
         self.responses = dict(responses)
         self.calls: list[tuple[list[str], dict[str, str], float]] = []
+        self._cursors: dict[str, int] = {}
 
     def __call__(
         self, argv: Sequence[str], env: Mapping[str, str], timeout: float
@@ -80,6 +86,10 @@ class FakeCfRun:
         if verb not in self.responses:
             raise AssertionError(f"unexpected cf call: {words} / {argv}")
         response = self.responses[verb]
+        if isinstance(response, list):
+            index = self._cursors.get(verb, 0)
+            self._cursors[verb] = index + 1
+            response = response[index] if index < len(response) else response[-1]
         if isinstance(response, Exception):
             raise response
         if isinstance(response, str):
@@ -276,12 +286,65 @@ def test_opt_in_without_terminal_still_fails_actionably(tmp_path: Path) -> None:
 # -- fresh device-flow mint ------------------------------------------------------
 
 
+_NO_SESSION = CfBootstrapError("cf CLI request failed: not logged in")
+
+
 def _mint_responses() -> dict[str, Any]:
+    # The fresh-box shape: NO usable session, so the two probe calls die
+    # before the device login and answer the mint's discovery after it.
     return {
-        "zones list": RESULT_INFO + json.dumps([ZONE_ROW]),
-        "user tokens permission-groups list": json.dumps(GROUPS),
+        "zones list": [_NO_SESSION, RESULT_INFO + json.dumps([ZONE_ROW])],
+        "user tokens permission-groups list": [_NO_SESSION, json.dumps(GROUPS)],
         "user tokens create": CREATE_RESPONSE,
     }
+
+
+def test_capable_existing_session_mints_without_a_consent_screen(
+    tmp_path: Path,
+) -> None:
+    # The B7 availability lesson: an operator who logged in with the
+    # wizard's scopes at their leisure owes the install no second
+    # approval - the wizard verifies capability, not provenance.
+    cli, run, device = _cli(
+        {
+            "zones list": RESULT_INFO + json.dumps([ZONE_ROW]),
+            "user tokens permission-groups list": json.dumps(GROUPS),
+            "user tokens create": CREATE_RESPONSE,
+        }
+    )
+
+    outcome = _ensure(
+        tmp_path, cli, env_values=_env_values(CLOUDFLARE_BOOTSTRAP="true")
+    )
+
+    assert outcome.action == "minted"
+    assert device.calls == []
+    assert "no new consent screen" in outcome.notes[0]
+    assert run.verbs().count("user tokens permission-groups list") == 2  # probe + mint
+
+
+def test_a_session_blind_to_the_zone_reconsents_before_the_mint(
+    tmp_path: Path,
+) -> None:
+    # The exact session the burn box carried after the scope experiments:
+    # user-api-tokens.write opens the catalog, but without zone:read the
+    # zone lookup answers an EMPTY list - an answer meaning 'look
+    # elsewhere', i.e. the consent is still owed.
+    cli, run, device = _cli(
+        {
+            "zones list": [RESULT_INFO + "[]", RESULT_INFO + json.dumps([ZONE_ROW])],
+            "user tokens permission-groups list": json.dumps(GROUPS),
+            "user tokens create": CREATE_RESPONSE,
+        }
+    )
+
+    outcome = _ensure(
+        tmp_path, cli, env_values=_env_values(CLOUDFLARE_BOOTSTRAP="1")
+    )
+
+    assert outcome.action == "minted"
+    assert len(device.calls) == 1
+    assert "cf device flow" in outcome.notes[0]
 
 
 def test_fresh_device_flow_mints_persists_and_ledgers(tmp_path: Path) -> None:

@@ -242,6 +242,11 @@ DNS Write — the runtime adoption lane reads records, so two grants would mint
 green and die at the first networking modify), and the consent screen's
 "Sensitive scopes → API Tokens Write" toggle must stay ON. The verify/revoke
 lanes already spoke user; state docs and the ledger row shape are unchanged.
+**Consent ask policy (midnight addendum):** the device login fires only after
+`session_can_mint` finds the box session lacking (catalog call 403s or the
+zone lookup is blind to the root zone) — a capable operator login, done at
+their leisure, is reused with no second consent screen and the outcome note
+says so.
 
 ## B4 CLOSED (2026-12-14): reference-box cutover converged, receipts in ADR 0029's rollout-closure addendum
 

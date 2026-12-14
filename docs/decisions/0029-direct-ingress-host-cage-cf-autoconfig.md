@@ -818,3 +818,27 @@ Three tests pin the resume shapes (burn-box plan passes; a resume plan that
 skips the bootstrap while nothing records it completed still fails). The
 install-mode fallback and its negatives stay — they cover the restart-plan
 path (state docs that DO raise the classifier) and the stateless box.
+
+### Addendum (2026-12-14, midnight): consent is asked only when the session cannot do the job
+
+Runs #4, #5, and #6 of the burn-box proof died the same way three times: the
+wizard printed a device code, the five-minute window lapsed with the operator
+away from the keyboard, and the install failed on `cf device login exited
+with status 1`. The wizard was demanding a SECOND approval from a human who
+had already approved a hundred scopes that evening — because the login used
+`--force` unconditionally. (The box carried a real, capable session the whole
+time from the scope experiments.)
+
+The bootstrap now probes before it asks: `session_can_mint` runs the mint's
+own two capability calls — the user token catalog (fails at the 9109 ceiling
+without `user-api-tokens.write`) and the zone lookup by name (answers an
+empty list without `zone:read`) — each caught independently so one ceiling
+cannot mask the other. Capable session → mint immediately, no consent screen,
+and the outcome NOTE records the reuse; incapable or absent → the same
+`--force` device login as before (the no-op trap still rules the plain
+login). This is deliberate reuse of the doctrine the whole lane rests on:
+the wizard verifies CAPABILITY, not PROVENANCE — an operator's own
+`cf auth login` with the wizard's scopes, done at their leisure, is exactly
+the credential the flow would hold seconds after consenting. The burn
+runbook becomes: log in once when you have five minutes; start the proof
+whenever; no second screen.

@@ -30,6 +30,13 @@ re-verified by the B2 addendum):
   working set: ``zone:read``, ``user:read``, ``user-api-tokens.write``. The
   consent screen renders the mint scope as "Sensitive scopes → API Tokens
   Write" and the toggle must stay ON.
+* Login is DEMANDED ONLY WHEN NEEDED: ``session_can_mint`` probes the two
+  capability ceilings (catalog read, zone visibility) before asking a human
+  for a five-minute window. A capable leftover session — the operator's own
+  ``cf auth login`` with these scopes — is exactly the credential the flow
+  would hold seconds after consenting, so the wizard reuses it and the
+  outcome note says so; an incapable or absent session still forces
+  ``--force`` re-consent (the logged-in no-op trap).
 * The mint rides the USER lane (``cf user tokens permission-groups list`` /
   ``cf user tokens create``, policy bodies identical, zone-context resources
   carrying the reach). The ACCOUNT lane 403s [9109] to an OAuth device
@@ -551,6 +558,47 @@ class MintedToken:
     name: str
 
 
+def session_can_mint(cli: CfCli, root_domain: str) -> bool:
+    """Whether the CURRENT cf CLI session already carries the mint authority.
+
+    Two probe calls, both measured ceilings of the login lane: the user
+    token catalog (needs ``user-api-tokens.write`` — the consent screen's
+    "Sensitive scopes → API Tokens Write" toggle) and the zone lookup by
+    name (needs ``zone:read``; a token that cannot see the zone answers an
+    empty list, which is an ANSWER meaning 'look elsewhere'). Any failure
+    reads as 'cannot': no session at all, a 9109 ceiling, or an empty zone
+    list under a session that cannot see the root zone. Both calls run
+    independently so one ceiling cannot mask the other.
+    """
+    try:
+        groups = cli.permission_groups()
+    except CfBootstrapError:
+        groups = []
+    try:
+        zones = cli.zones_list(root_domain)
+    except CfBootstrapError:
+        zones = []
+    return bool(groups) and any(zone.get("name") == root_domain for zone in zones)
+
+
+def login_for_mint(cli: CfCli, root_domain: str) -> bool:
+    """Device-login UNLESS the existing session can already mint.
+
+    Returns True when a fresh consent ran. The consent window is five
+    minutes and the operator is a human; forcing re-consent on every pass
+    turned transient availability into failed installs (measured three
+    times on the B7 burn box). A capable leftover session — e.g. the
+    operator's own ``cf auth login`` with the wizard's scopes, run when
+    they have time for the screen — is exactly the credential the flow
+    would hold right after consenting, so the wizard uses it instead of
+    demanding a second approval.
+    """
+    if session_can_mint(cli, root_domain):
+        return False
+    cli.device_login()
+    return True
+
+
 def mint_zone_wizard_token(cli: CfCli, *, stack_name: str, root_domain: str) -> MintedToken:
     """Login session or env token → zone-scoped {stack}-wizard token (cfat_).
 
@@ -791,12 +839,13 @@ def ensure_cloudflare_bootstrap_token(
                 token_id=stored.token_id,
                 notes=(STALE_DRY_RUN_MESSAGE,),
             )
+        consented = True
         if env_token:
             # The env token is the mint authority for this pass: no new
             # consent asked, and the fresh token still lands in the state docs.
             cli = cli.with_api_token(env_token)
         elif interactive and opt_in:
-            cli.device_login()
+            consented = login_for_mint(cli, root_domain)
         else:
             raise CfBootstrapError(STALE_MINT_AUTHORITY_MESSAGE)
         minted = mint_zone_wizard_token(cli, stack_name=stack_name, root_domain=root_domain)
@@ -811,6 +860,10 @@ def ensure_cloudflare_bootstrap_token(
             "Rotated the stale state-dir Cloudflare token: the replacement is minted, "
             "persisted, and ledgered; the old token's row was replaced.",
         ]
+        if not consented:
+            notes.append(
+                "Reused the existing cf CLI session for the mint (no new consent screen)."
+            )
         if cli.token_revoke(stored.token):
             notes.append("Revoked the superseded Cloudflare bootstrap token.")
         else:
@@ -842,7 +895,7 @@ def ensure_cloudflare_bootstrap_token(
     if dry_run:
         raise CfBootstrapError(DEVICE_DRY_RUN_MESSAGE)
 
-    cli.device_login()
+    consented = login_for_mint(cli, root_domain)
     minted = mint_zone_wizard_token(cli, stack_name=stack_name, root_domain=root_domain)
     persist_cloudflare_state(state_dir, minted)
     record_token_ledger_row(
@@ -858,8 +911,13 @@ def ensure_cloudflare_bootstrap_token(
         token_id=minted.token_id,
         ledger_changed=True,
         notes=(
-            "Minted the zone-scoped Cloudflare bootstrap token via the cf device flow; "
-            "persisted at cloudflare/token (0600) with its config and ledger row.",
+            "Minted the zone-scoped Cloudflare bootstrap token"
+            + (
+                " via the cf device flow"
+                if consented
+                else " on the already-capable cf CLI session (no new consent screen)"
+            )
+            + "; persisted at cloudflare/token (0600) with its config and ledger row.",
         ),
     )
 
