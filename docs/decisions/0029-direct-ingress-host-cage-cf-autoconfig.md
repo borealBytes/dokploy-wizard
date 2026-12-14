@@ -709,3 +709,74 @@ layer already strips the PTY's CRs; the CLI's stderr merges into the same
 channel, so the code prints as a live `[remote:mutate-install:stdout]` line).
 Everything else keeps the plain exec lane. Without this the B7 proof would
 die at exactly the step it exists to witness.
+
+### Addendum (2026-12-14, B7 burn, measured): the mint moves to the USER-token lane
+
+The first fresh-box `proof` rode the PTY lane end to end — the device code
+streamed, consent landed, login reported success — and then the mint died:
+`403 [9109]` on `/accounts/<«account»>/tokens/permission_groups`. What
+followed was a measurement campaign on the burn box, and the verdict is a
+product ceiling, confirmed three ways, plus one operator-visible trap we now
+design around:
+
+- **The default OAuth grant has no token authority at all.** A plain
+  `cf auth login --device` comes back with **478 scopes** and
+  `cf auth scopes --all` contains zero API-token entries. The login session
+  can identify and discover (`cf zones list --name «root»` answers fine),
+  but every token endpoint — account lane AND user lane, CLI AND raw REST
+  with the bearer — answers 9109. The mint as B5-first-coded was dead on
+  arrival at the grant, not at our parsing.
+- **`--scopes` REPLACES, it does not merge.** A login requesting only
+  `--scopes user-api-tokens.write` came back granted
+  `offline_access, user-api-tokens.write` — the 478 defaults gone. The CLI
+  does validate slugs (unknown names hard-fail the login: the `…tokens.read`
+  variant does not exist, and `offline_access` cannot be re-requested), so a
+  dropped scope is never silent at the request layer. The bootstrap login
+  therefore requests exactly its working set: `zone:read`, `user:read`,
+  `user-api-tokens.write` (`DEVICE_LOGIN_SCOPES`).
+- **The consent screen can still drop the scope** — it is a per-product
+  toggle under **"Sensitive scopes → API Tokens Write — Grants write access
+  to user's API Tokens"**, and it is NOT pre-checked (operator screenshot,
+  same date). The first `--scopes user-api-tokens.write` consent that
+  reported "Successfully logged in" granted 478 scopes without the token
+  scope — the toggle off, the CLI reporting the CONSENTED set as granted.
+  The second consent, toggle ON, granted 479 and the user lane opened:
+  `cf user tokens list` answers, `cf user tokens permission-groups list`
+  answers, minting works. The wizard's device login cannot see the screen,
+  so the B7 runbook says: when the consent page appears, leave the API
+  Tokens Write toggle ON or the mint 403s minutes later.
+- **Account-token delegation is a separate, still-open product gap.** With
+  the token-write scope granted, `cf accounts tokens …` STILL 403s [9109]
+  to the OAuth session while the user lane works — upstream agrees
+  (cloudflare/cf#433 and #616, cloudflare/developer-platform#87). The mint
+  therefore rides `cf user tokens create` with the SAME zone-context policy
+  bodies (`{"com.cloudflare.api.account.zone.<zone-id>": "*"}` carries the
+  account reach); verify/revoke lanes already spoke the user lane, so
+  nothing else about the token's life changes. The ledger row shape is
+  unchanged (`account:<«account»>:api-token:<«stack»>-wizard`).
+- **The three-group policy.** The user catalog spells groups flat
+  ("Zone Read", "DNS Read", "DNS Write"; the account catalog's "Zone/…"
+  spellings ride the alias sets). The mint now requests THREE grants, not
+  the original two: the runtime adoption lane reads records
+  (`list_dns_records` rides every upsert-by-name pass), so a token without
+  DNS Read would mint green and die at the first networking modify — the
+  exact silent-downgrade class the live-name matching exists to prevent.
+- **Hand-made tokens hit the same wall without the grant.** The operator's
+  pre-existing env token (verify: active, zone reads fine) also 403s on
+  `permission_groups` and mint: it was never given API-tokens-edit. This
+  does not weaken the design — an env-token box skips mint entirely — but
+  it kills any idea of "just use the pasted token as mint authority"
+  unless the operator builds it with that permission on purpose.
+
+**What changed in code** (`cf_bootstrap.py` + its unit surface): mint via
+`user tokens create` (no account pin in the child env — the policy resource
+carries the reach), group resolution via `user tokens permission-groups
+list`, three-group policy body, and the scoped device login above. The
+state docs, ledger, rotate-on-stale, teardown, and consumption lanes are
+untouched; the module's header now records the measured shapes so the next
+reader does not re-derive them.
+
+Full suite 1554 passed / 1 skipped, ruff and mypy clean. (Same batch
+reunites the `_RecordingRemoteTransport` PTY signature sync with the lane
+that needed it — eleven tests in `tests/test_remote_cli.py` failed without
+it; the B7 preflight gates had run before the fake was flattened.)

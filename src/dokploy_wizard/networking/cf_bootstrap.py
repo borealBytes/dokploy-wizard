@@ -24,11 +24,21 @@ re-verified by the B2 addendum):
   ``account: {..., "id": ...}`` — the account id is read off the ZONE, so the
   bootstrap never depends on ``cf accounts list`` (which answers an empty
   array for a zone-scoped token).
-* ``cf accounts tokens create --name <n> --policies '<json>'`` returns the
-  secret at ``result.value`` on the CREATE response ONLY; permission-group
-  identities are resolved live via
-  ``cf accounts tokens permission-groups list`` so a renamed group fails
-  loudly instead of minting the wrong grant.
+* ``--scopes`` on ``login`` REPLACES the CLI's 478-scope default grant list
+  (measured; a lone ``--scopes user-api-tokens.write`` login came back with
+  two scopes). The device login therefore requests exactly the bootstrap's
+  working set: ``zone:read``, ``user:read``, ``user-api-tokens.write``. The
+  consent screen renders the mint scope as "Sensitive scopes → API Tokens
+  Write" and the toggle must stay ON.
+* The mint rides the USER lane (``cf user tokens permission-groups list`` /
+  ``cf user tokens create``, policy bodies identical, zone-context resources
+  carrying the reach). The ACCOUNT lane 403s [9109] to an OAuth device
+  session even with consent: account-token delegation is a separate,
+  still-open product question (cloudflare/cf#433 and #616,
+  cloudflare/developer-platform#87). The user catalog spells groups flat
+  ("Zone Read", "DNS Read", "DNS Write"); the account catalog's "Zone/…"
+  spellings ride the alias sets.
+* The secret arrives at ``result.value`` on the CREATE response ONLY.
 * Every subprocess env carries ``CF_SEND_TELEMETRY=false`` (the B2 note moved
   this from the install lane to the call site).
 
@@ -86,11 +96,23 @@ _BOOTSTRAP_TRUTHY = frozenset({"1", "true", "yes", "on"})
 # the LIVE list (uuid values are opaque; the names are the contract we read).
 # Aliases cover every spelling the console and the API have shipped; a miss
 # fails loudly with the live list, because moving names must not silently
-# change what the minted token can do.
+# change what the minted token can do. The USER catalog (the mint lane's
+# resolution endpoint) spells groups flat — "Zone Read" / "DNS Read" /
+# "DNS Write" (box-measured 2026-12-14); the account catalog's "Zone/…"
+# spellings ride along for robustness.
 _ZONE_READ_ALIASES = frozenset({"zone zone read", "zone read", "zone - read"})
+_DNS_READ_ALIASES = frozenset({"dns read", "zone dns read", "zone - dns read"})
 _DNS_EDIT_ALIASES = frozenset(
     {"zone dns edit", "zone zone dns edit", "dns edit", "zone dns write", "dns write"}
 )
+
+# The minimal OAuth scope set the device login requests (measured 2026-12-14,
+# cf@1.1.0): --scopes REPLACES the CLI's 478-scope default list, so the
+# bootstrap asks for exactly what its own lane performs — discovery (zone
+# list), catalog read, and the mint. The consent screen shows the mint right
+# as "Sensitive scopes → API Tokens Write"; the operator must leave that
+# toggle ON or the mint 403s later (box screenshot, same date).
+DEVICE_LOGIN_SCOPES = ("zone:read", "user:read", "user-api-tokens.write")
 
 # Subprocess-detail markers meaning "the token is already not there" on the
 # revoke lane (Cloudflare error 1000 = Invalid API Token; the DELETE lanes
@@ -322,8 +344,21 @@ class CfCli:
 
     # -- verbs
     def device_login(self) -> None:
+        # The scoped request is deliberate (see DEVICE_LOGIN_SCOPES): a bare
+        # login would carry 478 scopes into a job that performs three calls.
+        scope_flags: list[str] = []
+        for scope in DEVICE_LOGIN_SCOPES:
+            scope_flags.extend(["--scopes", scope])
         self._device_run(
-            [*self._command, "auth", "login", "--device", "--no-browser", "--force"],
+            [
+                *self._command,
+                "auth",
+                "login",
+                "--device",
+                "--no-browser",
+                "--force",
+                *scope_flags,
+            ],
             self._env(for_device=True),
             self._device_timeout,
         )
@@ -375,21 +410,30 @@ class CfCli:
         *,
         name: str,
         policies: Sequence[Mapping[str, Any]],
-        account_id: str,
     ) -> dict[str, Any]:
+        """Mint a USER-OWNED token (the login-approvable lane).
+
+        Measured 2026-12-14 (cf@1.1.0, reference box): the ACCOUNT-token
+        endpoints (`cf accounts tokens …`) answer 403 [9109] to an OAuth
+        device session even with `user-api-tokens write` consented — account
+        token delegation is the separate, still-open product question
+        (cloudflare/cf#433, developer-platform#87). The USER lane mints with
+        identical policy bodies (zone-context resources carry the account
+        reach), so the wizard token is user-owned: same verify lane, same
+        revoke-by-value, same ledger discipline.
+        """
         raw = self._call(
             [
-                "accounts",
+                "user",
                 "tokens",
                 "create",
                 "--name",
                 name,
                 "--policies",
                 json.dumps(list(policies), separators=(",", ":")),
-            ],
-            account_id=account_id,
+            ]
         )
-        payload = _parse_json_output(raw, verb="accounts tokens create")
+        payload = _parse_json_output(raw, verb="user tokens create")
         if not isinstance(payload, dict):
             raise CfBootstrapError("cf token create did not return a JSON object.")
         return payload
@@ -452,14 +496,18 @@ def discover_zone(cli: CfCli, root_domain: str) -> tuple[str, str]:
     return zone_id, account_id
 
 
-def resolve_permission_group_ids(cli: CfCli, account_id: str) -> tuple[str, str]:
-    """Live (zone-read, dns-edit) permission-group ids, matched by name.
+def resolve_permission_group_ids(cli: CfCli) -> tuple[str, str, str]:
+    """Live (zone-read, dns-read, dns-write) permission-group ids, by name.
 
-    Fails loudly listing the live group names when the expected pair is not
+    Resolved through the USER catalog (the mint lane is user-owned; see
+    ``CfCli.token_create``): the account variant 403s to an OAuth device
+    session, while the user catalog carries the identical groups.
+
+    Fails loudly listing the live group names when an expected group is not
     there — a renamed upstream group must abort the mint, not downgrade the
     token's grants.
     """
-    groups = cli.permission_groups(account_id=account_id)
+    groups = cli.permission_groups()
 
     def find(aliases: frozenset[str], label: str) -> str:
         for group in groups:
@@ -474,7 +522,14 @@ def resolve_permission_group_ids(cli: CfCli, account_id: str) -> tuple[str, str]
             f"upstream. Live groups: {live}."
         )
 
-    return find(_ZONE_READ_ALIASES, "Zone/Zone Read"), find(_DNS_EDIT_ALIASES, "Zone/DNS Edit")
+    # Three groups, not two: the runtime lane READS records during adoption
+    # (list_dns_records rides every upsert-by-name pass), so a token without
+    # DNS Read would mint green and die at the first networking modify.
+    return (
+        find(_ZONE_READ_ALIASES, "Zone Read"),
+        find(_DNS_READ_ALIASES, "DNS Read"),
+        find(_DNS_EDIT_ALIASES, "DNS Write"),
+    )
 
 
 def zone_scoped_read_dns_policies(zone_id: str, group_ids: Sequence[str]) -> list[dict[str, Any]]:
@@ -497,19 +552,21 @@ class MintedToken:
 
 
 def mint_zone_wizard_token(cli: CfCli, *, stack_name: str, root_domain: str) -> MintedToken:
-    """Device-session or env-token → zone-scoped {stack}-wizard token (cfat_).
+    """Login session or env token → zone-scoped {stack}-wizard token (cfat_).
 
     Zone-scoped BY CONSTRUCTION: the policy resource is the discovered zone's
-    own id, and the permission groups are the two the runtime lane needs
-    (Zone/Zone Read + Zone/DNS Edit). The secret is only in this response.
+    own id, and the permission groups are the three the runtime lane needs
+    (Zone Read + DNS Read + DNS Write — reads ride every adoption pass). The
+    secret is only in this response. The token is USER-OWNED (the login-approvable
+    lane; account-token delegation 403s to OAuth sessions as measured in
+    ``token_create``).
     """
     zone_id, account_id = discover_zone(cli, root_domain)
-    group_ids = resolve_permission_group_ids(cli, account_id)
+    group_ids = resolve_permission_group_ids(cli)
     name = f"{stack_name}-wizard"
     created = cli.token_create(
         name=name,
         policies=zone_scoped_read_dns_policies(zone_id, group_ids),
-        account_id=account_id,
     )
     body: Mapping[str, Any] = created
     result = created.get("result")

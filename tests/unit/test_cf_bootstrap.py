@@ -44,8 +44,9 @@ ZONE_ROW = {
 }
 
 GROUPS = [
-    {"id": "g-read", "name": "Zone - Read", "uuid": "uuid-zone-read"},
-    {"id": "g-dns", "name": "Zone - DNS Edit", "uuid": "uuid-dns-edit"},
+    {"id": "g-read", "name": "Zone Read", "uuid": "uuid-zone-read"},
+    {"id": "g-dnsr", "name": "DNS Read", "uuid": "uuid-dns-read"},
+    {"id": "g-dns", "name": "DNS Write", "uuid": "uuid-dns-edit"},
     {"id": "g-member", "name": "Member", "uuid": "uuid-member"},
 ]
 
@@ -278,8 +279,8 @@ def test_opt_in_without_terminal_still_fails_actionably(tmp_path: Path) -> None:
 def _mint_responses() -> dict[str, Any]:
     return {
         "zones list": RESULT_INFO + json.dumps([ZONE_ROW]),
-        "accounts tokens permission-groups list": json.dumps(GROUPS),
-        "accounts tokens create": CREATE_RESPONSE,
+        "user tokens permission-groups list": json.dumps(GROUPS),
+        "user tokens create": CREATE_RESPONSE,
     }
 
 
@@ -300,7 +301,20 @@ def test_fresh_device_flow_mints_persists_and_ledgers(tmp_path: Path) -> None:
     # --force beats the logged-in no-op trap, --no-browser fits a headless
     # box, and telemetry is pinned off.
     argv, env, timeout = device.calls[0]
-    assert argv == ["cf", "auth", "login", "--device", "--no-browser", "--force"]
+    assert argv == [
+        "cf",
+        "auth",
+        "login",
+        "--device",
+        "--no-browser",
+        "--force",
+        "--scopes",
+        "zone:read",
+        "--scopes",
+        "user:read",
+        "--scopes",
+        "user-api-tokens.write",
+    ]
     assert "CLOUDFLARE_API_TOKEN" not in env
     assert "CLOUDFLARE_ACCOUNT_ID" not in env
     assert env["CF_SEND_TELEMETRY"] == "false"
@@ -309,19 +323,24 @@ def test_fresh_device_flow_mints_persists_and_ledgers(tmp_path: Path) -> None:
     # Account is read off the ZONE payload — no accounts-list dependency.
     assert "accounts list" not in run.verbs()
 
-    create_argv, create_env = run.call_for("accounts tokens create")
-    assert create_argv[:4] == ["cf", "accounts", "tokens", "create"]
+    create_argv, create_env = run.call_for("user tokens create")
+    assert create_argv[:4] == ["cf", "user", "tokens", "create"]
     assert create_argv[create_argv.index("--name") + 1] == "wizard-stack-wizard"
     policies = json.loads(create_argv[create_argv.index("--policies") + 1])
     assert policies == [
         {
             "effect": "allow",
-            "permission_groups": [{"id": "uuid-zone-read"}, {"id": "uuid-dns-edit"}],
+            "permission_groups": [
+                {"id": "uuid-zone-read"},
+                {"id": "uuid-dns-read"},
+                {"id": "uuid-dns-edit"},
+            ],
             "resources": {"com.cloudflare.api.account.zone.zone-abc123": "*"},
         }
     ]
-    # The mint is account-resolved against the discovered zone's own account.
-    assert create_env["CLOUDFLARE_ACCOUNT_ID"] == "acct-9"
+    # User lane: no account pin needed — the zone-context resource carries
+    # the reach and the session identity carries the ownership.
+    assert "CLOUDFLARE_ACCOUNT_ID" not in create_env
 
     # State docs: cloudflare/token 0600 + config.json 0600 beside it.
     token_path = tmp_path / CLOUDFLARE_STATE_DIRNAME / "token"
@@ -348,18 +367,19 @@ def test_fresh_device_flow_mints_persists_and_ledgers(tmp_path: Path) -> None:
 
 def test_permission_group_discovery_failure_lists_the_live_names(tmp_path: Path) -> None:
     moved = [
-        {"id": "g-read", "name": "Zone - Read", "uuid": "uuid-zone-read"},
+        {"id": "g-read", "name": "Zone Read", "uuid": "uuid-zone-read"},
+        {"id": "g-dnsr", "name": "DNS Read", "uuid": "uuid-dns-read"},
         {"id": "g-bill", "name": "Billing", "uuid": "uuid-billing"},
     ]
     responses = _mint_responses()
-    responses["accounts tokens permission-groups list"] = json.dumps(moved)
+    responses["user tokens permission-groups list"] = json.dumps(moved)
     cli, run, _device = _cli(responses)
 
-    with pytest.raises(CfBootstrapError, match="no entry for Zone/DNS Edit") as error:
+    with pytest.raises(CfBootstrapError, match="no entry for DNS Write") as error:
         _ensure(tmp_path, cli, env_values=_env_values(CLOUDFLARE_BOOTSTRAP="1"))
 
     assert "Billing" in str(error.value)
-    assert "accounts tokens create" not in run.verbs()
+    assert "user tokens create" not in run.verbs()
 
 
 def test_denied_device_consent_raises_typed_error(tmp_path: Path) -> None:
@@ -443,8 +463,8 @@ def test_stale_token_rotates_on_env_authority_without_new_consent(
         {
             "user tokens verify": "not json at all — the CLI died on 401",
             "zones list": json.dumps([ZONE_ROW]),
-            "accounts tokens permission-groups list": json.dumps(GROUPS),
-            "accounts tokens create": CREATE_RESPONSE,
+            "user tokens permission-groups list": json.dumps(GROUPS),
+            "user tokens create": CREATE_RESPONSE,
             "user tokens revoke": CfBootstrapError("cf CLI request failed: Invalid API Token"),
         }
     )
@@ -457,7 +477,7 @@ def test_stale_token_rotates_on_env_authority_without_new_consent(
 
     assert outcome.action == "rotated"
     assert device.calls == []  # env token was the mint authority
-    _argv, env = run.call_for("accounts tokens create")
+    _argv, env = run.call_for("user tokens create")
     assert env["CLOUDFLARE_API_TOKEN"] == "env-mint-token"
     assert any("already gone" in note for note in outcome.notes)
 
