@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
 
 import pytest
@@ -364,3 +366,136 @@ def test_dry_run_plans_the_bundle_without_writing(
     )
     assert not (home / "dynamic" / STAGING_CA_BUNDLE_FILENAME).exists()
     assert any("Would write the staging CA trust bundle" in note for note in notes)
+
+
+# -- stale-CA ACME discard (ADR 0029 production flip) -------------------------
+
+
+def _acme_doc(*issuers: bytes) -> str:
+    return json.dumps(
+        {
+            "letsencrypt": {
+                "Certificates": [
+                    {
+                        "domain": {"main": f"h{i}.example.com"},
+                        "certificate": base64.b64encode(der).decode(),
+                    }
+                    for i, der in enumerate(issuers)
+                ]
+            }
+        }
+    )
+
+
+_STAGING_DER = b"CN=(STAGING) Ersatz Emmer YR2 leaf"
+_PROD_DER = b"CN=Let's Encrypt leaf"
+
+
+def _acme_home(tmp_path: Path, doc: str) -> Path:
+    home = _traefik_home(tmp_path)
+    (home / "dynamic" / "acme.json").write_text(doc, encoding="utf-8")
+    return home
+
+
+def test_staging_certs_are_discarded_on_the_production_flip(tmp_path: Path) -> None:
+    # Traefik renews only near expiry: with the caServer line gone, days of
+    # untrusted staging chain would stand (measured at B4 pass 5 — the
+    # headscale health gate lost this race).
+    home = _acme_home(tmp_path, _acme_doc(_STAGING_DER, _STAGING_DER, _PROD_DER))
+    restarts: list[str] = []
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=False,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda service: restarts.append(service) or True,
+    )
+    assert not (home / "dynamic" / "acme.json").exists()
+    assert any("Discarded 2 stale-CA ACME certificates" in note for note in notes)
+    # the static was virgin -> patched -> that restart covers the discard
+    assert restarts == ["dokploy-traefik"]
+
+
+def test_prod_certs_are_discarded_on_the_staging_flip(tmp_path: Path) -> None:
+    home = _acme_home(tmp_path, _acme_doc(_PROD_DER))
+    apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=True,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: True,
+    )
+    assert not (home / "dynamic" / "acme.json").exists()
+
+
+def test_matching_certs_survive_and_a_converged_config_still_discards(
+    tmp_path: Path,
+) -> None:
+    # Matching issuer posture: nothing touched, no restart.
+    home = _acme_home(tmp_path, _acme_doc(_STAGING_DER))
+    # staging posture, staging issuer: the file stays. (The virgin static
+    # config still earns its ordinary patch-restart — this pins only that
+    # the discard lane keeps its hands off matching certs.)
+    restarts: list[str] = []
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=True,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda service: restarts.append(service) or True,
+    )
+    assert (home / "dynamic" / "acme.json").exists()
+    assert not any("stale-CA" in note for note in notes)
+    assert restarts == ["dokploy-traefik"]  # the static patch, not the discard
+
+
+def test_converged_static_discard_carries_its_own_restart(tmp_path: Path) -> None:
+    home = _acme_home(tmp_path, _acme_doc(_STAGING_DER))
+    # Pre-patch so the second pass converges the static config: the discard
+    # must then restart by itself, and the staging line matches posture so
+    # only the cert mismatch moves.
+    apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=False,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: True,
+    )
+    assert not (home / "dynamic" / "acme.json").exists()
+    (home / "dynamic" / "acme.json").write_text(_acme_doc(_STAGING_DER), encoding="utf-8")
+    restarts: list[str] = []
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=False,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda service: restarts.append(service) or True,
+    )
+    assert not (home / "dynamic" / "acme.json").exists()
+    assert restarts == ["dokploy-traefik"]
+    assert any("Discarded 1 stale-CA" in note for note in notes)
+
+
+def test_dry_run_plans_the_discard_without_touching_the_file(tmp_path: Path) -> None:
+    home = _acme_home(tmp_path, _acme_doc(_STAGING_DER))
+    apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=False,
+        traefik_dir=home,
+        dry_run=True,
+        restart=lambda _service: True,
+    )
+    assert (home / "dynamic" / "acme.json").exists()
+
+
+def test_malformed_acme_json_is_left_alone(tmp_path: Path) -> None:
+    home = _acme_home(tmp_path, "{not json")
+    notes = apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=False,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: True,
+    )
+    assert (home / "dynamic" / "acme.json").exists()
+    assert not any("stale-CA" in note for note in notes)

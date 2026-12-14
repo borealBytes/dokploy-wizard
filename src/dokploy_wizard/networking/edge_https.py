@@ -34,6 +34,12 @@ Traefik-NATIVE shape:
   box-measured), filtered to 401/403 so the file stays small (Dokploy's own
   Requests toggle shares this section key and the wizard's render wins on every
   pass; an operator toggle is converged back by the next run).
+* ``acme.json`` is DISCARDED when it carries certificates issued by the
+  other ACME CA than the resolver now points at (the issuer rides the leaf
+  DER as the ASCII ``(STAGING)`` CN). Traefik renews only near expiry, so
+  without the discard a production flip serves days of untrusted staging
+  certs (measured at B4 pass 5: the headscale health gate lost this race),
+  and a staging flip likewise keeps the trusted prod chain.
 * a TLS floor: ``entryPoints.websecure.http.tls.options`` → a top-level
   ``tls.options.wizard-tls`` with minVersion TLS 1.2 (no Dokploy UI for this —
   static file only).
@@ -45,6 +51,8 @@ no DNS token ever placed on the box.
 
 from __future__ import annotations
 
+import base64
+import json
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -411,6 +419,69 @@ def _default_docker_restart(service: str) -> bool:
     return container_restart.returncode == 0
 
 
+def _discard_stale_acme_certs(
+    traefik_dir: Path,
+    *,
+    staging_ca: bool,
+    dry_run: bool,
+    restart: Callable[[str], bool],
+    service: str,
+    restart_pending: bool,
+) -> list[str]:
+    """Drop ``acme.json`` when its certificates came from the other CA.
+
+    Traefik renews an ACME certificate only near expiry, and the staging CA's
+    7-day TTL sits far below the renewal threshold — so removing the
+    ``caServer`` line does NOT replace the served chain (measured at the B4
+    production flip: every public hostname kept a chain no trust store
+    carries, and the headscale health gate failed on it). Deleting the
+    storage forces a fresh issue against the current resolver on the next
+    Traefik start. The issuer test needs no X.509 parser: every staging leaf
+    carries the ASCII ``(STAGING)`` issuer CN in its DER, and the wizard
+    never issues under any CA whose name contains that marker. A malformed
+    storage file is left alone (a re-login is cheaper than a wrong wipe).
+    """
+    path = traefik_dir / TRAEFIK_DYNAMIC_SUBDIR / "acme.json"
+    if not path.is_file():
+        return []
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    stale = 0
+    resolvers = document.values() if isinstance(document, dict) else ()
+    for resolver in resolvers:
+        entries = resolver.get("Certificates", ()) if isinstance(resolver, dict) else ()
+        for entry in entries if isinstance(entries, list) else ():
+            blob = entry.get("certificate") if isinstance(entry, dict) else None
+            if not isinstance(blob, str):
+                continue
+            try:
+                der = base64.b64decode(blob, validate=True)
+            except Exception:
+                continue
+            if (b"(STAGING)" in der) is not staging_ca:
+                stale += 1
+    if stale == 0:
+        return []
+    if dry_run:
+        return [
+            f"Would discard {stale} acme.json certificate(s) issued by the other ACME CA;"
+            " Traefik reissues against the current one."
+        ]
+    path.unlink()
+    if not restart_pending and not restart(service):
+        return [
+            f"WARNING: discarded {stale} stale-CA ACME certificates but restarting {service}"
+            " failed; Traefik may re-persist them until the next restart."
+        ]
+    note_action = "the pending restart" if restart_pending else f"a restart of {service}"
+    return [
+        f"Discarded {stale} stale-CA ACME certificates (issuer mismatch); {note_action}"
+        " makes Traefik reissue against the current CA."
+    ]
+
+
 def apply_direct_edge_config(
     *,
     acme_email: str,
@@ -458,6 +529,18 @@ def apply_direct_edge_config(
                 )
             else:
                 static_file.write_text(patched, encoding="utf-8")
+                # Before the restart that ships it: Traefik must start with a
+                # clean storage or it re-persists the stale chain from memory.
+                notes.extend(
+                    _discard_stale_acme_certs(
+                        traefik_dir,
+                        staging_ca=staging_ca,
+                        dry_run=dry_run,
+                        restart=restart,
+                        service=service,
+                        restart_pending=True,
+                    )
+                )
                 if restart(service):
                     for change in changes:
                         notes.append(f"Direct edge: {change} in {static_file}.")
@@ -470,6 +553,16 @@ def apply_direct_edge_config(
                     )
         else:
             notes.append(f"Traefik static config {static_file} already carries the direct-edge posture.")
+            notes.extend(
+                _discard_stale_acme_certs(
+                    traefik_dir,
+                    staging_ca=staging_ca,
+                    dry_run=dry_run,
+                    restart=restart,
+                    service=service,
+                    restart_pending=False,
+                )
+            )
 
     # The tunnel-era X-Forwarded-Proto drop-in must leave the watched dir, or it
     # keeps claiming priority 1000 against nothing (trust is gone; the header is
