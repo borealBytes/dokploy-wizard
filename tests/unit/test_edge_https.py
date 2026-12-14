@@ -371,20 +371,36 @@ def test_dry_run_plans_the_bundle_without_writing(
 # -- stale-CA ACME discard (ADR 0029 production flip) -------------------------
 
 
-def _acme_doc(*issuers: bytes) -> str:
-    return json.dumps(
-        {
-            "letsencrypt": {
-                "Certificates": [
-                    {
-                        "domain": {"main": f"h{i}.example.com"},
-                        "certificate": base64.b64encode(der).decode(),
-                    }
-                    for i, der in enumerate(issuers)
-                ]
-            }
-        }
+def _acme_doc(*issuers: bytes, pem: bool = True) -> str:
+    """Box-measured field shape: base64(PEM CHAIN text) — leaf plus an
+    intermediate block, wrapped bodies, trailing newline. The raw-DER shape
+    (pem=False) stays covered too."""
+    entries = []
+    for i, der in enumerate(issuers):
+        if pem:
+            leaf = base64.encodebytes(der).decode()
+            inter = base64.encodebytes(b"CN=fake intermediate").decode()
+            armor = (
+                f"-----BEGIN CERTIFICATE-----\n{leaf}-----END CERTIFICATE-----\n"
+                f"-----BEGIN CERTIFICATE-----\n{inter}-----END CERTIFICATE-----\n"
+            )
+            field = base64.b64encode(armor.encode()).decode()
+        else:
+            field = base64.b64encode(der).decode()
+        entries.append({"domain": {"main": f"h{i}.example.com"}, "certificate": field})
+    return json.dumps({"letsencrypt": {"Certificates": entries}})
+
+
+def test_raw_der_field_shape_also_detected(tmp_path: Path) -> None:
+    home = _acme_home(tmp_path, _acme_doc(_STAGING_DER, pem=False))
+    apply_direct_edge_config(
+        acme_email="ops@example.com",
+        staging_ca=False,
+        traefik_dir=home,
+        dry_run=False,
+        restart=lambda _service: True,
     )
+    assert not (home / "dynamic" / "acme.json").exists()
 
 
 _STAGING_DER = b"CN=(STAGING) Ersatz Emmer YR2 leaf"

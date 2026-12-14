@@ -2501,12 +2501,18 @@ def _build_headscale_backend(
     api_key = raw_env.values.get("DOKPLOY_API_KEY")
     hostname = desired_state.hostnames.get("headscale")
     if api_url and api_key and hostname is not None:
+        from dokploy_wizard.networking.edge_https import acme_staging_enabled
+
         return DokployHeadscaleBackend(
             api_url=api_url,
             api_key=api_key,
             state_dir=state_dir,
             stack_name=desired_state.stack_name,
             hostname=hostname,
+            # ADR 0029: headscale fetches its OIDC discovery at startup, so
+            # the staging flip must re-render its compose (trust overlay
+            # mount on/off) exactly like coder's.
+            acme_staging=acme_staging_enabled(raw_env.values),
             # ADR 0020 rung F (headscale joins the door): same one chokepoint
             # as gitea — empty here is the pre-seed fresh install, and the
             # backend re-reads the document at compose render time.

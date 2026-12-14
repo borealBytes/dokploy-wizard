@@ -748,3 +748,27 @@ def test_headscale_compose_local_render_is_pre_door_bytes() -> None:
     )
     assert base.compose_file == with_empty.compose_file
     assert len(base.env_specs) == len(with_empty.env_specs)
+
+
+def test_render_acme_staging_overlays_the_system_store() -> None:
+    # ADR 0029 (measured at the production flip): headscale's distroless
+    # image offers no shell and no CA env knob, but its OIDC-at-startup
+    # fetch reads the system store file — so the staging lane overlays
+    # exactly that path.
+    rendered = _render_compose_file(
+        "wizard-stack-headscale",
+        "headscale.example.com",
+        ("wizard-stack-headscale-admin-password", "wizard-stack-headscale-noise-key"),
+        acme_staging=True,
+    )
+    assert (
+        "      - /etc/dokploy/traefik/dynamic/acme-staging-ca.pem:"
+        "/etc/ssl/certs/ca-certificates.crt:ro\n" in rendered.compose_file
+    )
+
+
+def test_render_default_has_no_staging_overlay() -> None:
+    rendered = _render_compose_file(
+        "wizard-stack-headscale", "h.example.com", ("admin", "noise")
+    )
+    assert "acme-staging-ca" not in rendered.compose_file

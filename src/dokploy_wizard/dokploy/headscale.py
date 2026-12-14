@@ -24,6 +24,10 @@ from dokploy_wizard.dokploy.compose_noop import (
     persist_compose_artifact_hash_if_checkpoint_present,
 )
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.networking.edge_https import (
+    STAGING_CA_BUNDLE_HOST_PATH,
+    STAGING_CA_BUNDLE_STORE_OVERRIDE,
+)
 from dokploy_wizard.packs.headscale.models import HeadscaleResourceRecord
 from dokploy_wizard.packs.headscale.reconciler import HeadscaleError, _http_health_check
 from dokploy_wizard.verification import ServiceVerificationResult, make_verification_result
@@ -78,6 +82,10 @@ class DokployHeadscaleBackend:
         casdoor_hostname: str = "",
         casdoor_front_door: bool = False,
         client: DokployHeadscaleApi | None = None,
+        # ADR 0029 cutover trust: while CF_ACME_STAGING is on, the compose
+        # overlays the container's system store with the staging bundle (see
+        # _render_compose_file). The classifier folds this phase on the flip.
+        acme_staging: bool = False,
     ) -> None:
         self._state_dir = state_dir
         self._stack_name = stack_name
@@ -88,6 +96,7 @@ class DokployHeadscaleBackend:
         self._oidc_env = dict(oidc_env or {})
         self._casdoor_hostname = casdoor_hostname
         self._casdoor_front_door = casdoor_front_door
+        self._acme_staging = bool(acme_staging)
 
     def _federated_oidc_values(self) -> Mapping[str, str]:
         # Box-measured roster pass (ADR 0020): re-read the seed document on
@@ -193,6 +202,7 @@ class DokployHeadscaleBackend:
             self._hostname,
             secret_refs,
             oidc_values=self._federated_oidc_values(),
+            acme_staging=self._acme_staging,
         )
         try:
             projects = self._client.list_projects()
@@ -352,6 +362,7 @@ def _render_compose_file(
     secret_refs: tuple[str, ...],
     *,
     oidc_values: Mapping[str, str] | None = None,
+    acme_staging: bool = False,
 ) -> RenderedCompose:
     admin_secret_ref, noise_secret_ref = secret_refs
     admin_env = _env_name_from_secret_ref(admin_secret_ref)
@@ -419,6 +430,17 @@ def _render_compose_file(
         "      - '8080'\n"
         f"    volumes:\n      - {volume_name}:/var/lib/headscale\n"
         "      - /var/run/headscale:/var/run/headscale\n"
+        + (
+            # ADR 0029 cutover trust: headscale fetches its OIDC discovery at
+            # startup (the lane that made ADR 0020's rehearsal possible), and
+            # on the staging issuer that fetch crash-looped the container
+            # (measured at the production flip's resume pass). The bundle
+            # overlays the system store file the Go binary already reads —
+            # no env pin, distroless-safe.
+            f"      - {STAGING_CA_BUNDLE_HOST_PATH}:{STAGING_CA_BUNDLE_STORE_OVERRIDE}:ro\n"
+            if acme_staging
+            else ""
+        ) +
         "    networks:\n"
         "      - default\n"
         "      - dokploy-network\n"

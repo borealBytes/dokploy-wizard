@@ -82,6 +82,11 @@ _ACME_STAGING_TRUTHY = frozenset({"1", "true", "yes", "on"})
 STAGING_CA_BUNDLE_FILENAME = "acme-staging-ca.pem"
 STAGING_CA_BUNDLE_HOST_PATH = TRAEFIK_DYNAMIC_DIR / STAGING_CA_BUNDLE_FILENAME
 STAGING_CA_BUNDLE_CONTAINER_PATH = "/etc/ssl/certs/dokploy-wizard-ca.pem"
+# Headscale's image is distroless (no shell to prep), but its OIDC client
+# reads the system default file — so that exact path is the mount target
+# there: the bundle overlays /etc/ssl/certs/ca-certificates.crt and works
+# through both the pure-Go and the OpenSSL trust lanes, no env pin needed.
+STAGING_CA_BUNDLE_STORE_OVERRIDE = "/etc/ssl/certs/ca-certificates.crt"
 SYSTEM_CA_BUNDLE_CANDIDATES = (
     Path("/etc/ssl/certs/ca-certificates.crt"),
     Path("/etc/pki/tls/certs/ca-bundle.crt"),
@@ -419,6 +424,36 @@ def _default_docker_restart(service: str) -> bool:
     return container_restart.returncode == 0
 
 
+def _leaf_der(blob: str) -> bytes | None:
+    """Leaf DER from an ``acme.json`` certificate field.
+
+    Box-measured shape: base64(PEM CHAIN text) — leaf first, intermediates
+    following, each in its own armor block. Joining every body under one decode
+    fails with "Excess data after padding" (a whole-chain field is common;
+    Traefik stores what the CA returned), so only the FIRST certificate block
+    (the leaf, where the issuer CN rides) is parsed. A raw-bytes test against
+    the outer decode sees only base64 alphabet and calls every staging cert
+    production — the bug the first production flip exposed twice.
+    """
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except Exception:
+        return None
+    if raw.startswith(b"-----BEGIN") or b"-----BEGIN CERTIFICATE-----" in raw[:40]:
+        marker = b"-----BEGIN CERTIFICATE-----"
+        end_marker = b"-----END CERTIFICATE-----"
+        start = raw.find(marker)
+        stop = raw.find(end_marker, start + len(marker)) if start != -1 else -1
+        if start == -1 or stop == -1:
+            return None
+        body = b"".join(raw[start + len(marker) : stop].split())
+        try:
+            return base64.b64decode(body, validate=True)
+        except Exception:
+            return None
+    return raw
+
+
 def _discard_stale_acme_certs(
     traefik_dir: Path,
     *,
@@ -439,7 +474,8 @@ def _discard_stale_acme_certs(
     Traefik start. The issuer test needs no X.509 parser: every staging leaf
     carries the ASCII ``(STAGING)`` issuer CN in its DER, and the wizard
     never issues under any CA whose name contains that marker. A malformed
-    storage file is left alone (a re-login is cheaper than a wrong wipe).
+    storage file is left alone (a re-login is cheaper than a wrong wipe). The leaf
+    DER may ride the JSON field raw or under PEM armor (both observed shapes).
     """
     path = traefik_dir / TRAEFIK_DYNAMIC_SUBDIR / "acme.json"
     if not path.is_file():
@@ -456,11 +492,8 @@ def _discard_stale_acme_certs(
             blob = entry.get("certificate") if isinstance(entry, dict) else None
             if not isinstance(blob, str):
                 continue
-            try:
-                der = base64.b64decode(blob, validate=True)
-            except Exception:
-                continue
-            if (b"(STAGING)" in der) is not staging_ca:
+            der = _leaf_der(blob)
+            if der is not None and (b"(STAGING)" in der) is not staging_ca:
                 stale += 1
     if stale == 0:
         return []
