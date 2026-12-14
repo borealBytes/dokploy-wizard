@@ -509,7 +509,12 @@ async function runShot(browser, shot, credentials) {
         pre{margin:0;padding:6px 18px;white-space:pre-wrap}
       </style>${body}`;
       await page.goto('data:text/html;charset=utf-8,' + encodeURIComponent(html), { waitUntil: 'load' });
-      await page.setViewportSize({ width: 980, height: Math.max(360, 40 + shot.terminal.lines.length * 27 + 60) });
+      // Measure the real document height instead of guessing per-line pitch:
+      // the old `40 + lines * 27` formula under-counted (pre padding makes
+      // each line ~37px), and the day2/cli-dokploy roster growth clipped its
+      // last rows (2026-12-14). The +60 keeps the caption gutter.
+      const docHeight = await page.evaluate(() => document.body.scrollHeight);
+      await page.setViewportSize({ width: 980, height: Math.max(360, docHeight + 60) });
     } else {
       if (shot.service && loginFunctions[shot.service] && !shot.noAuth) {
         // Best-effort auth: storage state may already carry the session.

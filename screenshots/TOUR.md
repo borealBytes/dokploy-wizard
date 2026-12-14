@@ -604,9 +604,8 @@ owns: the official CLI, 449 commands generated from the server's own OpenAPI spe
 wizard stays the only writer (ADR 0026's operator lane; ADR 0027 moved the wizard's own
 post-bootstrap calls onto this same CLI).
 
-> ⚠️ **Pre-cutover capture:** this listing still includes a `cloudflared` row — it predates the
-> direct-ingress cutover, where the tunnel was retired (ADR 0029). Slated for re-shoot on the
-> post-cutover gallery pass; the command itself is current.
+Post-cutover capture: the direct-era roster, cloudflared and all — the connector row is
+gone from the box and from the picture (ADR 0029 B6 swept it).
 
 **`day2/cli-modify-noop.png`** — rerun as a reflex, not an event
 
@@ -691,7 +690,6 @@ teardown after this frame removes the visitor; the box keeps no stranger.
 
 `make -C screenshots all` against a freshly proven box re-captures, redacts, and regenerates
 every frame in this document, byte-comparable modulo page churn — and the same targets that
-seeded the `walkthrough/` and `shared/` demo rows tear them down at the end. One frame is
-due: `day2/cli-dokploy.png` predates the direct-ingress cutover and still lists the retired
-`cloudflared` service row; it refreshes with the post-cutover gallery pass. Mechanics,
+seeded the `walkthrough/` and `shared/` demo rows tear them down at the end. Terminal frames
+measure their own document height, so roster growth can never clip a listing again. Mechanics,
 redaction table, and the demo prop live in the studio [README.md](README.md).
