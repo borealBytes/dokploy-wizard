@@ -36,3 +36,39 @@ per call.
   re-sync covers the rest. Extended to declared passwords in 0016.
 - 0021 pivots the roster authority to Casdoor; the lanes, claims, and timer
   semantics ride.
+
+## Addendum (2026-12-14): retiring an identity — the resurrection order, measured live
+
+The burn box carried two capture props (ADR 0015 lineage) that had been
+declared as collaborators (ADR 0016 env rows), so retirement meant a real
+per-user cascade for the first time. Measured shapes, in the order that
+survives contact with the 5-minute identity timer:
+
+1. **The spring claims FROM the ledger.** The Gitea pre-stand spring reads
+   `gitea-identities.json` and ensures every claimed username exists — so
+   deleting the product accounts *without* clearing the ledger resurrects
+   them on the next lane run (measured: a manual delete + one
+   `sync-identities` pass = both props back in Gitea, Casdoor, and LiteLLM).
+   **Retirement order: stop the timer, clear the ledger row, then delete the
+   accounts** — the ADR-0015 "untrack claims that exist nowhere" convergence
+   is real, but only if the spring cannot re-legitimize the name first.
+2. The per-surface verbs that worked: Gitea `gitea admin user delete
+   --username <login> --purge` (in-container CLI, ADR 0020's lane); LiteLLM
+   `POST /user/delete` with master-key auth and body `{"user_ids":[...]}`
+   (the singular `user_id` shape is rejected — measured); Casdoor v4
+   `get-user?id=<org>/<name>` (the `owner=`+`name=` query pair is refused by
+   the router) — and when `delete-user` echoes `status:ok, data:"Unaffected"`
+   for a row that demonstrably exists, the product storage lane (SQL DELETE
+   against the casdoor `user` table) plus a container restart (cache) is the
+   retire path. FileX keeps local users in `/data/instance.sqlite`; the CLI
+   ships no delete verb (`admin` covers passwords only), so the storage lane
+   is a copy → prune `users` + by-id dependents → restore while the container
+   is stopped.
+3. What remains after retirement is correct residue: audit-log receipts of
+   the prop's creation survive (they are history, not roster), and the
+   stack-scoped `built-in/admin` / `prebuilds` / `guest` /
+   `default_user_id` accounts are product-internal, not people.
+
+A first-class `retire-identity <login>` verb (the ordered version of all of
+this, ledger-first) is the natural next rung if props become routine; today
+the recipe lives here.
