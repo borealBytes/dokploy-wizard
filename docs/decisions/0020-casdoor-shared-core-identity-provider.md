@@ -1559,3 +1559,40 @@ What ADR 0020 leaves open is now nothing: the door is the login on every
 surface that can carry it, DocuSeal remains the recorded measured gap, and
 the ingress questions moved to ADR 0029 (proposed) with the cage shipping
 first.
+
+
+## Addendum (2026-12-14): the SMTP batch rode the INTERNAL relay; no new credentials
+
+The planned `CASDOOR_SMTP_*` batch had been scoped against Cloudflare Email
+Sending. Executed instead through the shared-core postfix hop (boky/postfix,
+already deployed for moodle/docuseal): `CASDOOR_SMTP_HOST=<stack>-shared-postfix`,
+port 587, **no SASL** — the seed now treats host+from-address as the contract
+and credentials as optional (an unauthenticated internal relay is a valid
+posture, not missing config), and the planner plans the relay when
+`CASDOOR_SMTP_HOST` is set even with no mail pack enabled, so the provider
+row can never point at a service that was never deployed.
+
+Measured receipts on the reference box (operator address redacted):
+- Probe 1 delivered THROUGH Contabo on outbound :25 (reached the recipient's
+  external MX and took an SMTP-level 550 — egress is NOT blocked; no
+  provider ticket needed), but the recipient (Cloudflare Email Routing)
+  bounced `5.7.26 Cannot forward emails that are not authenticated` — the
+  zone had **zero TXT records: no SPF at all**.
+- Hygiene published the same day via zone API: apex + `mail.` SPF
+  (`v=spf1 ip4:<box> -all`) and `_dmarc` `p=none`.
+- Probe 3: `status=sent (250 2.0.0 Ok)` through the same relay — lane proven.
+  The three TXT records are the first non-A records the stack needs; owning
+  them in the networking phase (zone hygiene upserts) is carried to the
+  direct-ingress ladder (B6 list).
+- Cloudflare Email Sending is DEMOTED to a future fallback: if the free-lane
+  reputation roars, it rides the same env pair as postfix's RELAYHOST — one
+  credentials set fixes egress for every pack at once. The lane architecture
+  is: apps → internal postfix → one egress decision.
+
+Also recorded from the operator (user decision, no probe): **LiteLLM will not
+buy a license** — the free tier's ≤5-user cap is accepted policy; if the
+roster ever outgrows it the lever is the Casdoor app's group claim, not money.
+And the workspec's two seed bugs (`"affiliates"` phantom field, `homepageUrl`
+pointing at the door instead of the surface) shipped earlier in the
+correction-15 era with payload pins; the workspec verdict table was refreshed
+in the same batch as this addendum.

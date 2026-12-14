@@ -338,8 +338,13 @@ def _build_shared_mail_relay_plan(
     enabled_packs: tuple[str, ...],
     values: dict[str, str],
 ) -> SharedMailRelayServicePlan | None:
+    # The relay serves moodle/docuseal mail AND the casdoor front door's
+    # email lane (ADR 0020 batch, 2026-12-14): a configured CASDOOR_SMTP_HOST
+    # plans the relay even with no mail pack enabled, so the shared-core
+    # provider row never points at a service that was never deployed.
     if not ({"moodle", "docuseal"} & set(enabled_packs)):
-        return None
+        if not (values.get("CASDOOR_SMTP_HOST") or "").strip():
+            return None
     root_domain = values.get("ROOT_DOMAIN", "").strip()
     if root_domain == "":
         return None

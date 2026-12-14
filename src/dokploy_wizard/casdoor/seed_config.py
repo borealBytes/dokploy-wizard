@@ -136,7 +136,11 @@ def _build_smtp(raw_env: RawEnvInput) -> CasdoorSmtp | None:
     username = (raw_env.values.get("CASDOOR_SMTP_USERNAME") or "").strip()
     password = (raw_env.values.get("CASDOOR_SMTP_PASSWORD") or "").strip()
     from_address = (raw_env.values.get("CASDOOR_SMTP_FROM_ADDRESS") or "").strip()
-    if not all((host, username, password, from_address)):
+    # Host + from-address are the contract; credentials are OPTIONAL: the
+    # default lane is the shared-core postfix relay on the internal overlay
+    # (submission :587, no AUTH), box-proven 2026-12-14. A credentialed
+    # provider (Cloudflare Email Sending et al.) remains one env pair away.
+    if not (host and from_address):
         return None
     try:
         port = int((raw_env.values.get("CASDOOR_SMTP_PORT") or "587").strip())

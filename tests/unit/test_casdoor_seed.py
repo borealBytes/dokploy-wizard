@@ -962,6 +962,34 @@ def test_build_defaults_the_admin_identity_to_the_env_contract() -> None:
     assert named.admin_login == "ops-team"
 
 
+def test_build_smtp_allows_an_unauthenticated_internal_relay() -> None:
+    # The shared-core postfix hop needs no SASL (box-proven): empty username
+    # and password are a VALID posture, not a missing config. Host +
+    # from-address remain the required pair.
+    from dokploy_wizard.casdoor.seed_config import _build_smtp
+
+    relay = _raw(
+        {
+            "CASDOOR_SMTP_HOST": "wizard-stack-shared-postfix",
+            "CASDOOR_SMTP_PORT": "587",
+            "CASDOOR_SMTP_USERNAME": "",
+            "CASDOOR_SMTP_PASSWORD": "",
+            "CASDOOR_SMTP_FROM_ADDRESS": "DoNotReply@example.com",
+        }
+    )
+    built = _build_smtp(relay)
+    assert built == CasdoorSmtp(
+        host="wizard-stack-shared-postfix",
+        port=587,
+        username="",
+        password="",
+        from_address="DoNotReply@example.com",
+    )
+    # still gated on the two that matter
+    assert _build_smtp(_raw({"CASDOOR_SMTP_HOST": "", "CASDOOR_SMTP_FROM_ADDRESS": "a@b.c"})) is None
+    assert _build_smtp(_raw({"CASDOOR_SMTP_HOST": "h", "CASDOOR_SMTP_FROM_ADDRESS": ""})) is None
+
+
 def test_build_requires_the_full_smtp_quartet() -> None:
     complete = _seed_env(
         CASDOOR_SMTP_HOST="mail.example.com",
@@ -979,9 +1007,14 @@ def test_build_requires_the_full_smtp_quartet() -> None:
         from_address="bot@example.com",
     )
 
-    partial = _build(replace_env(complete, CASDOOR_SMTP_PASSWORD=" "))
-    assert partial is not None
-    assert partial.smtp is None
+    # Password dropped now means UNAUTHENTICATED relay, not "mail off":
+    # only host/from absence disables the lane.
+    noauth = _build(replace_env(complete, CASDOOR_SMTP_PASSWORD=" ", CASDOOR_SMTP_USERNAME=" "))
+    assert noauth is not None and noauth.smtp is not None
+    assert noauth.smtp.username == "" and noauth.smtp.password == ""
+    nohost = _build(replace_env(complete, CASDOOR_SMTP_HOST=" "))
+    assert nohost is not None
+    assert nohost.smtp is None
 
 
 def replace_env(raw_env: RawEnvInput, **overrides: str) -> RawEnvInput:
@@ -1651,3 +1684,20 @@ def test_rung_k_groups_are_inert_without_the_front_door() -> None:
     seed_casdoor(api, _seed_config(collaborator_passwords={"nina": "pw-nina"}))
     assert api.groups == {}
     assert all(name != "set_user_field" for name, _payload in api.calls)
+
+
+def test_mail_relay_plans_for_casdoor_smtp_without_mail_packs() -> None:
+    # ADR 0020 batch (2026-12-14): the shared-core postfix hop must exist
+    # for the casdoor email lane even when no pack is enabled — the gate
+    # widened from packs-only to packs-or-CASDOOR_SMTP_HOST.
+    from dokploy_wizard.core.planner import _build_shared_mail_relay_plan
+
+    planned = _build_shared_mail_relay_plan(
+        "wizard-stack", ("shared_core",), {"ROOT_DOMAIN": "example.com", "CASDOOR_SMTP_HOST": "x"}
+    )
+    assert planned is not None
+    assert planned.service_name == "wizard-stack-shared-postfix"
+    assert planned.smtp_port == 587
+
+    off = _build_shared_mail_relay_plan("wizard-stack", ("shared_core",), {"ROOT_DOMAIN": "example.com"})
+    assert off is None
