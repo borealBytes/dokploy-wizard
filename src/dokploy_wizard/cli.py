@@ -2346,7 +2346,17 @@ def _run_preflight_report(
     allowed_ports_in_use = _expected_ports_in_use_for_retry(loaded_state, lifecycle_plan)
     if (
         not allowed_ports_in_use
-        and not existing_state
+        and (
+            not existing_state
+            # A first pass that died AFTER the bootstrap raised its ports but
+            # BEFORE any step completed tracked nothing: the state dir is an
+            # empty scaffold, the healthy bootstrap is ours, and the retry
+            # must converge, not sit out. (B7 burn box, 2026-12-14: the
+            # interrupted install left applied-state with zero completed
+            # steps and an empty ledger, and preflight rejected its own
+            # resume as a foreign occupant of 80/443/3000.)
+            or _can_restart_incomplete_install(loaded_state)
+        )
         and lifecycle_plan.mode == "install"
         and getattr(bootstrap_backend, "is_healthy", lambda: False)()
     ):

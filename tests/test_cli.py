@@ -43,6 +43,7 @@ from dokploy_wizard.packs.prompts import (
     prompt_for_initial_install_values,
 )
 from dokploy_wizard.preflight import (
+    REQUIRED_PORTS,
     HostFacts,
     PreflightCheck,
     PreflightError,
@@ -6321,3 +6322,122 @@ def test_access_phase_is_always_applicable_after_direct_ingress() -> None:
     # without an Access call once the ledger is clean).
     plain = resolve_desired_state(_raw_input(_modify_base_values()))
     assert "cloudflare_access" in applicable_phases_for(plain)
+
+
+# -- preflight port allowance for interrupted first passes (B7 burn box) ----------
+
+
+def _preflight_port_allowance(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    loaded_state: Any,
+    lifecycle_plan: Any,
+    existing_state: bool,
+    healthy: bool,
+) -> tuple[int, ...]:
+    captured: dict[str, Any] = {}
+
+    def fake_run_preflight(
+        desired_state: Any,
+        host_facts: Any,
+        *,
+        allow_memory_shortfall: bool = False,
+        allowed_ports_in_use: tuple[int, ...] = (),
+    ) -> SimpleNamespace:
+        captured["allowed_ports_in_use"] = allowed_ports_in_use
+        return SimpleNamespace(checks=(), advisories=(), host_facts=host_facts)
+
+    monkeypatch.setattr(cli, "run_preflight", fake_run_preflight)
+
+    class _Backend:
+        def is_healthy(self) -> bool:
+            return healthy
+
+    raw = parse_env_file(FIXTURES_DIR / "lifecycle-headscale.env")
+    cli._run_preflight_report(
+        desired_state=resolve_desired_state(raw),
+        host_facts=SimpleNamespace(ports_in_use=(80, 443, 3000)),
+        allow_memory_shortfall=False,
+        lifecycle_plan=lifecycle_plan,
+        loaded_state=loaded_state,
+        bootstrap_backend=_Backend(),
+        existing_state=existing_state,
+    )
+    return cast(tuple[int, ...], captured["allowed_ports_in_use"])
+
+
+def _install_plan() -> SimpleNamespace:
+    return SimpleNamespace(mode="install", start_phase="dokploy_bootstrap")
+
+
+def _scaffold_state(completed_steps: tuple[str, ...]) -> SimpleNamespace:
+    return SimpleNamespace(
+        applied_state=AppliedStateCheckpoint(
+            format_version=STATE_FORMAT_VERSION,
+            desired_state_fingerprint="fp",
+            completed_steps=completed_steps,
+        ),
+        ownership_ledger=OwnershipLedger(format_version=STATE_FORMAT_VERSION, resources=()),
+    )
+
+
+def test_preflight_allows_ports_for_interrupted_first_pass_with_healthy_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The B7 burn box shape: the first pass died after the bootstrap raised
+    # 80/443/3000 but before any step completed — the state dir is an empty
+    # scaffold and the retry must converge, not reject its own ports.
+    allowance = _preflight_port_allowance(
+        monkeypatch,
+        loaded_state=_scaffold_state(()),
+        lifecycle_plan=_install_plan(),
+        existing_state=True,
+        healthy=True,
+    )
+    assert allowance == REQUIRED_PORTS
+
+
+def test_preflight_still_rejects_when_a_tracked_install_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Completed steps mean the box tracks a real install; an install-mode
+    # pass against it must still hear "ports in use" and go through modify
+    # or --fresh, never silently converge onto itself.
+    allowance = _preflight_port_allowance(
+        monkeypatch,
+        loaded_state=_scaffold_state(("preflight", "dokploy_bootstrap")),
+        lifecycle_plan=_install_plan(),
+        existing_state=True,
+        healthy=True,
+    )
+    assert allowance == ()
+
+
+def test_preflight_still_rejects_when_the_bootstrap_is_unhealthy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Empty scaffold but the services are NOT healthy: something else may
+    # own the ports; the fallback's proof is is_healthy(), not hope.
+    allowance = _preflight_port_allowance(
+        monkeypatch,
+        loaded_state=_scaffold_state(()),
+        lifecycle_plan=_install_plan(),
+        existing_state=True,
+        healthy=False,
+    )
+    assert allowance == ()
+
+
+def test_preflight_allows_ports_on_a_stateless_healthy_box(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The pre-existing lane, pinned so the widening cannot regress it:
+    # healthy bootstrap, no state docs at all.
+    allowance = _preflight_port_allowance(
+        monkeypatch,
+        loaded_state=SimpleNamespace(applied_state=None, ownership_ledger=None),
+        lifecycle_plan=_install_plan(),
+        existing_state=False,
+        healthy=True,
+    )
+    assert allowance == REQUIRED_PORTS

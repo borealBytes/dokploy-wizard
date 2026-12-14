@@ -780,3 +780,24 @@ Full suite 1554 passed / 1 skipped, ruff and mypy clean. (Same batch
 reunites the `_RecordingRemoteTransport` PTY signature sync with the lane
 that needed it — eleven tests in `tests/test_remote_cli.py` failed without
 it; the B7 preflight gates had run before the fake was flattened.)
+
+### Addendum (2026-12-14, night): an interrupted first pass must not fail its own port preflight
+
+Proof run #2 on the burn box never reached the device flow: it died at the
+port preflight with `required ports already in use: [80, 443, 3000]` — run
+#1's healthy dokploy stack rejected by the wizard that raised it. The state
+dir was an empty scaffold (`applied-state.json` with ZERO completed steps,
+empty ledger) because run #1 died mid-networking, before any completion
+checkpoint; the restart lane (`_can_restart_incomplete_install`) knew the
+shape, but neither preflight allowance did — the resume lane requires a
+recorded `dokploy_bootstrap`, and the stateless fallback requires no state
+dir at all. Every interrupted first install would have hit this: the
+documented recovery was only manual teardown.
+
+The fallback now reads: install mode + healthy bootstrap + (no state docs OR
+an incomplete scaffold with no owned resources) → the required ports are OURS.
+Two negatives pinned as tests: a state dir with completed steps still fails
+(that box tracks an install — modify or `--fresh`, never silent self-converge),
+and an empty scaffold behind an UNHEALTHY bootstrap still fails (the proof is
+`is_healthy()`, not hope). The same lesson had already been paid once in the
+drift-gate lane (the FileX sidecar incident); preflight was the last holdout.
