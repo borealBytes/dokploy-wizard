@@ -213,6 +213,40 @@ packets bypass UFW's INPUT chains entirely
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
 
+## B4 code landed (2026-12-13); rollout pending
+
+One recut commit: `edge_https.py` rewritten as the direct-edge static
+patcher (entrypoint redirect, forwardedHeaders trust REMOVED, ACME email
++ staging knob, accessLog into the shared dynamic dir, TLS 1.2 floor,
+legacy `dokploy-wizard-edge-https.yml` drop-in removed on sight);
+`planner.py` rewritten to the single grey-A lane + retirement ladder
+(connector compose app first, tunnel delete with the 1022 retry,
+teardown-only Access sweep); the tunnel/certpack/Access-create backend
+verbs are gone (`cloudflare.py` keeps DNS, the retirement deletes, and
+the validators); `cloudflared.py` gains `retire_service`; the coder
+compose wildcard router rides the `{name}` HostRegexp +
+`certresolver: letsencrypt` label; the cage's traefik jail logpath
+retargets to the wizard access log; and `cloudflare_access` is always
+applicable with the classifier rules folded per the ADR addendum.
+
+Test recut: doctrine pins in `test_edge_https.py`,
+`test_networking_planner.py`, `test_cloudflare_scopes.py`; integration
+and e2e fakes seed the DIRECT steady state (grey A records, no tunnel
+row, `VPS_HOST` injected suite-wide); full suite 1486 passed / 1
+skipped, ruff + mypy clean.
+
+Rollout plan (staging first): add `CF_ACME_STAGING=true` to the operator
+env and run a plain `modify` — the supported-key rule folds `networking`
+(static-edge rewrite incl. caServer) and `cloudflare_access` (retirement
+sweep) into the ONE plan, so a single pass carries the whole cutover.
+`--force-phase` folds exactly one phase by design (single-valued, CLI and
+remote helper alike); for a box that converged without retiring, the
+fallback is one forced pass per phase. Receipts owed: cloudflared stack gone, tunnel
+deleted at Cloudflare, every wizard record a grey A, issuer reads the
+staging LE directory; then re-run with staging off → production issuer
+and the caServer line gone; `fail2ban-client status traefik` shows lines
+flowing (jail no longer dark).
+
 ## B3 CLOSED (2026-12-13): cage live on the reference box
 
 Rollout completed through passes 4-7 (three fixed bugs: swarm cannot boot

@@ -1,20 +1,21 @@
 # Dokploy Wizard
 
-Dokploy Wizard is a Python-first installer for standing up a real self-hosted stack on a fresh Ubuntu VPS with Dokploy, Cloudflare ingress, opt-in Tailscale host access, and a set of opinionated application packs. Public ingress today rides the Cloudflare Tunnel, with one shipped exception — headscale's control hostname resolves direct (grey cloud), because the proxy hop cannot carry its node login or its certificates — and ADR 0029 (accepted, executing) replaces the tunnel wholesale with direct ingress behind a host cage.
+Dokploy Wizard is a Python-first installer for standing up a real self-hosted stack on a fresh Ubuntu VPS with Dokploy, Cloudflare DNS, opt-in Tailscale host access, and a set of opinionated application packs. Public ingress lands directly on the box: every wizard hostname resolves to an unproxied grey-cloud A record on `VPS_HOST` (ADR 0029), TLS terminates in Dokploy's Traefik on Let's Encrypt certificates, and Cloudflare is a DNS provider, nothing more. The host itself carries the perimeter — a UFW + DOCKER-USER + fail2ban cage — because with grey cloud the whole box is exposed, not just :443; ADR 0020's headscale direct-DNS lane was the proving ground.
 
 Today this repo is not a scaffold or mock planner. It performs real deployment, real rerun/modify/uninstall flows, and has been validated on fresh VPS rebuilds.
 
 ## What it installs
 
 - **Dokploy** as the deployment control plane
-- **Cloudflare ingress** for public hostnames — proxied tunnel records
-  today; direct grey-cloud A records for hostnames the proxy can't serve
-  (headscale, ADR 0020's direct-DNS lane) and for the whole zone under
-  ADR 0029 (accepted), where a host cage (UFW + DOCKER-USER + fail2ban)
-  takes the tunnel's place
-- **Cloudflare Access** OTP — pre-door insurance or explicit opt-in; every
-  wizard gate came down once the Casdoor door shipped (ADR 0020 correction
-  12), and ADR 0029 retires the lane with the tunnel
+- **Cloudflare DNS** for public hostnames — every wizard hostname is an
+  unproxied grey-cloud A record on the box's IPv4, TLS minted by Traefik
+  over HTTP-01 (ADR 0029; ADR 0020's direct-DNS lane was the proving
+  ground). A host cage (UFW + DOCKER-USER + fail2ban) is the perimeter the
+  proxy used to provide
+- **Cloudflare Access** OTP — retired. Identity is Casdoor's job; the
+  wizard's `cloudflare_access` phase survives as a teardown lane that sheds
+  tunnel-era gates (ADR 0020 correction 12 took the gates down, ADR 0029
+  takes the lane down)
 - **Tailscale** for opt-in private/admin host access
 - **Shared Core** services used by packs
   - PostgreSQL
@@ -47,8 +48,9 @@ LiteLLM, Matrix (Synapse), Headscale, and Moodle all bounce unauthenticated
 visitors to the same Casdoor screen — and Coder offers nothing else: no email
 form, no password field, one button. Dokploy stays local (the break-glass
 anchor); DocuSeal's free image is the one measured gap — its SAML lane lives
-in the private Pro image, so its login stays local and Cloudflare Access is
-the optional front there (ADR 0020 addendum, 2026-12-12).
+in the private Pro image, so its login stays local (ADR 0020 addendum,
+2026-12-12; the optional Access front it could once ride is retired with
+ADR 0029).
 
 | The Casdoor sign-in — the stack's only password prompt | Coder's login page under the door |
 |---|---|
@@ -107,9 +109,10 @@ where a token must first be minted and at two measured flag-shape gaps.
 - SeaweedFS, Matrix, Moodle, DocuSeal, FileX, Gitea, and Coder are all part of the wizard-managed path
 - FileX ships with a bundled ONLYOFFICE editing sidecar on its own hostname (JWT on every hop), and the Coder phase installs the on-host identity timer that reconciles Gitea, FileX, and gateway accounts
 - The Casdoor identity layer (ADR 0020 — box verification closed 2026-12-13) and the front door (`CASDOOR_FRONT_DOOR`, default OFF) ship; the door is box-validated end to end — the four original federated surfaces (Coder, FileX, Gitea, LiteLLM) each hold browser-proven through-the-door logins on the reference box, including the Gitea login weld (no linking hoop), the adopted-LiteLLM-identity pair, and the pre-authorized tea workspace battery; the rung-K entitlement groups ship with their claim-shape verdicts recorded as pending in the workspec §K table
-- The remaining app packs joined the door on 2026-12-12 and went box-proven end to end on 2026-12-13: Matrix (Synapse env overrides, `claims.user_id=preferred_username` so MXIDs are the door's login names — the spec SSO route 302s into Casdoor with the wizard client and PKCE), Headscale (per-registration OIDC flow, UNVERSIONED `/oidc/callback` since 2021, claim-mapped nodes — a real tailscale node logged in through the door and landed online on the tailnet under the deployer's door identity), and Moodle (issuer rows written to Moodle's own database — the API IS the rows: no CLI, no webservice; the login button 302s into Casdoor). DocuSeal is the one measured gap: its free image ships no omniauth/saml gem at all (SAML arrives only with the private Pro image), so it stays local-auth behind the optional Access gate — recorded in ADR 0020's roster addendum with box receipts
+- The remaining app packs joined the door on 2026-12-12 and went box-proven end to end on 2026-12-13: Matrix (Synapse env overrides, `claims.user_id=preferred_username` so MXIDs are the door's login names — the spec SSO route 302s into Casdoor with the wizard client and PKCE), Headscale (per-registration OIDC flow, UNVERSIONED `/oidc/callback` since 2021, claim-mapped nodes — a real tailscale node logged in through the door and landed online on the tailnet under the deployer's door identity), and Moodle (issuer rows written to Moodle's own database — the API IS the rows: no CLI, no webservice; the login button 302s into Casdoor). DocuSeal is the one measured gap: its free image ships no omniauth/saml gem at all (SAML arrives only with the private Pro image), so it stays local-auth — recorded in ADR 0020's roster addendum with box receipts (the optional Access front it could once ride retired with ADR 0029)
 - Every real pass now converges `/swapfile` to a percentage of the host's RAM before anything deploys (ADR 0028): 50% by default, capped at 16 GB, grow-only, `HOST_SWAP_PERCENT=0` disables — the box keeps a page-out place to put apps idle since morning instead of letting the OOM killer choose the victim
-- Uninstall tears the box down physically, not just in the ledger: Dokploy `compose.remove` per owned project, Coder workspace teardown, the zone footprint (tunnel, DNS, any Access app), then a quiescence wait that fails loudly on survivors — the destroy→from-zero round trip is part of the validation path
+- Uninstall tears the box down physically, not just in the ledger: Dokploy `compose.remove` per owned project, Coder workspace teardown, the zone footprint (DNS records, plus any tunnel/Access-era rows still in
+the ledger), then a quiescence wait that fails loudly on survivors — the destroy→from-zero round trip is part of the validation path
 - Unchanged healthy services skip Dokploy update/deploy on rerun through compose artifact hash tracking
 
 ## High-level architecture
@@ -130,9 +133,9 @@ where a token must first be minted and at two measured flag-shape gaps.
   }
 }}%%
 flowchart LR
-    Internet([🌍 Internet]) --> CF[☁️ Cloudflare proxy]
-    CF --> Traefik[🚦 Dokploy / Traefik ingress]
-    Nodes([⚡ tailnet node login]) -->|grey-cloud direct A record| Traefik
+    Internet([🌍 Internet]) -->|grey-cloud DNS to box IPv4| Cage[🧱 Host cage<br/>UFW + DOCKER-USER + fail2ban]
+    Cage --> Traefik[🚦 Dokploy / Traefik ingress<br/>LE certs over HTTP-01]
+    Nodes([⚡ tailnet node login]) -->|same grey A records| Traefik
 
     Tailnet([🔐 Tailscale Tailnet]) --> Host[🖥️ Host access]
     Host --> Dokploy[📦 Dokploy]
@@ -201,6 +204,7 @@ stateDiagram-v2
     SeaweedFS --> DocuSeal
     DocuSeal --> Coder
     Coder --> CloudflareAccess
+    CloudflareAccess : ADR 0029: teardown-only sweep, always applicable
     CloudflareAccess --> Installed
 
     Installed --> Modify
@@ -295,7 +299,7 @@ Today Shared Core includes:
 
 These are wizard-owned resources, tracked in the ownership ledger, and reused across modify / rerun operations.
 
-LiteLLM is the AI boundary for the stack. Services use the internal Docker-network URL `http://<stack-name>-shared-litellm:4000` and receive wizard-managed virtual keys or generated gateway defaults. Upstream provider keys terminate at LiteLLM instead of being copied into each application container. The public `litellm.<root-domain>` admin hostname exists for operator management and stays Cloudflare Access-protected; service-to-service traffic should stay on the shared internal network.
+LiteLLM is the AI boundary for the stack. Services use the internal Docker-network URL `http://<stack-name>-shared-litellm:4000` and receive wizard-managed virtual keys or generated gateway defaults. Upstream provider keys terminate at LiteLLM instead of being copied into each application container. The public `litellm.<root-domain>` admin hostname exists for operator management — a grey A record like every other wizard hostname (ADR 0029), guarded by the Casdoor door when `LITELLM_SSO_ENABLED=1` and by LiteLLM's own login otherwise; service-to-service traffic should stay on the shared internal network.
 
 ### Casdoor
 
@@ -305,7 +309,7 @@ The service is default ON; `CASDOOR_ENABLED=0` is the opt-out for minimal boxes,
 
 Every fresh install seeds the org named for the stack and one admin from `DOKPLOY_ADMIN_EMAIL`: bcrypt-stored, email verified, password taken from `DOKPLOY_ADMIN_PASSWORD` at seed time — afterwards the password lives in Casdoor and no rerun resets it. One OIDC client is created per enabled surface (Coder, Gitea, FileX, Matrix, Headscale, Moodle, plus the LiteLLM admin when `LITELLM_SSO_ENABLED=1`), each PKCE code-flow and SSO-affiliated, so a single sign-in at `auth.<root-domain>` is adopted by every surface. Self-signup is OFF: accounts arrive through the wizard's lanes, not the open door. Casdoor has no static API tokens upstream, so the seed lane honestly rides the same login door humans use — it signs in as the image's built-in admin over `/api/login` and converges everything inside that session.
 
-`CASDOOR_SMTP_*` wires an optional SMTP provider — invites and password resets go out that door, and Cloudflare Email Sending is the intended fit behind any SMTP host. `CASDOOR_GOOGLE_CLIENT_ID`/`CASDOOR_GOOGLE_CLIENT_SECRET` and `CASDOOR_GITHUB_CLIENT_ID`/`CASDOOR_GITHUB_CLIENT_SECRET` add optional social sign-in linked by verified email, and `CASDOOR_REQUIRE_MFA=1` requires an Email/TOTP second factor org-wide at sign-in. Collaborator passwords declared with `CODER_COLLABORATOR_PASSWORD_*` are carried into the org as normal verified users, so the roster is complete before anyone's first sign-in. What the server ends up carrying is recorded beside the pin: `casdoor-clients.json` holds each surface's server-won credentials plus the cert fingerprint baseline that a lost data volume would break, and `casdoor-provisioner.json` records the built-in admin's init password. `modify` re-converges: SMTP, social, and MFA env edits re-run the shared-core lane and refresh the rows; human passwords do not get reset. On Cloudflare Access OTP boxes the IdP console gets its own Access application, gated by Cloudflare's own email OTP, so gating the IdP never creates a circular dependency.
+`CASDOOR_SMTP_*` wires an optional SMTP provider — invites and password resets go out that door, and Cloudflare Email Sending is the intended fit behind any SMTP host. `CASDOOR_GOOGLE_CLIENT_ID`/`CASDOOR_GOOGLE_CLIENT_SECRET` and `CASDOOR_GITHUB_CLIENT_ID`/`CASDOOR_GITHUB_CLIENT_SECRET` add optional social sign-in linked by verified email, and `CASDOOR_REQUIRE_MFA=1` requires an Email/TOTP second factor org-wide at sign-in. Collaborator passwords declared with `CODER_COLLABORATOR_PASSWORD_*` are carried into the org as normal verified users, so the roster is complete before anyone's first sign-in. What the server ends up carrying is recorded beside the pin: `casdoor-clients.json` holds each surface's server-won credentials plus the cert fingerprint baseline that a lost data volume would break, and `casdoor-provisioner.json` records the built-in admin's init password. `modify` re-converges: SMTP, social, and MFA env edits re-run the shared-core lane and refresh the rows; human passwords do not get reset. Boxes that still carry an Access-era gate on the IdP console shed it through the ledger: the teardown lane sweeps it out (ADR 0029).
 
 `CASDOOR_FRONT_DOOR=1` (default OFF) turns that shared session into the box's single login experience (ADR 0020 front-door addendum): the Coder compose additionally renders `CODER_DISABLE_PASSWORD_AUTH` (deferred until the wizard's API token exists **and** every casdoor-roster account reads the `oidc` login type — the coder pass converts password-born rows itself, on the shared database, and ships the flag in that same pass, so the deferral never waits on a human browser step; closing the password door on an unconverted account would trap its owner, and the wizard keeps the form visible while any roster row is still unconverted), `CODER_OIDC_IGNORE_EMAIL_VERIFIED`, and `CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE` to floor the GitHub button that 2.40 ships as a built-in default (the sibling `CODER_EXTERNAL_AUTH_*` spelling is deliberately unrendered — it crashes the server at this pin, upstream #32721), so the login page offers exactly one way in; the coder image ships pinned (`CODER_IMAGE`/`CODER_IMAGE_TAG`, default `ghcr.io/coder/coder:v2.40.1`) with an explicit 90-day token ceiling because 2.40 silently cut it to 168h. FileX gets `FILEX_OIDC_AUTO_REDIRECT` (the `?local=1` query still reaches its password form — break-glass stays), and Gitea hides the password sign-in form and passkey button so its built-in OAuth auto-login bounces straight at the `casdoor` source. The seed's app rows carry the real single-login pair (`enableSigninSession` + `enableAutoSignin`) and each tile's `homepageUrl` points at its surface, so `auth.<root-domain>` becomes a launcher that never asks twice. The wizard's own Coder lane moves from passwords to a long-lived API token (`coder-wizard-token.json`, label `dokploy-wizard`, minted over the still-live password session and rotating over its own token after that; visible and rotatable like every other mint), and the collaborator password-align lane goes silent on the server's own capability signal — the login oracle no longer exists. Dokploy stays local-auth: the door needs an anchor that is not the door. The door's surface-by-surface posture, its diagrams, and its captures live in *The unified door* in [docs/TOUR.md](docs/TOUR.md).
 
@@ -334,8 +338,8 @@ declares no public hostname (upstream ties a declared public URL to a second
 login flow), and a loopback forwarder presents the tile port to Coder's proxy and
 hands the browser the gateway's stored credential the way the Desktop app itself
 would. The perimeter is: no published port, `127.0.0.1` bind, `share = "owner"` on
-the Coder app, and Cloudflare Access in front — the page carries the credential to
-exactly the browsers Coder has already authenticated.
+the Coder app — the page carries the credential to exactly the browsers Coder has
+already authenticated (ADR 0029 retired the Access front this once sat behind).
 
 Every wizard-managed template installs the OpenCode CLI and the Pi coding agent
 (`@earendil-works/pi-coding-agent`) and pre-seeds OpenCode, Pi, and VS Code
@@ -468,21 +472,29 @@ The wizard supports two different ideas for how browser-facing Coder apps should
 
 Why the fallback exists:
 
-- Cloudflare Universal SSL on a full zone covers the zone apex and first-level subdomains.
+- Cloudflare Universal SSL on a full zone covers the zone apex and first-level
+  subdomains — that constraint only mattered while the proxy held the edge.
 - A hostname like `foo.coder.example.com` is a deeper subdomain and is not covered by Universal SSL.
 - Cloudflare's supported paid fix is Advanced Certificate Manager, which can issue edge certificates for `*.coder.<root-domain>`.
 
-Current decision:
+Current decision (post-ADR 0029):
 
-- Keep the fallback `*.<root-domain>` for live installs until a future architecture change is chosen.
+- TLS for workspace app hosts is minted by **this box**, not the proxy: the
+  Coder router carries a `HostRegexp` `{name}` subdomain-template rule plus a
+  `certresolver: letsencrypt` label, so every workspace app host gets its own
+  HTTP-01 certificate on first request — no wildcard certificate, no Advanced
+  Certificate Manager, and no DNS API token ever placed on the box.
+- `*.coder.<root-domain>` is published as a plain grey A record like every
+  other hostname, so the Coder-native shape is fully supported without the
+  fee; the shipped default remains the no-fee `*.<root-domain>` fallback.
 - Preserve a strict router pattern so service hosts like `dokploy.<root-domain>`, `gitea.<root-domain>`, and `moodle.<root-domain>` are not hijacked by Coder.
 
-Future architecture options:
+How the ADR 0029 recut settles the old options:
 
-1. Keep the current fallback: lowest risk and already working. Coder app hosts look like `app--workspace--user.<root-domain>`.
-2. Use `*.coder.<root-domain>` with Cloudflare Advanced Certificate Manager: closest to the Coder docs and cleanest hostname model, but requires ACM on the zone.
-3. Keep `*.coder.<root-domain>` but move Coder off Cloudflare Tunnel: terminate public TLS directly in Dokploy/Traefik using DNS-01 wildcard certificates. This avoids the ACM fee but changes the ingress architecture for Coder — measured support arrived with the direct-DNS lane: an unproxied wizard hostname issues a real Let's Encrypt certificate through Traefik's existing resolver in minutes, and every proxied hostname that looked 'self-signed' was in fact sitting in ACME 429 backoff behind the tunnel (ADR 0020's 2026-12-13 addendum). ADR 0029 (accepted) takes this option zone-wide.
-4. Convert selected Coder apps to path-based routing: works without wildcard subdomain TLS, but app compatibility is weaker than subdomain routing and usually requires template-specific base-path work.
+1. Keep the current fallback: lowest risk and still the shipped default. Coder app hosts look like `app--workspace--user.<root-domain>`.
+2. `*.coder.<root-domain>` with Advanced Certificate Manager: **moot** — the fee disappeared when TLS came off the proxy.
+3. `*.coder.<root-domain>` off Cloudflare Tunnel: **shipped** — the direct lane mints per-app-host certificates itself, no DNS-01 and no wildcard needed (measured: an unproxied wizard hostname issues a real Let's Encrypt certificate through Traefik's existing resolver in minutes, and every proxied hostname that looked 'self-signed' was in fact sitting in ACME 429 backoff behind the tunnel — ADR 0020's 2026-12-13 addendum; ADR 0029 takes it zone-wide).
+4. Convert selected Coder apps to path-based routing: unchanged, and already the house style (see below).
 
 Operational note:
 
@@ -495,7 +507,7 @@ SeaweedFS provides the S3-compatible object-storage surface. The wizard wires:
 
 - service + data volume
 - generated access key + secret key in guided mode
-- an internal-only S3 route on `<stack>-s3.internal` (traefik Host rule on the tunnel edge, reachable from cluster containers and from the host through the loopback edge)
+- an internal-only S3 route on `<stack>-s3.internal` (traefik Host rule on the box's own edge, reachable from cluster containers and from the host through the loopback edge)
 
 The endpoint is deliberately not published on a public hostname: this deployment
 has no S3 identity layer (the gateway itself is anonymous-by-default), so an open
@@ -566,7 +578,7 @@ digest-pinned so a rerun can never swap the binary under the ledger. The
 wizard wires:
 
 - service + one data volume holding both roots (`/var/lib/gitea` and
-  `/etc/gitea`), exposed at `gitea.<root-domain>` over the tunnel edge
+  `/etc/gitea`), exposed at `gitea.<root-domain>` on the direct edge
 - a per-pack database and role on the shared-core Postgres
   (`<stack>_gitea`, password ref `<stack>-gitea-postgres-password`)
 - LFS objects and issue attachments redirected to a wizard-owned `gitea`
@@ -650,7 +662,7 @@ clone over `http://<stack>-gitea:3000` without leaving the host.
 }}%%
 flowchart TD
     DOOR["🔑 Casdoor — the one password prompt"]
-    CFOTP["✉️ Cloudflare Access OTP — pre-door insurance<br/>or explicit opt-in; gates nothing on a door box"]
+    CFOTP["✉️ Cloudflare Access OTP — RETIRED (ADR 0029)<br/>the teardown lane sweeps any surviving gate"]
 
     subgraph DoorFederated[Front-door surfaces — signed in at Casdoor]
       Coder[Coder]
@@ -678,48 +690,50 @@ flowchart TD
     end
 ```
 
-### Gates on a door box: none — the OTP lane is pre-door insurance
+### Gates: none — the Access lane is retired (ADR 0029)
 
-On a front-door box nothing the wizard publishes rides a Cloudflare gate:
-every hostname but Dokploy bounces on Casdoor itself. A one-time-PIN page in
-front of an app that has its own SSO is a wall in front of a door (measured
-the night of 2026-12-10 — ADR 0020 correction 12), so once the door's own
-replacement login measures shipped, the wizard takes its Access app, policy,
-and OTP provider back down — ledger-riding, with a stale-wall rule that also
-deletes an unowned app sitting on a wizard-published hostname. Uninstall
-carries the same lane: a stack's zone footprint leaves with the stack.
+The wizard gates nothing any more. Identity is Casdoor's job: every hostname
+but Dokploy bounces on the door, and Dokploy is local-auth by doctrine. A
+one-time-PIN page in front of an app that has its own SSO is a wall in front
+of a door (measured the night of 2026-12-10 — ADR 0020 correction 12), and
+once direct ingress shipped there was nothing left for the wall to do — the
+proxy that carried it is gone. The `cloudflare_access` lifecycle phase
+survives as a teardown lane: it deletes wizard-owned Access apps, policies,
+and the OTP provider still named in the ledger, sweeps an unowned app sitting
+on a wizard-published hostname, and reports `skipped` without a single API
+call once the zone is clean. Uninstall carries the same lane: a stack's zone
+footprint leaves with the stack.
 
-`CLOUDFLARE_ACCESS_OTP_EMAILS` stays meaningful in two postures: as lockout
-insurance on pre-door boxes (while `CASDOOR_FRONT_DOOR=0` the gate still
-fronts the LiteLLM admin UI and the Casdoor console, and the door's own
-gating never circles back because the wall rides Cloudflare's email OTP),
-and as an explicit opt-in extra layer wherever the operator wants OTP in
-front of specific hostnames anyway.
+`CLOUDFLARE_ACCESS_OTP_EMAILS` is a legacy field: setting it provisions
+nothing any more, and clearing it on an Access-era box is what triggers the
+sweep on the next modify pass.
 
-- `dokploy.<root-domain>` — local form by doctrine, outside both the door
-  and the gates: the control-plane API path must work while the door is down
-- every other published hostname — HTTPS-only at the edge (over the tunnel
-  for proxied records, at Traefik's own Let's Encrypt certificate on the
-  direct ones), the door is the login; Coder workspace app hosts route
-  through a controlled `*.<root-domain>` fallback
+- `dokploy.<root-domain>` — local form by doctrine, outside the door: the
+  control-plane API path must work while the door is down; the panel stays
+  public and only raw :3000 never answers off-box
+- every other published hostname — HTTPS-only at the edge (Traefik's own
+  Let's Encrypt certificates, minted over HTTP-01), the door is the login;
+  Coder workspace app hosts route through a controlled `*.<root-domain>`
+  fallback and get per-host certificates from the `HostRegexp` `{name}` lane
 - SeaweedFS stays internal — an object-storage protocol surface, never published
 - non-federated packs (Moodle, DocuSeal) keep their own application logins;
   Matrix and Headscale are protocol/control-plane surfaces
 
-Everything the wizard publishes is HTTPS-only: the networking phase patches
-Traefik on the box to trust the tunnel's forwarded headers and installs a
-redirect drop-in, so any plain `http://` request to a wizard hostname gets a
-permanent redirect to the `https://` URL before any app is reached. The
-Cloudflare zone is not touched, so Coder workspace hosts can still opt to
-serve plain HTTP. The one exception is the direct-DNS lane (ADR 0020 defect
-twelve): headscale's hostname gets an unproxied grey A record on `VPS_HOST`
-— the proxy hop drops its TS2021 upgrade POST and its ACME HTTP-01 challenge
-(both measured; the box's first real Let's Encrypt certificate arrived
-minutes after that single record went grey) — and the planner adopts,
-retargets, or creates the record every pass. ADR 0029 (accepted) generalizes
-this to the whole zone behind a UFW/DOCKER-USER/fail2ban cage. This also protects
-origin apps whose login flow pins its CSRF origin to the `https://` URL
-(Dokploy rejects an `http://` sign-in as "Invalid origin").
+Everything the wizard publishes is HTTPS-only at the edge itself: the
+networking phase patches Dokploy's Traefik static config to a
+`web → websecure` entrypoint redirect (the ACME challenge router is
+auto-excluded, so plain :80 still answers Let's Encrypt), sets the ACME
+contact email, floors TLS at 1.2 through a `wizard-tls` options block, and
+turns on the JSON access log that feeds the cage's fail2ban jail.
+Forwarded-header trust is deliberately **removed**: on grey cloud Traefik
+must see the real client address, or fail2ban would point its bans at the
+Docker gateway and any client could spoof its own forwarded headers. Any
+plain `http://` request to a wizard hostname therefore gets a permanent
+redirect to the `https://` URL before any app is reached — which also
+protects origin apps whose login flow pins its CSRF origin to the `https://`
+URL (Dokploy rejects an `http://` sign-in as "Invalid origin"). The Cloudflare
+zone is not touched beyond DNS: HTTPS-only enforcement, the orange cloud, and
+the Access walls of the proxy era all became box-side or went away.
 
 ### Which things have their own login/credentials
 
@@ -799,7 +813,7 @@ is optional, defaulted, or wizard-generated:
 |---|---|
 | `ROOT_DOMAIN` | Zone apex; every hostname and the default `STACK_NAME` derive from it |
 | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_ZONE_ID` | The one account and zone hosting the stack |
-| `CLOUDFLARE_API_TOKEN` | Zone DNS Edit + account Tunnel Edit (plus Access Apps/Policies Write when OTP is on). Direct-ingress hostnames need `VPS_HOST` to be the box's IPv4 — the grey A records resolve to it; ADR 0029 (accepted) replaces this hand-minted token with a cf-CLI device flow that mints its own zone-scoped token |
+| `CLOUDFLARE_API_TOKEN` | Zone DNS Edit on the target zone — that is all a converged box needs. `VPS_HOST` must be the box's IPv4: every grey A record resolves to it. Account-level Tunnel Edit and Access Apps/Policies Write are retirement-era extras, needed only while a tunnel-era box still has rows to shed; B5 of ADR 0029 replaces this hand-minted token with a cf-CLI device flow that mints its own zone-scoped token |
 | `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD` | The one operator password every surface shares |
 | `PACKS` | Comma list from `moodle,docuseal,seaweedfs,filex,gitea,coder,matrix,headscale`; `filex`/`gitea` imply `seaweedfs` |
 | `HOST_CAGE_DISABLE` | Debug escape hatch (ADR 0029): when `true` the wizard leaves the host firewall, fail2ban, and Docker daemon posture untouched — the cage converges on every other pass |
@@ -810,26 +824,27 @@ AI is opt-in: at least one of `LITELLM_OPENROUTER_API_KEY`,
 OpenAI-compatible endpoint) turns LiteLLM into a real gateway; none configured
 still installs the gateway with its virtual-key machinery idle.
 `AI_DEFAULT_PROVIDER` / `AI_DEFAULT_MODEL` (or `AI_DEFAULT_MODEL_PATTERN`)
-choose the default alias route. `CLOUDFLARE_ACCESS_OTP_EMAILS`,
-`TAILSCALE_*`, `STACK_NAME`, `TZ`, and the subdomain overrides are the
-optional group.
+choose the default alias route. `TAILSCALE_*`, `STACK_NAME`, `TZ`,
+and the subdomain overrides are the optional group;
+`CLOUDFLARE_ACCESS_OTP_EMAILS` survives only as a legacy field the teardown
+lane reads (ADR 0029).
 
 ### Cloudflare values
 
 Use Cloudflare values for the one account and one zone that will host this stack. In the Cloudflare dashboard, find the Account ID from Account home by using the account row menu and selecting Copy account ID. Find the Zone ID by opening the target domain and copying Zone ID from the Overview page API section.
 
-Create a Cloudflare API token for the wizard instead of using a Global API Key. Scope the token to the target account and target zone. The token needs Zone DNS Edit for the target zone, plus account-level Cloudflare Tunnel Edit or the current Cloudflare One connector write permission for the target account so the wizard can manage the tunnel and route hostnames. If Cloudflare Access OTP apps are enabled, also grant Access Apps Write/Edit and Access Policies Write/Edit on the target account. The wizard does not read or modify zone settings: HTTPS-only enforcement lives in a Traefik redirect drop-in on the box itself. Do not use all-account or all-zone scopes unless you are testing in a disposable Cloudflare account.
+Create a Cloudflare API token for the wizard instead of using a Global API Key. Scope the token to the target zone and grant Zone DNS Edit — a converged box needs nothing more, because Cloudflare's whole job is the grey A records (ADR 0029). When retiring a tunnel-era box, add account-level Tunnel Edit and Access Apps/Policies Write for that one pass: the wizard deletes the connector's tunnel, then sheds its Access rows. The wizard does not read or modify zone settings: HTTPS-only enforcement, certificate issuance, and rate-limit defence all live on the box (Traefik plus the UFW/DOCKER-USER/fail2ban cage). Do not use all-account or all-zone scopes unless you are testing in a disposable Cloudflare account.
 
 Important details:
 
 - `.install.env.example` is placeholder-only. It documents the expected key groups without storing live secrets.
 - `.install.env` contains real Cloudflare credentials, Dokploy credentials, optional Tailscale values, and optional upstream model-provider keys. Keep it `0600` and uncommitted.
 - `.install.env` stays flat. It contains `key=value` pairs, not nested LiteLLM config or generated app state.
-- `STACK_NAME` defaults from `ROOT_DOMAIN` by lowercasing it and replacing dots or other unsafe characters with hyphens, so `openmerge.me` becomes `openmerge-me`. Wizard-managed Dokploy projects, Docker networks, services, volumes, and tunnel names use that prefix. Set `STACK_NAME` only to preserve an existing explicit stack name.
+- `STACK_NAME` defaults from `ROOT_DOMAIN` by lowercasing it and replacing dots or other unsafe characters with hyphens, so `openmerge.me` becomes `openmerge-me`. Wizard-managed Dokploy projects, Docker networks, services, and volumes use that prefix. Set `STACK_NAME` only to preserve an existing explicit stack name.
 - `PACKS` selects optional packs: `moodle`, `docuseal`, `seaweedfs`, `filex`, `gitea`, `coder`, `matrix`, and `headscale`. Each pack also honors its matching `ENABLE_*` flag (e.g. `ENABLE_HEADSCALE=true`) instead of a `PACKS` entry. `filex` and `gitea` imply `seaweedfs`. `ENABLE_GITEA` is the exception: it folds into the same enabled set but is deprecated and stops being read one release later, so list `gitea` in `PACKS`.
 - Generated values such as Dokploy API keys, SeaweedFS secrets, and LiteLLM virtual keys are state-backed. Do not hand-fill them for normal installs.
 - `DOKPLOY_SUBDOMAIN` defaults to `dokploy`; set it only when you need a different Dokploy hostname.
-- `LITELLM_ADMIN_SUBDOMAIN` defaults to `litellm`; set it only when you need a different LiteLLM admin hostname. The admin UI already has its own login; it becomes a Cloudflare Access OTP target only when you set `CLOUDFLARE_ACCESS_OTP_EMAILS`.
+- `LITELLM_ADMIN_SUBDOMAIN` defaults to `litellm`; set it only when you need a different LiteLLM admin hostname. The admin UI already has its own login (or the door's, with `LITELLM_SSO_ENABLED=1`); the Access era that once fronted it is retired (ADR 0029).
 - The remote proof helper copies `.install.env` explicitly to the remote host during validation.
 
 ## Current fresh-VPS proof status
@@ -1043,7 +1058,7 @@ pytest tests/test_cli.py -q
 
 ## Current caveats
 
-- Dokploy itself is not yet protected by Cloudflare Access because the wizard still needs a safe machine-auth/control path.
+- Dokploy's panel stays public at `dokploy.<root-domain>` with local-auth doctrine (the break-glass anchor): the cage fronts :80/:443 and raw :3000 never answers off-box. A door-side login for Dokploy is still owed (ADR 0020); the retired Access lane is not coming back to fill that hole.
 - The retired advisor and research packs are gone in code, not migrated away: their services, hostnames, and volumes stay on older boxes until the wizard's ledger-driven uninstall removes them.
 - The owner's login-type conversion is automated: every coder pass (and the identity timer) converts casdoor-roster rows still typed `password` to `oidc` on the shared database, and the flag ships in the same pass (ADR 0020 correction 21). The deferral still guards the window — while any roster row is unconverted (e.g. shared Postgres unreachable) the password form stays visible rather than trapping anyone.
 - The door's remaining box measurements live as the §H ledger in `docs/plans/casdoor-front-door-workspec.md`: the no-`code` 302 bounce, the Gitea bounce and keystone probes, the portal-tile and auto-signin reads, and the LiteLLM debug round-trip.
@@ -1158,13 +1173,13 @@ The key point for operators is that LiteLLM is the passthrough: upstream provide
 
 ### Admin access
 
-LiteLLM management UI and API are reachable at `litellm.<root-domain>`. This hostname is protected by Cloudflare Access before any public DNS or tunnel routing is created. Internal consumers use the Docker network URL `http://<stack-name>-shared-litellm:4000`, not the public admin hostname and not direct upstream provider URLs.
+LiteLLM management UI and API are reachable at `litellm.<root-domain>` — a grey A record like every other wizard hostname, guarded by the Casdoor door when `LITELLM_SSO_ENABLED=1` and by LiteLLM's own login otherwise (the Access wall that fronted this hostname pre-ADR 0020 is retired with the rest of the lane). Internal consumers use the Docker network URL `http://<stack-name>-shared-litellm:4000`, not the public admin hostname and not direct upstream provider URLs.
 
 ### Post-deploy LiteLLM admin QA harness
 
-The public LiteLLM admin URL is supposed to be protected, not publicly healthy. Anonymous checks should return a Cloudflare Access challenge or denial such as `302`, `401`, or `403`. An unauthenticated `200` is a failure.
+The public LiteLLM admin URL is supposed to be protected, not publicly healthy. Anonymous checks should return a bounce or a denial — the door's `302` on SSO boxes, LiteLLM's own `401`/`403` otherwise. An unauthenticated `200` is a failure.
 
-From repo root, agents can print or execute the post-deploy QA harness without completing a human OTP flow:
+From repo root, agents can print or execute the post-deploy QA harness without completing a human login flow:
 
 ```bash
 python -m src.dokploy_wizard.litellm.qa_harness --env-file ./.install.env --print-commands
@@ -1173,7 +1188,7 @@ python -m src.dokploy_wizard.litellm.qa_harness --env-file ./.install.env
 
 The harness verifies three paths:
 
-1. Public admin ingress stays Access-protected and never returns unauthenticated `200`.
+1. Public admin ingress stays guarded and never returns unauthenticated `200`.
 2. Internal LiteLLM readiness stays reachable from the shared Docker network:
 
    ```bash
@@ -1181,7 +1196,7 @@ The harness verifies three paths:
      http://<stack-name>-shared-litellm:4000/health/readiness
    ```
 
-3. When Tailscale host access and Tailscale SSH are enabled, the same internal readiness probe can be executed over the Tailnet without OTP:
+3. When Tailscale host access and Tailscale SSH are enabled, the same internal readiness probe can be executed over the Tailnet with no public guard in play:
 
    ```bash
    tailscale ssh <tailscale-hostname> \
@@ -1208,7 +1223,7 @@ mypy .
 ## Project layout
 
 - `src/dokploy_wizard/cli.py` — lifecycle entrypoint and backend construction
-- `src/dokploy_wizard/networking/` — Cloudflare tunnel/DNS/Access planning
+- `src/dokploy_wizard/networking/` — Cloudflare DNS planning, the direct-edge Traefik patch, and the tunnel/Access retirement lane
 - `src/dokploy_wizard/tailscale/` — host-level Tailscale phase
 - `src/dokploy_wizard/dokploy/` — Dokploy-backed deployment backends
 - `src/dokploy_wizard/packs/` — pack models and reconcilers
@@ -1226,9 +1241,11 @@ mypy .
   browser and the round-trip lands as ordinary versions in the same bucket.
 - **Public S3 re-exposure** needs an identity layer first (the gateway is
   anonymous-by-default today, hence the internal-only `<stack>-s3.internal`).
-- **Dokploy behind Access** once a machine-auth control path is safe.
-- **`*.coder.<root-domain>`** natively (Advanced Certificate Manager or an
-  off-tunnel TLS path) instead of the wildcard-app-host fallback.
+- **Dokploy behind the door** once a machine-auth control path is safe —
+  the Access idea is retired (ADR 0029), the door is the answer.
+- **`*.coder.<root-domain>` as the default** — the off-tunnel TLS path that
+  made it fee-free shipped with ADR 0029; flipping the default just waits on
+  an operator opting out of the wildcard-app-host fallback.
 
 ## Summary
 

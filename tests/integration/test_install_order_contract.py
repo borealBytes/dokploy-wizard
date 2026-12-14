@@ -155,6 +155,8 @@ def test_litellm_phase_precedes_ai_consumers(tmp_path: Path) -> None:
         "dokploy_bootstrap",
         "networking",
         "shared_core",
+        # ADR 0029: the teardown-only Access phase is always applicable.
+        "cloudflare_access",
     ]
     assert core_only_summary["desired_state"]["shared_core"]["litellm"]["service_name"].endswith(
         "-shared-litellm"

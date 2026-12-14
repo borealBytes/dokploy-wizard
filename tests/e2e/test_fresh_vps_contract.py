@@ -65,11 +65,6 @@ def test_cli_install_same_host_completed_state_returns_explicit_noop_without_mut
             format_version=1,
             resources=(
                 OwnedResource(
-                    "cloudflare_tunnel",
-                    "lifecycle-stack-tunnel",
-                    "account:account-123",
-                ),
-                OwnedResource(
                     "cloudflare_dns_record",
                     "dokploy-example-com",
                     "zone:zone-123:dokploy.example.com",
@@ -149,6 +144,8 @@ def test_cli_install_same_host_completed_state_returns_explicit_noop_without_mut
         "dokploy_bootstrap",
         "networking",
         "shared_core",
+        # ADR 0029: the teardown-only Access phase is always applicable.
+        "cloudflare_access",
     ]
     assert payload["state_status"] == "existing"
     assert payload["bootstrap"]["outcome"] == "already_present"

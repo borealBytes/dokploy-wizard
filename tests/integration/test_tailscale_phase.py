@@ -97,6 +97,7 @@ def test_install_runs_tailscale_phase_after_shared_core(tmp_path: Path) -> None:
             [
                 "STACK_NAME=wizard-stack",
                 "ROOT_DOMAIN=example.com",
+                "VPS_HOST=203.0.113.9",
                 "ENABLE_TAILSCALE=true",
                 "TAILSCALE_AUTH_KEY=tskey-auth-123",
                 "TAILSCALE_HOSTNAME=wizard-admin",

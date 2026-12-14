@@ -84,10 +84,11 @@ def test_cloudflare_access_phase_does_not_require_optional_packs() -> None:
             resolve_desired_state(RawEnvInput(format_version=1, values=values))
         )
 
-    # Nothing to gate until the operator asks for OTP recipients...
-    assert "cloudflare_access" not in phases()
-    # ...and once they do, the phase must run on a stack with no optional pack at all.
-    # The LiteLLM admin hostname is an Access target by itself.
+    # ADR 0029: the Access lane is teardown-only, so the phase is ALWAYS
+    # applicable — with or without OTP emails, with or without optional packs.
+    # A converged box pays nothing (the sweep returns skipped without a
+    # single Access API call); a mid-cutover box sheds its rows.
+    assert "cloudflare_access" in phases()
     assert "cloudflare_access" in phases(CLOUDFLARE_ACCESS_OTP_EMAILS="owner@example.com")
 
 

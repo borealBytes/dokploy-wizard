@@ -21,10 +21,7 @@ from dokploy_wizard.dokploy import (
 )
 from dokploy_wizard.networking import (
     CloudflareAccessApplication,
-    CloudflareAccessIdentityProvider,
-    CloudflareAccessPolicy,
     CloudflareDnsRecord,
-    CloudflareTunnel,
 )
 from dokploy_wizard.packs.headscale import HeadscaleResourceRecord
 from dokploy_wizard.packs.seaweedfs import internal_s3_hostname
@@ -50,42 +47,14 @@ class FakeDokployBackend:
 
 @dataclass
 class FakeCloudflareBackend:
-    existing_tunnel: CloudflareTunnel | None = None
     dns_records: dict[str, CloudflareDnsRecord] = field(default_factory=dict)
-    access_provider: CloudflareAccessIdentityProvider | None = None
     access_apps: dict[str, CloudflareAccessApplication] = field(default_factory=dict)
-    access_policies: dict[str, CloudflareAccessPolicy] = field(default_factory=dict)
 
     def validate_account_access(self, account_id: str) -> None:
         del account_id
 
     def validate_zone_access(self, zone_id: str) -> None:
         del zone_id
-
-    def get_tunnel(self, account_id: str, tunnel_id: str) -> CloudflareTunnel | None:
-        del account_id
-        if self.existing_tunnel is not None and self.existing_tunnel.tunnel_id == tunnel_id:
-            return self.existing_tunnel
-        return None
-
-    def find_tunnel_by_name(self, account_id: str, tunnel_name: str) -> CloudflareTunnel | None:
-        del account_id
-        if self.existing_tunnel is not None and self.existing_tunnel.name == tunnel_name:
-            return self.existing_tunnel
-        return None
-
-    def create_tunnel(self, account_id: str, tunnel_name: str) -> CloudflareTunnel:
-        del account_id
-        self.existing_tunnel = CloudflareTunnel(tunnel_id="seaweed-tunnel", name=tunnel_name)
-        return self.existing_tunnel
-
-    def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str:
-        return f"token-{tunnel_id}"
-
-    def update_tunnel_configuration(
-        self, account_id: str, tunnel_id: str, ingress: tuple[dict[str, object], ...]
-    ) -> None:
-        del account_id, tunnel_id, ingress
 
     def ensure_always_use_https(self, zone_id: str) -> bool:
         if not hasattr(self, "always_use_https_calls"):
@@ -149,41 +118,9 @@ class FakeCloudflareBackend:
         self.dns_records[hostname] = record
         return record
 
-    def get_access_identity_provider(self, account_id: str, provider_id: str):
-        del account_id, provider_id
-        return None
-
-    def find_access_identity_provider_by_name(self, account_id: str, name: str):
-        del account_id, name
-        return None
-
-    def create_access_identity_provider(self, account_id: str, name: str):
-        raise AssertionError("SeaweedFS should not create Cloudflare Access resources")
-
-    def get_access_application(self, account_id: str, app_id: str):
-        del account_id, app_id
-        return None
-
     def find_access_application_by_domain(self, account_id: str, domain: str):
         del account_id, domain
         return None
-
-    def create_access_application(
-        self, account_id: str, *, name: str, domain: str, allowed_identity_provider_ids
-    ):
-        raise AssertionError("SeaweedFS should not create Cloudflare Access apps")
-
-    def get_access_policy(self, account_id: str, app_id: str, policy_id: str):
-        del account_id, app_id, policy_id
-        return None
-
-    def find_access_policy_by_name(self, account_id: str, app_id: str, name: str):
-        del account_id, app_id, name
-        return None
-
-    def create_access_policy(self, account_id: str, *, app_id: str, name: str, emails):
-        raise AssertionError("SeaweedFS should not create Cloudflare Access policies")
-
 
 @dataclass
 class FakeSharedCoreBackend:
@@ -375,7 +312,7 @@ def test_install_reconciles_seaweedfs_pack_via_dokploy_backend(
             values={
                 "STACK_NAME": "seaweedfs-stack",
                 "ROOT_DOMAIN": "example.com",
-               "VPS_HOST": "203.0.113.9",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_SEAWEEDFS": "true",
                 "SEAWEEDFS_ACCESS_KEY": "seaweed-access",
                 "SEAWEEDFS_SECRET_KEY": "seaweed-secret",
@@ -397,7 +334,7 @@ def test_install_reconciles_seaweedfs_pack_via_dokploy_backend(
             values={
                 "STACK_NAME": "seaweedfs-stack",
                 "ROOT_DOMAIN": "example.com",
-               "VPS_HOST": "203.0.113.9",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_SEAWEEDFS": "true",
                 # Casdoor is default-on shared core (ADR 0020); this test is
                 # about the SeaweedFS pack lane, so keep the IdP out of the box.

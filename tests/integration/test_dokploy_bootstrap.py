@@ -25,11 +25,7 @@ from dokploy_wizard.dokploy import seaweedfs as seaweedfs_module
 from dokploy_wizard.dokploy import shared_core as shared_core_module
 from dokploy_wizard.networking import (
     CloudflareAccessApplication,
-    CloudflareAccessIdentityProvider,
-    CloudflareAccessPolicy,
-    CloudflareCertificatePack,
     CloudflareDnsRecord,
-    CloudflareTunnel,
 )
 from dokploy_wizard.packs.docuseal import DocuSealBootstrapState
 from dokploy_wizard.packs.headscale import HeadscaleResourceRecord
@@ -76,44 +72,16 @@ class FakeDokployBackend:
 
 @dataclass
 class FakeCloudflareBackend:
-    existing_tunnel: CloudflareTunnel | None = None
     dns_records: dict[str, CloudflareDnsRecord] | None = None
-    certificate_packs: dict[str, CloudflareCertificatePack] = field(default_factory=dict)
     ordered_certificate_hosts: list[tuple[str, ...]] = field(default_factory=list)
-    create_tunnel_calls: int = 0
     create_dns_calls: int = 0
-    access_provider: CloudflareAccessIdentityProvider | None = None
     access_apps: dict[str, CloudflareAccessApplication] = field(default_factory=dict)
-    access_policies: dict[str, CloudflareAccessPolicy] = field(default_factory=dict)
 
     def validate_account_access(self, account_id: str) -> None:
         return None
 
     def validate_zone_access(self, zone_id: str) -> None:
         return None
-
-    def get_tunnel(self, account_id: str, tunnel_id: str) -> CloudflareTunnel | None:
-        if self.existing_tunnel is not None and self.existing_tunnel.tunnel_id == tunnel_id:
-            return self.existing_tunnel
-        return None
-
-    def find_tunnel_by_name(self, account_id: str, tunnel_name: str) -> CloudflareTunnel | None:
-        if self.existing_tunnel is not None and self.existing_tunnel.name == tunnel_name:
-            return self.existing_tunnel
-        return None
-
-    def create_tunnel(self, account_id: str, tunnel_name: str) -> CloudflareTunnel:
-        self.create_tunnel_calls += 1
-        self.existing_tunnel = CloudflareTunnel(tunnel_id="bootstrap-tunnel", name=tunnel_name)
-        return self.existing_tunnel
-
-    def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str:
-        return f"token-{tunnel_id}"
-
-    def update_tunnel_configuration(
-        self, account_id: str, tunnel_id: str, ingress: tuple[dict[str, object], ...]
-    ) -> None:
-        del account_id, tunnel_id, ingress
 
     def list_dns_records(
         self,
@@ -182,116 +150,11 @@ class FakeCloudflareBackend:
         self.always_use_https_calls.append(zone_id)
         return False
 
-    def list_certificate_packs(self, zone_id: str) -> tuple[CloudflareCertificatePack, ...]:
-        del zone_id
-        return tuple(self.certificate_packs.values())
-
-    def order_advanced_certificate_pack(
-        self, zone_id: str, *, hosts: tuple[str, ...]
-    ) -> CloudflareCertificatePack:
-        del zone_id
-        self.ordered_certificate_hosts.append(hosts)
-        pack = CloudflareCertificatePack(
-            pack_id=f"cert-{hosts[-1]}",
-            pack_type="advanced",
-            status="active",
-            hosts=hosts,
-        )
-        self.certificate_packs[hosts[-1]] = pack
-        return pack
-
-    def get_access_identity_provider(
-        self, account_id: str, provider_id: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        del account_id
-        if self.access_provider is not None and self.access_provider.provider_id == provider_id:
-            return self.access_provider
-        return None
-
-    def find_access_identity_provider_by_name(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        del account_id
-        if self.access_provider is not None and self.access_provider.name == name:
-            return self.access_provider
-        return None
-
-    def create_access_identity_provider(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider:
-        del account_id
-        self.access_provider = CloudflareAccessIdentityProvider(
-            provider_id="otp-provider-1",
-            name=name,
-            provider_type="onetimepin",
-        )
-        return self.access_provider
-
-    def get_access_application(
-        self, account_id: str, app_id: str
-    ) -> CloudflareAccessApplication | None:
-        del account_id
-        return next((item for item in self.access_apps.values() if item.app_id == app_id), None)
-
     def find_access_application_by_domain(
         self, account_id: str, domain: str
     ) -> CloudflareAccessApplication | None:
         del account_id
         return self.access_apps.get(domain)
-
-    def create_access_application(
-        self,
-        account_id: str,
-        *,
-        name: str,
-        domain: str,
-        allowed_identity_provider_ids: tuple[str, ...],
-    ) -> CloudflareAccessApplication:
-        del account_id
-        app = CloudflareAccessApplication(
-            app_id=f"app-{domain}",
-            name=name,
-            domain=domain,
-            app_type="self_hosted",
-            allowed_identity_provider_ids=allowed_identity_provider_ids,
-        )
-        self.access_apps[domain] = app
-        return app
-
-    def get_access_policy(
-        self, account_id: str, app_id: str, policy_id: str
-    ) -> CloudflareAccessPolicy | None:
-        del account_id, policy_id
-        return self.access_policies.get(app_id)
-
-    def find_access_policy_by_name(
-        self, account_id: str, app_id: str, name: str
-    ) -> CloudflareAccessPolicy | None:
-        del account_id
-        policy = self.access_policies.get(app_id)
-        if policy is not None and policy.name == name:
-            return policy
-        return None
-
-    def create_access_policy(
-        self,
-        account_id: str,
-        *,
-        app_id: str,
-        name: str,
-        emails: tuple[str, ...],
-    ) -> CloudflareAccessPolicy:
-        del account_id
-        policy = CloudflareAccessPolicy(
-            policy_id=f"policy-{app_id}",
-            app_id=app_id,
-            name=name,
-            decision="allow",
-            emails=emails,
-        )
-        self.access_policies[app_id] = policy
-        return policy
-
 
 @dataclass
 class FakeHeadscaleBackend:
@@ -364,9 +227,7 @@ def _auth_email_only_raw_env() -> RawEnvInput:
 def test_install_dry_run_produces_plan_without_writing_state(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     backend = FakeDokployBackend(healthy_before_install=False, healthy_after_install=False)
-    networking_backend = FakeCloudflareBackend(
-        existing_tunnel=CloudflareTunnel(tunnel_id="bootstrap-tunnel", name="wizard-stack-tunnel")
-    )
+    networking_backend = FakeCloudflareBackend()
 
     summary = run_install_flow(
         env_file=FIXTURES_DIR / "cloudflare-valid.env",
@@ -412,9 +273,13 @@ def test_install_non_dry_run_persists_scaffold_and_marks_bootstrap_steps(tmp_pat
         "networking",
         "shared_core",
         "headscale",
+        # ADR 0029: the teardown-only Access phase is always applicable and
+        # always LAST.
+        "cloudflare_access",
     )
-    # 8 stack resources plus the LiteLLM admin and Casdoor hostnames' DNS records.
-    assert len(loaded_state.ownership_ledger.resources) == 10
+    # 7 stack resources plus the LiteLLM admin and Casdoor hostnames' DNS
+    # records. ADR 0029: the Cloudflare Tunnel row is gone from the ledger.
+    assert len(loaded_state.ownership_ledger.resources) == 9
     assert summary["networking"]["outcome"] == "applied"
     assert summary["shared_core"]["outcome"] == "applied"
     assert summary["headscale"]["outcome"] == "applied"
@@ -436,14 +301,13 @@ def test_install_reuses_existing_matching_state_and_detects_already_present(tmp_
         headscale_backend=headscale_backend,
     )
     second_networking_backend = FakeCloudflareBackend(
-        existing_tunnel=CloudflareTunnel(tunnel_id="bootstrap-tunnel", name="wizard-stack-tunnel"),
         dns_records={
             "dokploy.example.com": CloudflareDnsRecord(
                 record_id="dns-dokploy.example.com",
                 name="dokploy.example.com",
-                record_type="CNAME",
-                content="bootstrap-tunnel.cfargotunnel.com",
-                proxied=True,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
             "headscale.example.com": CloudflareDnsRecord(
                 record_id="dns-headscale.example.com",
@@ -457,18 +321,18 @@ def test_install_reuses_existing_matching_state_and_detects_already_present(tmp_
             "litellm.example.com": CloudflareDnsRecord(
                 record_id="dns-litellm.example.com",
                 name="litellm.example.com",
-                record_type="CNAME",
-                content="bootstrap-tunnel.cfargotunnel.com",
-                proxied=True,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
             # ADR 0020: the first pass also published the Casdoor hostname, so
             # the rerun has to see it as an existing record too.
             "auth.example.com": CloudflareDnsRecord(
                 record_id="dns-auth.example.com",
                 name="auth.example.com",
-                record_type="CNAME",
-                content="bootstrap-tunnel.cfargotunnel.com",
-                proxied=True,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
         },
     )

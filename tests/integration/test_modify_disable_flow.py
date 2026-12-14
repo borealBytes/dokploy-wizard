@@ -156,8 +156,8 @@ def test_modify_disable_matrix_deletes_runtime_and_preserves_data(tmp_path: Path
     assert loaded.ownership_ledger is not None
     # The shared_core re-run converges ADR 0020's default-on Casdoor lane, so
     # the surviving ledger now also owns the shared-casdoor service.
+    # ADR 0029: no tunnel row — the ledger is direct grey DNS plus services.
     assert {resource.resource_type for resource in loaded.ownership_ledger.resources} == {
-        "cloudflare_tunnel",
         "cloudflare_dns_record",
         "headscale_service",
         "matrix_data",
@@ -173,4 +173,5 @@ def test_modify_disable_matrix_deletes_runtime_and_preserves_data(tmp_path: Path
         "networking",
         "shared_core",
         "headscale",
+        "cloudflare_access",  # ADR 0029 teardown lane, always LAST
     )

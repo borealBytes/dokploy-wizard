@@ -83,9 +83,6 @@ def _base_install_values(**overrides: str) -> dict[str, str]:
     return values
 
 
-
-
-
 @dataclass
 class RecordingDokploySharedCoreApi:
     project_name: str | None = None
@@ -620,6 +617,7 @@ def test_no_ai_pack_install_includes_litellm(tmp_path: Path) -> None:
         "dokploy_bootstrap",
         "networking",
         "shared_core",
+        "cloudflare_access",  # ADR 0029 teardown lane, always LAST
     ]
     assert summary["shared_core"]["outcome"] == "applied"
     assert summary["shared_core"]["litellm"]["resource_name"] == "wizard-stack-shared-litellm"
@@ -635,13 +633,13 @@ def test_no_ai_pack_install_includes_litellm(tmp_path: Path) -> None:
         "dokploy_bootstrap",
         "networking",
         "shared_core",
+        "cloudflare_access",  # ADR 0029 teardown lane, always LAST
     )
     assert loaded_state.ownership_ledger is not None
     assert {
         (resource.resource_type, resource.scope)
         for resource in loaded_state.ownership_ledger.resources
     } == {
-        ("cloudflare_tunnel", "account:account-123"),
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("shared_core_litellm", "stack:wizard-stack:shared-litellm"),

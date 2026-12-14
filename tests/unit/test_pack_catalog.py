@@ -435,6 +435,9 @@ def test_full_pack_lifecycle_orders_application_packs_after_shared_core() -> Non
         "docuseal",
         "gitea",
         "coder",
+        # ADR 0029: the teardown-only Access phase is always applicable,
+        # appended LAST in PHASE_ORDER.
+        "cloudflare_access",
     )
     for application_pack in (
         "seaweedfs",

@@ -37,6 +37,7 @@ class FakeDokployApiClient:
     update_calls_by_name: dict[str, int] = field(default_factory=dict)
     deploy_calls_by_name: dict[str, int] = field(default_factory=dict)
     create_project_calls: int = 0
+    deleted_compose_ids: list[str] = field(default_factory=list)
     next_compose_number: int = 1
     _ai_providers: list[DokployAiProvider] = field(default_factory=list)
     # Monotonic so ids stay unique even after ai_provider_delete shrinks the list.
@@ -125,6 +126,9 @@ class FakeDokployApiClient:
         service_name = self.compose_names_by_id[compose_id]
         self.deploy_calls_by_name[service_name] = self.deploy_calls_by_name.get(service_name, 0) + 1
         return DokployDeployResult(success=True, compose_id=compose_id, message="queued")
+
+    def delete_compose(self, *, compose_id: str) -> None:
+        self.deleted_compose_ids.append(compose_id)
 
     def compose_id_for(self, service_name: str) -> str:
         for compose_id, name in self.compose_names_by_id.items():

@@ -76,6 +76,7 @@ def test_several_packs_can_be_selected_together(tmp_path: Path) -> None:
             (
                 "STACK_NAME=multi-pack-stack",
                 "ROOT_DOMAIN=example.com",
+                "VPS_HOST=203.0.113.9",
                 "PACKS=moodle,docuseal,matrix,coder",
                 "AI_DEFAULT_API_KEY=shared-key",
                 "AI_DEFAULT_BASE_URL=https://opencode.ai/zen/go/v1",

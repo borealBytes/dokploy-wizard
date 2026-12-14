@@ -12,12 +12,8 @@ from dokploy_wizard import cli
 from dokploy_wizard.cli import run_install_flow
 from dokploy_wizard.networking import (
     CloudflareAccessApplication,
-    CloudflareAccessIdentityProvider,
-    CloudflareAccessPolicy,
-    CloudflareCertificatePack,
     CloudflareDnsRecord,
     CloudflareError,
-    CloudflareTunnel,
 )
 from dokploy_wizard.packs.coder import CoderResourceRecord
 from dokploy_wizard.packs.headscale import HeadscaleResourceRecord
@@ -105,19 +101,11 @@ class FakeCoderBackend:
 class FakeCloudflareBackend:
     account_ok: bool = True
     zone_ok: bool = True
-    existing_tunnel: CloudflareTunnel | None = None
     dns_records: dict[str, CloudflareDnsRecord] = field(default_factory=dict)
-    certificate_packs: dict[str, CloudflareCertificatePack] = field(default_factory=dict)
-    access_provider: CloudflareAccessIdentityProvider | None = None
     access_apps: dict[str, CloudflareAccessApplication] = field(default_factory=dict)
-    access_policies: dict[str, CloudflareAccessPolicy] = field(default_factory=dict)
     deleted_access_providers: list[str] = field(default_factory=list)
-    create_tunnel_calls: int = 0
     create_dns_calls: int = 0
     ordered_certificate_hosts: list[tuple[str, ...]] = field(default_factory=list)
-    update_tunnel_configuration_calls: list[tuple[str, str, tuple[dict[str, object], ...]]] = field(
-        default_factory=list
-    )
 
     def validate_account_access(self, account_id: str) -> None:
         if not self.account_ok:
@@ -126,29 +114,6 @@ class FakeCloudflareBackend:
     def validate_zone_access(self, zone_id: str) -> None:
         if not self.zone_ok:
             raise CloudflareError("zone scope validation failed")
-
-    def get_tunnel(self, account_id: str, tunnel_id: str) -> CloudflareTunnel | None:
-        if self.existing_tunnel is not None and self.existing_tunnel.tunnel_id == tunnel_id:
-            return self.existing_tunnel
-        return None
-
-    def find_tunnel_by_name(self, account_id: str, tunnel_name: str) -> CloudflareTunnel | None:
-        if self.existing_tunnel is not None and self.existing_tunnel.name == tunnel_name:
-            return self.existing_tunnel
-        return None
-
-    def create_tunnel(self, account_id: str, tunnel_name: str) -> CloudflareTunnel:
-        self.create_tunnel_calls += 1
-        self.existing_tunnel = CloudflareTunnel(tunnel_id="tunnel-created", name=tunnel_name)
-        return self.existing_tunnel
-
-    def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str:
-        return f"token-{tunnel_id}"
-
-    def update_tunnel_configuration(
-        self, account_id: str, tunnel_id: str, ingress: tuple[dict[str, object], ...]
-    ) -> None:
-        self.update_tunnel_configuration_calls.append((account_id, tunnel_id, ingress))
 
     def list_dns_records(
         self,
@@ -211,109 +176,14 @@ class FakeCloudflareBackend:
         self.always_use_https_calls.append(zone_id)
         return False
 
-    def list_certificate_packs(self, zone_id: str) -> tuple[CloudflareCertificatePack, ...]:
-        return tuple(self.certificate_packs.values())
-
-    def order_advanced_certificate_pack(
-        self, zone_id: str, *, hosts: tuple[str, ...]
-    ) -> CloudflareCertificatePack:
-        self.ordered_certificate_hosts.append(hosts)
-        pack = CloudflareCertificatePack(
-            pack_id=f"cert-{hosts[-1]}",
-            pack_type="advanced",
-            status="active",
-            hosts=hosts,
-        )
-        self.certificate_packs[hosts[-1]] = pack
-        return pack
-
-    def get_access_identity_provider(
-        self, account_id: str, provider_id: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        if self.access_provider is not None and self.access_provider.provider_id == provider_id:
-            return self.access_provider
-        return None
-
-    def find_access_identity_provider_by_name(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        if self.access_provider is not None and self.access_provider.name == name:
-            return self.access_provider
-        return None
-
-    def create_access_identity_provider(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider:
-        self.access_provider = CloudflareAccessIdentityProvider(
-            provider_id="otp-provider-1",
-            name=name,
-            provider_type="onetimepin",
-        )
-        return self.access_provider
-
-    def get_access_application(
-        self, account_id: str, app_id: str
-    ) -> CloudflareAccessApplication | None:
-        return next((item for item in self.access_apps.values() if item.app_id == app_id), None)
-
     def find_access_application_by_domain(
         self, account_id: str, domain: str
     ) -> CloudflareAccessApplication | None:
         return self.access_apps.get(domain)
 
-    def create_access_application(
-        self,
-        account_id: str,
-        *,
-        name: str,
-        domain: str,
-        allowed_identity_provider_ids: tuple[str, ...],
-    ) -> CloudflareAccessApplication:
-        app = CloudflareAccessApplication(
-            app_id=f"app-{domain}",
-            name=name,
-            domain=domain,
-            app_type="self_hosted",
-            allowed_identity_provider_ids=allowed_identity_provider_ids,
-        )
-        self.access_apps[domain] = app
-        return app
-
-    def get_access_policy(
-        self, account_id: str, app_id: str, policy_id: str
-    ) -> CloudflareAccessPolicy | None:
-        return self.access_policies.get(app_id)
-
-    def find_access_policy_by_name(
-        self, account_id: str, app_id: str, name: str
-    ) -> CloudflareAccessPolicy | None:
-        policy = self.access_policies.get(app_id)
-        if policy is not None and policy.name == name:
-            return policy
-        return None
-
     def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None:
         del account_id
         self.deleted_access_providers.append(provider_id)
-
-    def create_access_policy(
-        self,
-        account_id: str,
-        *,
-        app_id: str,
-        name: str,
-        emails: tuple[str, ...],
-    ) -> CloudflareAccessPolicy:
-        policy = CloudflareAccessPolicy(
-            policy_id=f"policy-{app_id}",
-            app_id=app_id,
-            name=name,
-            decision="allow",
-            emails=emails,
-        )
-        self.access_policies[app_id] = policy
-        return policy
-
 
 @dataclass
 class FakeHeadscaleBackend:
@@ -351,8 +221,6 @@ class FakeHeadscaleBackend:
         return True
 
 
-
-
 def test_install_non_dry_run_reconciles_networking_and_persists_ledger(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     bootstrap_backend = FakeDokployBackend(healthy_before_install=True, healthy_after_install=True)
@@ -369,8 +237,9 @@ def test_install_non_dry_run_reconciles_networking_and_persists_ledger(tmp_path:
 
     loaded_state = load_state_dir(state_dir)
     assert summary["networking"]["outcome"] == "applied"
-    assert summary["networking"]["tunnel"]["action"] == "create"
-    assert networking_backend.create_tunnel_calls == 1
+    # ADR 0029: the first pass publishes grey A records — no tunnel is created.
+    assert all(record["proxied"] is False and record["content"] == "203.0.113.9"
+               for record in summary["networking"]["dns_records"])
     # dokploy, headscale, the LiteLLM admin hostname, and the Casdoor IdP
     # hostname (ADR 0020: auth.<ROOT_DOMAIN> ships on every ROOT_DOMAIN box).
     assert networking_backend.create_dns_calls == 4
@@ -381,13 +250,13 @@ def test_install_non_dry_run_reconciles_networking_and_persists_ledger(tmp_path:
         "networking",
         "shared_core",
         "headscale",
+        "cloudflare_access",  # ADR 0029 teardown lane, always LAST
     )
     assert loaded_state.ownership_ledger is not None
     assert {
         (resource.resource_type, resource.scope)
         for resource in loaded_state.ownership_ledger.resources
     } == {
-        ("cloudflare_tunnel", "account:account-123"),
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:headscale.example.com"),
@@ -415,28 +284,27 @@ def test_install_rerun_uses_ledger_owned_networking_resources(tmp_path: Path) ->
     )
 
     second_networking_backend = FakeCloudflareBackend(
-        existing_tunnel=CloudflareTunnel(tunnel_id="tunnel-created", name="wizard-stack-tunnel"),
+        # ADR 0029 steady state: every wizard hostname is an unproxied grey A
+        # on the box IPv4, so the rerun finds every ledger row in place.
         dns_records={
             "litellm.example.com": CloudflareDnsRecord(
                 record_id="dns-litellm.example.com",
                 name="litellm.example.com",
-                record_type="CNAME",
-                content="tunnel-created.cfargotunnel.com",
-                proxied=True,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
             "dokploy.example.com": CloudflareDnsRecord(
                 record_id="dns-dokploy.example.com",
                 name="dokploy.example.com",
-                record_type="CNAME",
-                content="tunnel-created.cfargotunnel.com",
-                proxied=True,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
             "headscale.example.com": CloudflareDnsRecord(
                 record_id="dns-headscale.example.com",
                 name="headscale.example.com",
-                # ADR 0020 direct-DNS lane: headscale's steady state is an
-                # unproxied grey A on the box IPv4 (the proxy-era CNAME
-                # retarget is pinned in test_networking_planner).
+                # ADR 0020's direct-DNS lane is now the ONLY lane.
                 record_type="A",
                 content="203.0.113.9",
                 proxied=False,
@@ -446,9 +314,9 @@ def test_install_rerun_uses_ledger_owned_networking_resources(tmp_path: Path) ->
             "auth.example.com": CloudflareDnsRecord(
                 record_id="dns-auth.example.com",
                 name="auth.example.com",
-                record_type="CNAME",
-                content="tunnel-created.cfargotunnel.com",
-                proxied=True,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
             ),
         },
     )
@@ -463,8 +331,7 @@ def test_install_rerun_uses_ledger_owned_networking_resources(tmp_path: Path) ->
     )
 
     assert summary["networking"]["outcome"] == "already_present"
-    assert summary["networking"]["tunnel"]["action"] == "reuse_owned"
-    assert second_networking_backend.create_tunnel_calls == 0
+    assert {record["action"] for record in summary["networking"]["dns_records"]} == {"reuse_owned"}
     assert second_networking_backend.create_dns_calls == 0
 
 
@@ -476,6 +343,7 @@ def test_install_applies_access_only_for_the_litellm_admin_hostname(tmp_path: Pa
             [
                 "STACK_NAME=wizard-stack",
                 "ROOT_DOMAIN=example.com",
+                "VPS_HOST=203.0.113.9",
                 "DOKPLOY_BOOTSTRAP_MOCK_API_KEY=dokp-test-key",
                 "ENABLE_MATRIX=true",
                 "CLOUDFLARE_ACCESS_OTP_EMAILS=owner@example.com,ops@example.com",
@@ -515,12 +383,10 @@ def test_install_applies_access_only_for_the_litellm_admin_hostname(tmp_path: Pa
     )
 
     loaded_state = load_state_dir(state_dir)
-    assert summary["cloudflare_access"]["outcome"] == "applied"
-    # ADR 0020: the IdP console is gated next to the admin lane on OTP boxes.
-    assert [item["hostname"] for item in summary["cloudflare_access"]["applications"]] == [
-        "litellm.example.com",
-        "auth.example.com",
-    ]
+    # ADR 0029: even an OTP-era env converges to a retired lane — the phase
+    # sweeps, finds no wizard-owned or stale app, and reports skipped.
+    assert summary["cloudflare_access"]["outcome"] == "skipped"
+    assert summary["cloudflare_access"]["applications"] == []
     assert loaded_state.applied_state is not None
     assert loaded_state.applied_state.completed_steps == (
         "preflight",
@@ -531,11 +397,11 @@ def test_install_applies_access_only_for_the_litellm_admin_hostname(tmp_path: Pa
         "cloudflare_access",
     )
     assert loaded_state.ownership_ledger is not None
-    assert {resource.resource_type for resource in loaded_state.ownership_ledger.resources} >= {
-        "cloudflare_access_otp_provider",
-        "cloudflare_access_application",
-        "cloudflare_access_policy",
-    }
+    # The Access ledger rows leave with the lane and never come back.
+    assert not any(
+        resource.resource_type.startswith("cloudflare_access")
+        for resource in loaded_state.ownership_ledger.resources
+    )
 
 
 def test_install_keeps_pack_hostnames_out_of_access_while_public_by_dns_routing(
@@ -593,6 +459,7 @@ def test_install_keeps_pack_hostnames_out_of_access_while_public_by_dns_routing(
             [
                 "STACK_NAME=wizard-stack",
                 "ROOT_DOMAIN=example.com",
+                "VPS_HOST=203.0.113.9",
                 "DOKPLOY_BOOTSTRAP_MOCK_API_KEY=dokp-test-key",
                 "ENABLE_MATRIX=true",
                 "ENABLE_MOODLE=true",
@@ -634,16 +501,11 @@ def test_install_keeps_pack_hostnames_out_of_access_while_public_by_dns_routing(
     )
 
     dns_hostnames = [item["hostname"] for item in summary["networking"]["dns_records"]]
-    access_hostnames = [item["hostname"] for item in summary["cloudflare_access"]["applications"]]
-
     assert "moodle.example.com" in dns_hostnames
     assert "matrix.example.com" in dns_hostnames
-    # ADR 0020: Casdoor is shared-core, not a pack — its console app IS the
-    # honest new state of this lane, and the pack hosts must still stay out.
-    assert access_hostnames == ["litellm.example.com", "auth.example.com"]
-    assert "auth.example.com" in access_hostnames
-    assert "matrix.example.com" not in access_hostnames
-    assert "moodle.example.com" not in access_hostnames
+    # ADR 0029: nothing is gated — identity is Casdoor's, not Access's.
+    assert summary["cloudflare_access"]["applications"] == []
+    assert summary["cloudflare_access"]["outcome"] == "skipped"
 
 
 def test_install_includes_coder_root_and_no_fee_wildcard_dns(
@@ -656,6 +518,7 @@ def test_install_includes_coder_root_and_no_fee_wildcard_dns(
             [
                 "STACK_NAME=wizard-stack",
                 "ROOT_DOMAIN=example.com",
+                "VPS_HOST=203.0.113.9",
                 "ENABLE_CODER=true",
                 "CLOUDFLARE_API_TOKEN=token-123",
                 "CLOUDFLARE_ACCOUNT_ID=account-123",
@@ -718,165 +581,6 @@ def test_install_includes_coder_root_and_no_fee_wildcard_dns(
     assert "coder.example.com" in dns_hostnames
     assert "*.example.com" in dns_hostnames
     assert backend.ordered_certificate_hosts == []
-
-
-def test_install_orders_advanced_certificate_for_explicit_nested_coder_wildcard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env_file = tmp_path / "install.env"
-    state_dir = tmp_path / "state"
-    env_file.write_text(
-        "\n".join(
-            [
-                "STACK_NAME=wizard-stack",
-                "ROOT_DOMAIN=example.com",
-                "ENABLE_CODER=true",
-                "CODER_WILDCARD_SUBDOMAIN=*.coder",
-                "CLOUDFLARE_API_TOKEN=token-123",
-                "CLOUDFLARE_ACCOUNT_ID=account-123",
-                "CLOUDFLARE_ZONE_ID=zone-123",
-                "CLOUDFLARE_MOCK_ACCOUNT_OK=true",
-                "CLOUDFLARE_MOCK_ZONE_OK=true",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    backend = FakeCloudflareBackend()
-    monkeypatch.setattr(
-        cli,
-        "_prepare_install_host_prerequisites",
-        lambda **_: (None, None),
-    )
-    monkeypatch.setattr(
-        cli,
-        "_run_preflight_report",
-        lambda **_: PreflightReport(
-            host_facts=HostFacts(
-                distribution_id="ubuntu",
-                version_id="24.04",
-                cpu_count=8,
-                memory_gb=16,
-                disk_gb=200,
-                disk_path="/var/lib/docker",
-                docker_installed=True,
-                docker_daemon_reachable=True,
-                ports_in_use=(),
-                environment_classification="local",
-                hostname="test-host",
-            ),
-            required_profile=ResourceProfile(
-                name="Recommended",
-                minimum_vcpu=4,
-                minimum_memory_gb=8,
-                minimum_disk_gb=100,
-            ),
-            checks=(PreflightCheck(name="preflight", status="pass", detail="ok"),),
-            advisories=(),
-        ),
-    )
-    monkeypatch.setattr(cli, "_ensure_dokploy_api_auth", lambda **kwargs: kwargs["raw_env"])
-    monkeypatch.setattr(cli, "_qualify_dokploy_mutation_auth", lambda **kwargs: None)
-
-    summary = run_install_flow(
-        env_file=env_file,
-        state_dir=state_dir,
-        dry_run=False,
-        bootstrap_backend=FakeDokployBackend(True, True),
-        networking_backend=backend,
-        headscale_backend=FakeHeadscaleBackend(),
-        coder_backend=FakeCoderBackend(),
-    )
-
-    dns_hostnames = [item["hostname"] for item in summary["networking"]["dns_records"]]
-
-    assert "coder.example.com" in dns_hostnames
-    assert "*.coder.example.com" in dns_hostnames
-    assert backend.ordered_certificate_hosts == [
-        ("example.com", "coder.example.com", "*.coder.example.com")
-    ]
-
-
-def test_install_programs_tunnel_ingress_to_local_https(tmp_path: Path) -> None:
-    backend = FakeCloudflareBackend(
-        existing_tunnel=CloudflareTunnel(tunnel_id="tunnel-123", name="wizard-stack-tunnel")
-    )
-
-    summary = run_install_flow(
-        env_file=FIXTURES_DIR / "cloudflare-valid.env",
-        state_dir=tmp_path / "state",
-        dry_run=False,
-        bootstrap_backend=FakeDokployBackend(True, True),
-        networking_backend=backend,
-        headscale_backend=FakeHeadscaleBackend(),
-    )
-
-    assert summary["networking"]["connector"] is None
-    assert len(backend.update_tunnel_configuration_calls) == 1
-    account_id, tunnel_id, ingress = backend.update_tunnel_configuration_calls[0]
-    assert account_id == "account-123"
-    assert tunnel_id == "tunnel-123"
-    assert ingress[0] == {
-        "hostname": "dokploy.example.com",
-        "service": "https://localhost:443",
-        "originRequest": {"noTLSVerify": True},
-    }
-    assert ingress[-1] == {"service": "http_status:404"}
-
-
-def test_install_with_coder_wildcard_adds_catchall_tunnel_ingress(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    backend = FakeCloudflareBackend(
-        existing_tunnel=CloudflareTunnel(tunnel_id="tunnel-123", name="wizard-stack-tunnel")
-    )
-    env_file = tmp_path / "cloudflare-coder.env"
-    env_file.write_text((FIXTURES_DIR / "cloudflare-valid.env").read_text() + "\nENABLE_CODER=1\n")
-
-    monkeypatch.setattr(
-        cli,
-        "_run_preflight_report",
-        lambda **_: PreflightReport(
-            host_facts=HostFacts(
-                distribution_id="ubuntu",
-                version_id="24.04",
-                cpu_count=8,
-                memory_gb=16,
-                disk_gb=200,
-                disk_path="/var/lib/docker",
-                docker_installed=True,
-                docker_daemon_reachable=True,
-                ports_in_use=(),
-                environment_classification="local",
-                hostname="test-host",
-            ),
-            required_profile=ResourceProfile(
-                name="Recommended",
-                minimum_vcpu=4,
-                minimum_memory_gb=8,
-                minimum_disk_gb=100,
-            ),
-            checks=(PreflightCheck(name="preflight", status="pass", detail="ok"),),
-            advisories=(),
-        ),
-    )
-
-    run_install_flow(
-        env_file=env_file,
-        state_dir=tmp_path / "state",
-        dry_run=False,
-        bootstrap_backend=FakeDokployBackend(True, True),
-        networking_backend=backend,
-        headscale_backend=FakeHeadscaleBackend(),
-        coder_backend=FakeCoderBackend(),
-    )
-
-    _, _, ingress = backend.update_tunnel_configuration_calls[0]
-    assert ingress[-1] == {
-        "service": "https://localhost:443",
-        "originRequest": {"noTLSVerify": True},
-    }
-    assert {"service": "http_status:404"} not in ingress
 
 
 def test_install_fails_closed_when_zone_scope_is_wrong(tmp_path: Path) -> None:

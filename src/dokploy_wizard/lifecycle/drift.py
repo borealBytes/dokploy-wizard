@@ -14,10 +14,7 @@ from dokploy_wizard.networking import (
     reconcile_cloudflare_access,
     reconcile_networking,
 )
-from dokploy_wizard.networking.planner import (
-    _build_tunnel_ingress,
-    resolve_litellm_admin_hostname,
-)
+from dokploy_wizard.networking.planner import TUNNEL_RESOURCE_TYPE
 from dokploy_wizard.packs.coder import CoderBackend, CoderResourceRecord, reconcile_coder
 from dokploy_wizard.packs.docuseal import (
     DocuSealBackend,
@@ -197,56 +194,23 @@ def _validate_phase(
                 ownership_ledger=ownership_ledger,
                 backend=networking_backend,
             ).result
-            actions = {
-                networking_result.tunnel.action,
-                *(record.action for record in networking_result.dns_records),
-            }
-            if actions != {"reuse_owned"}:
+            actions = {record.action for record in networking_result.dns_records}
+            tunnel_rows_pending = any(
+                resource.resource_type == TUNNEL_RESOURCE_TYPE
+                for resource in ownership_ledger.resources
+            )
+            if tunnel_rows_pending or actions != {"reuse_owned"}:
+                pending = (
+                    " (tunnel-era retirement still pending)" if tunnel_rows_pending else ""
+                )
                 return DriftEntry(
                     phase=phase,
                     status="drift",
                     detail=(
-                        f"Networking expected only owned reuse, found actions {sorted(actions)}."
+                        f"Networking expected only owned reuse of the direct grey-cloud "
+                        f"DNS records, found actions {sorted(actions)}{pending}."
                     ),
                 )
-            tunnel = networking_result.tunnel
-            account_id = raw_env.values.get("CLOUDFLARE_ACCOUNT_ID")
-            if not account_id:
-                return DriftEntry(
-                    phase=phase,
-                    status="drift",
-                    detail=(
-                        "Cloudflare account id is missing, so tunnel configuration "
-                        "cannot be validated."
-                    ),
-                )
-            get_tunnel_configuration = getattr(networking_backend, "get_tunnel_configuration", None)
-            if (
-                callable(get_tunnel_configuration)
-                and raw_env.values.get("CLOUDFLARE_MOCK_ACCOUNT_OK") != "true"
-            ):
-                # Compare against the route set the planner actually pushes:
-                # that one includes the on-demand LiteLLM admin hostname, so
-                # building the expectation without it would flag permanent
-                # drift on every LiteLLM-backed box (measured live: each noop
-                # modify resumed from 'networking' forever).
-                desired_ingress = _build_tunnel_ingress(
-                    desired_state,
-                    litellm_admin_hostname=resolve_litellm_admin_hostname(
-                        raw_env=raw_env, desired_state=desired_state
-                    ),
-                )
-                live_ingress = get_tunnel_configuration(account_id, tunnel.tunnel_id)
-                if live_ingress != desired_ingress:
-                    return DriftEntry(
-                        phase=phase,
-                        status="drift",
-                        detail=(
-                            "Cloudflare tunnel ingress no longer matches the desired "
-                            "wizard configuration; "
-                            "rerun the networking phase."
-                        ),
-                    )
             return DriftEntry(
                 phase=phase, status="ok", detail="Networking ownership remains aligned."
             )
@@ -265,42 +229,17 @@ def _validate_phase(
             ).result
             if access.outcome == "skipped":
                 return DriftEntry(
-                    phase=phase, status="ok", detail="Cloudflare Access remains skipped."
+                    phase=phase, status="ok", detail="Cloudflare Access remains retired."
                 )
-            if access.outcome == "applied":
-                # ADR 0020 correction 12: on the dry-run probe 'applied' can
-                # only mean a teardown is pending — the preserved phase is
-                # not healthy and must resume (the lesson of correction 10's
-                # addendum cuts both ways).
+            # ADR 0029: the phase is teardown-only, so the dry-run probe can
+            # only report plan_out 'plan_only' when something is still coming
+            # out — a stale gate over a wizard hostname, or an OTP provider
+            # the ledger still names. The phase must resume until it is gone.
+            if access.outcome == "plan_only":
                 return DriftEntry(
                     phase=phase,
                     status="drift",
                     detail="Cloudflare Access teardown is pending; resuming the phase.",
-                )
-            actions = {
-                *([access.otp_provider.action] if access.otp_provider is not None else []),
-                *(item.action for item in access.applications),
-                *(item.action for item in access.policies),
-            }
-            if _is_repairable_legacy_cloudflare_access_gap(
-                actions=actions,
-                ownership_ledger=ownership_ledger,
-            ):
-                return DriftEntry(
-                    phase=phase,
-                    status="ok",
-                    detail=(
-                        "Cloudflare Access ownership uses the legacy no-ledger pattern; "
-                        "allowing repairable create/reuse_existing rerun for this preserved phase."
-                    ),
-                )
-            if actions != {"reuse_owned"}:
-                return DriftEntry(
-                    phase=phase,
-                    status="drift",
-                    detail=(
-                        f"Cloudflare Access expected owned reuse, found actions {sorted(actions)}."
-                    ),
                 )
             return DriftEntry(
                 phase=phase,
@@ -718,13 +657,3 @@ def _validate_phase(
         return DriftEntry(phase=phase, status="drift", detail=str(error))
     return DriftEntry(phase=phase, status="ok", detail=f"Phase '{phase}' validated.")
 
-
-def _is_repairable_legacy_cloudflare_access_gap(
-    *, actions: set[str], ownership_ledger: OwnershipLedger
-) -> bool:
-    if actions != {"create", "reuse_existing"}:
-        return False
-    return not any(
-        resource.resource_type.startswith("cloudflare_access_")
-        for resource in ownership_ledger.resources
-    )

@@ -156,7 +156,7 @@ def test_traefik_filter_matches_v3_json_fields() -> None:
 
 def test_logrotate_reopens_traefik_via_sigusr1() -> None:
     rendered = render_logrotate_traefik()
-    assert "/var/log/dokploy-wizard/traefik-access.log" in rendered
+    assert "/etc/dokploy/traefik/dynamic/wizard-access.log" in rendered
     assert "kill -USR1" in rendered
     # the Go template must ship literal (the rollout caught an escaped twin)
     assert "'{{.State.Pid}}'" in rendered

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import base64
 import json
-import secrets
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -13,7 +11,6 @@ from urllib import error, parse, request
 from dokploy_wizard.state import RawEnvInput, StateValidationError
 
 API_BASE_URL = "https://api.cloudflare.com/client/v4"
-
 
 class CloudflareError(RuntimeError):
     """Raised when Cloudflare credential validation or reconciliation fails."""
@@ -29,21 +26,14 @@ class CloudflareError(RuntimeError):
 _TUNNEL_DELETE_ATTEMPTS = 10
 _TUNNEL_DELETE_BACKOFF_SECONDS = 30.0
 
-
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
-
 
 def _is_active_connections_error(text: str) -> bool:
     """Cloudflare's 1022: the tunnel still reports live cloudflared connections."""
     normalized = text.replace(" ", "")
     return '"code":1022' in normalized or "activeconnections" in normalized.lower()
 
-
-@dataclass(frozen=True)
-class CloudflareTunnel:
-    tunnel_id: str
-    name: str
 
 
 @dataclass(frozen=True)
@@ -55,19 +45,6 @@ class CloudflareDnsRecord:
     proxied: bool
 
 
-@dataclass(frozen=True)
-class CloudflareCertificatePack:
-    pack_id: str
-    pack_type: str
-    status: str
-    hosts: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class CloudflareAccessIdentityProvider:
-    provider_id: str
-    name: str
-    provider_type: str
 
 
 @dataclass(frozen=True)
@@ -78,38 +55,12 @@ class CloudflareAccessApplication:
     app_type: str
     allowed_identity_provider_ids: tuple[str, ...]
 
-
-@dataclass(frozen=True)
-class CloudflareAccessPolicy:
-    policy_id: str
-    app_id: str
-    name: str
-    decision: str
-    emails: tuple[str, ...]
-
-
 class CloudflareBackend(Protocol):
     def validate_account_access(self, account_id: str) -> None: ...
 
     def resolve_zone_id(self, account_id: str, zone_name: str) -> str | None: ...
 
     def validate_zone_access(self, zone_id: str) -> None: ...
-
-    def get_tunnel(self, account_id: str, tunnel_id: str) -> CloudflareTunnel | None: ...
-
-    def find_tunnel_by_name(self, account_id: str, tunnel_name: str) -> CloudflareTunnel | None: ...
-
-    def create_tunnel(self, account_id: str, tunnel_name: str) -> CloudflareTunnel: ...
-
-    def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str: ...
-
-    def get_tunnel_configuration(
-        self, account_id: str, tunnel_id: str
-    ) -> tuple[dict[str, object], ...]: ...
-
-    def update_tunnel_configuration(
-        self, account_id: str, tunnel_id: str, ingress: tuple[dict[str, object], ...]
-    ) -> None: ...
 
     def delete_tunnel(self, account_id: str, tunnel_id: str) -> None: ...
 
@@ -145,64 +96,15 @@ class CloudflareBackend(Protocol):
 
     def delete_dns_record(self, zone_id: str, *, record_id: str) -> None: ...
 
-    def list_certificate_packs(self, zone_id: str) -> tuple[CloudflareCertificatePack, ...]: ...
-
-    def order_advanced_certificate_pack(
-        self, zone_id: str, *, hosts: tuple[str, ...]
-    ) -> CloudflareCertificatePack: ...
-
-    def get_access_identity_provider(
-        self, account_id: str, provider_id: str
-    ) -> CloudflareAccessIdentityProvider | None: ...
-
-    def find_access_identity_provider_by_name(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider | None: ...
-
-    def create_access_identity_provider(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider: ...
-
-    def get_access_application(
-        self, account_id: str, app_id: str
-    ) -> CloudflareAccessApplication | None: ...
-
     def find_access_application_by_domain(
         self, account_id: str, domain: str
     ) -> CloudflareAccessApplication | None: ...
-
-    def create_access_application(
-        self,
-        account_id: str,
-        *,
-        name: str,
-        domain: str,
-        allowed_identity_provider_ids: tuple[str, ...],
-    ) -> CloudflareAccessApplication: ...
-
-    def get_access_policy(
-        self, account_id: str, app_id: str, policy_id: str
-    ) -> CloudflareAccessPolicy | None: ...
-
-    def find_access_policy_by_name(
-        self, account_id: str, app_id: str, name: str
-    ) -> CloudflareAccessPolicy | None: ...
-
-    def create_access_policy(
-        self,
-        account_id: str,
-        *,
-        app_id: str,
-        name: str,
-        emails: tuple[str, ...],
-    ) -> CloudflareAccessPolicy: ...
 
     def delete_access_application(self, account_id: str, app_id: str) -> None: ...
 
     def delete_access_policy(self, account_id: str, app_id: str, policy_id: str) -> None: ...
 
     def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None: ...
-
 
 class CloudflareApiBackend:
     """Default Cloudflare backend using live API calls or env-driven fixtures."""
@@ -214,13 +116,16 @@ class CloudflareApiBackend:
         self._mock_account_ok = _optional_bool(values, "CLOUDFLARE_MOCK_ACCOUNT_OK")
         self._mock_zone_ok = _optional_bool(values, "CLOUDFLARE_MOCK_ZONE_OK")
         self._mock_existing_tunnel_id = values.get("CLOUDFLARE_MOCK_EXISTING_TUNNEL_ID")
+        # The mock zone answers with direct grey A records on this address;
+        # fixtures that predate ADR 0029 name the tunnel id they no longer use.
+        self._mock_vps_host = values.get("VPS_HOST", "203.0.113.9")
         self._mock_existing_hostnames = {
             item.strip().lower()
             for item in values.get("CLOUDFLARE_MOCK_EXISTING_HOSTNAMES", "").split(",")
             if item.strip() != ""
         }
         self._mock_access_app_ids: dict[str, str] = {}
-        self._mock_access_policies: dict[str, CloudflareAccessPolicy] = {}
+        self._mock_access_policies: dict[str, Any] = {}
         self._mock_deleted_dns_hostnames: set[str] = set()
 
     def validate_account_access(self, account_id: str) -> None:
@@ -277,111 +182,6 @@ class CloudflareApiBackend:
             raise CloudflareError("Cloudflare zone payload is missing a valid id.")
         return zone_id
 
-    def get_tunnel(self, account_id: str, tunnel_id: str) -> CloudflareTunnel | None:
-        if self._mock_account_ok is not None:
-            expected_tunnel_id = self._mock_existing_tunnel_id or _mock_tunnel_id(
-                self._mock_tunnel_name
-            )
-            if expected_tunnel_id == tunnel_id:
-                return CloudflareTunnel(tunnel_id=tunnel_id, name=self._mock_tunnel_name)
-            return None
-
-        try:
-            payload = self._request_json(
-                method="GET",
-                path=f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}",
-            )
-        except CloudflareError as error_value:
-            if "HTTP 404" in str(error_value):
-                return None
-            raise
-        return _parse_tunnel(payload)
-
-    def find_tunnel_by_name(self, account_id: str, tunnel_name: str) -> CloudflareTunnel | None:
-        if self._mock_account_ok is not None:
-            if self._mock_existing_tunnel_id is None:
-                return None
-            return CloudflareTunnel(tunnel_id=self._mock_existing_tunnel_id, name=tunnel_name)
-
-        payload = self._request_json(
-            method="GET",
-            path=f"/accounts/{account_id}/cfd_tunnel",
-            params={"is_deleted": "false", "per_page": "100"},
-        )
-        tunnels = payload.get("result")
-        if not isinstance(tunnels, list):
-            raise CloudflareError("Cloudflare returned an invalid tunnel list response.")
-        for item in tunnels:
-            if isinstance(item, dict) and item.get("name") == tunnel_name:
-                return _parse_tunnel(item)
-        return None
-
-    def create_tunnel(self, account_id: str, tunnel_name: str) -> CloudflareTunnel:
-        if self._mock_account_ok is not None:
-            tunnel_id = self._mock_existing_tunnel_id or _mock_tunnel_id(tunnel_name)
-            return CloudflareTunnel(tunnel_id=tunnel_id, name=tunnel_name)
-
-        payload = self._request_json(
-            method="POST",
-            path=f"/accounts/{account_id}/cfd_tunnel",
-            body={
-                "config_src": "cloudflare",
-                "name": tunnel_name,
-                "tunnel_secret": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
-            },
-        )
-        return _parse_tunnel(payload)
-
-    def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str:
-        if self._mock_account_ok is not None:
-            return f"mock-token-{tunnel_id}"
-
-        payload = self._request_json(
-            method="GET",
-            path=f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}/token",
-        )
-        result = payload.get("result")
-        if not isinstance(result, str) or result == "":
-            raise CloudflareError("Cloudflare returned an invalid tunnel token response.")
-        return result
-
-    def get_tunnel_configuration(
-        self, account_id: str, tunnel_id: str
-    ) -> tuple[dict[str, object], ...]:
-        if self._mock_account_ok is not None:
-            return ()
-        payload = self._request_json(
-            method="GET",
-            path=f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations",
-        )
-        result = payload.get("result")
-        if not isinstance(result, dict):
-            raise CloudflareError(
-                "Cloudflare tunnel configuration response must include a result object."
-            )
-        config = result.get("config")
-        if not isinstance(config, dict):
-            raise CloudflareError(
-                "Cloudflare tunnel configuration response must include a config object."
-            )
-        ingress = config.get("ingress")
-        if not isinstance(ingress, list):
-            raise CloudflareError(
-                "Cloudflare tunnel configuration response must include an ingress list."
-            )
-        return tuple(item for item in ingress if isinstance(item, dict))
-
-    def update_tunnel_configuration(
-        self, account_id: str, tunnel_id: str, ingress: tuple[dict[str, object], ...]
-    ) -> None:
-        if self._mock_account_ok is not None:
-            return
-        self._request_json(
-            method="PUT",
-            path=f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations",
-            body={"config": {"ingress": list(ingress)}},
-        )
-
     def list_dns_records(
         self,
         zone_id: str,
@@ -395,20 +195,21 @@ class CloudflareApiBackend:
                 return ()
             if hostname.lower() not in self._mock_existing_hostnames and content is None:
                 return ()
-            target = content or (
-                f"{self._mock_existing_tunnel_id or _mock_tunnel_id(self._mock_tunnel_name)}"
-                ".cfargotunnel.com"
+            # ADR 0029 mock zone shape: wizard hostnames exist as unproxied
+            # grey A records on VPS_HOST — the steady state the direct planner
+            # must be able to converge against in tests.
+            if record_type is not None and record_type != "A":
+                return ()
+            grey = CloudflareDnsRecord(
+                record_id=_mock_dns_record_id(hostname),
+                name=hostname.lower(),
+                record_type="A",
+                content=self._mock_vps_host,
+                proxied=False,
             )
-            resolved_record_type = record_type or "CNAME"
-            return (
-                CloudflareDnsRecord(
-                    record_id=_mock_dns_record_id(hostname),
-                    name=hostname.lower(),
-                    record_type=resolved_record_type,
-                    content=target,
-                    proxied=True,
-                ),
-            )
+            if content is not None and grey.content != content:
+                return ()
+            return (grey,)
 
         params = {"name.exact": hostname, "per_page": "100"}
         if record_type is not None:
@@ -511,146 +312,6 @@ class CloudflareApiBackend:
                 return
             raise
 
-    def list_certificate_packs(self, zone_id: str) -> tuple[CloudflareCertificatePack, ...]:
-        if self._mock_zone_ok is not None:
-            return ()
-
-        payload = self._request_json(
-            method="GET",
-            path=f"/zones/{zone_id}/ssl/certificate_packs",
-            params={"status": "all"},
-        )
-        packs_payload = payload.get("result")
-        if not isinstance(packs_payload, list):
-            raise CloudflareError("Cloudflare returned an invalid certificate pack list.")
-        packs: list[CloudflareCertificatePack] = []
-        for item in packs_payload:
-            if not isinstance(item, dict):
-                raise CloudflareError("Cloudflare returned a malformed certificate pack entry.")
-            packs.append(_parse_certificate_pack(item))
-        return tuple(packs)
-
-    def order_advanced_certificate_pack(
-        self, zone_id: str, *, hosts: tuple[str, ...]
-    ) -> CloudflareCertificatePack:
-        if self._mock_zone_ok is not None:
-            return CloudflareCertificatePack(
-                pack_id=_mock_certificate_pack_id(hosts[-1]),
-                pack_type="advanced",
-                status="active",
-                hosts=hosts,
-            )
-
-        payload = self._request_json(
-            method="POST",
-            path=f"/zones/{zone_id}/ssl/certificate_packs/order",
-            body={
-                "certificate_authority": "lets_encrypt",
-                "hosts": list(hosts),
-                "type": "advanced",
-                "validation_method": "txt",
-                "validity_days": 14,
-            },
-        )
-        return _parse_certificate_pack(payload)
-
-    def get_access_identity_provider(
-        self, account_id: str, provider_id: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        if self._mock_account_ok is not None:
-            expected_id = _mock_access_provider_id()
-            if provider_id != expected_id:
-                return None
-            return CloudflareAccessIdentityProvider(
-                provider_id=provider_id,
-                name="One-time PIN login",
-                provider_type="onetimepin",
-            )
-        try:
-            payload = self._request_json(
-                method="GET",
-                path=f"/accounts/{account_id}/access/identity_providers/{provider_id}",
-            )
-        except CloudflareError as error_value:
-            if "HTTP 404" in str(error_value):
-                return None
-            raise
-        return _parse_access_identity_provider(payload)
-
-    def find_access_identity_provider_by_name(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        if self._mock_account_ok is not None:
-            return CloudflareAccessIdentityProvider(
-                provider_id=_mock_access_provider_id(),
-                name=name,
-                provider_type="onetimepin",
-            )
-        payload = self._request_json(
-            method="GET",
-            path=f"/accounts/{account_id}/access/identity_providers",
-        )
-        providers = payload.get("result")
-        if not isinstance(providers, list):
-            raise CloudflareError("Cloudflare returned an invalid Access identity-provider list.")
-        unnamed_otp: CloudflareAccessIdentityProvider | None = None
-        for item in providers:
-            provider = _parse_access_identity_provider(item)
-            if provider.provider_type != "onetimepin":
-                continue
-            if provider.name == name:
-                return provider
-            if provider.name == "" and unnamed_otp is None:
-                unnamed_otp = provider
-        # Cloudflare creates one unnamed One-time PIN provider per account and it cannot
-        # be deleted, so it is the OTP login method whether or not it carries the name
-        # this wizard would have given it. Returning it stops the next step from adding a
-        # second OTP provider to the same account.
-        return unnamed_otp
-
-    def create_access_identity_provider(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider:
-        if self._mock_account_ok is not None:
-            return CloudflareAccessIdentityProvider(
-                provider_id=_mock_access_provider_id(),
-                name=name,
-                provider_type="onetimepin",
-            )
-        payload = self._request_json(
-            method="POST",
-            path=f"/accounts/{account_id}/access/identity_providers",
-            body={"name": name, "type": "onetimepin", "config": {}},
-        )
-        return _parse_access_identity_provider(payload)
-
-    def get_access_application(
-        self, account_id: str, app_id: str
-    ) -> CloudflareAccessApplication | None:
-        if self._mock_account_ok is not None:
-            domain = next(
-                (host for host, rid in self._mock_access_app_ids.items() if rid == app_id), None
-            )
-            if domain is None:
-                return None
-            return CloudflareAccessApplication(
-                app_id=app_id,
-                name=f"{domain} protected",
-                domain=domain,
-                app_type="self_hosted",
-                allowed_identity_provider_ids=(_mock_access_provider_id(),),
-            )
-        try:
-            payload = self._request_json(
-                method="GET",
-                path=f"/accounts/{account_id}/access/apps/{app_id}",
-            )
-        except CloudflareError as error_value:
-            if "HTTP 404" in str(error_value):
-                return None
-            raise
-        return _parse_access_application(payload)
-
     def find_access_application_by_domain(
         self, account_id: str, domain: str
     ) -> CloudflareAccessApplication | None:
@@ -674,105 +335,6 @@ class CloudflareApiBackend:
             if app.domain == domain and app.app_type == "self_hosted":
                 return app
         return None
-
-    def create_access_application(
-        self,
-        account_id: str,
-        *,
-        name: str,
-        domain: str,
-        allowed_identity_provider_ids: tuple[str, ...],
-    ) -> CloudflareAccessApplication:
-        if self._mock_account_ok is not None:
-            app_id = _mock_access_app_id(domain)
-            self._mock_access_app_ids[domain] = app_id
-            return CloudflareAccessApplication(
-                app_id=app_id,
-                name=name,
-                domain=domain,
-                app_type="self_hosted",
-                allowed_identity_provider_ids=allowed_identity_provider_ids,
-            )
-        payload = self._request_json(
-            method="POST",
-            path=f"/accounts/{account_id}/access/apps",
-            body={
-                "name": name,
-                "domain": domain,
-                "type": "self_hosted",
-                "allowed_idps": list(allowed_identity_provider_ids),
-            },
-        )
-        return _parse_access_application(payload)
-
-    def get_access_policy(
-        self, account_id: str, app_id: str, policy_id: str
-    ) -> CloudflareAccessPolicy | None:
-        if self._mock_account_ok is not None:
-            policy = self._mock_access_policies.get(app_id)
-            if policy is None or policy.policy_id != policy_id:
-                return None
-            return policy
-        try:
-            payload = self._request_json(
-                method="GET",
-                path=f"/accounts/{account_id}/access/apps/{app_id}/policies/{policy_id}",
-            )
-        except CloudflareError as error_value:
-            if "HTTP 404" in str(error_value):
-                return None
-            raise
-        return _parse_access_policy(payload, app_id=app_id)
-
-    def find_access_policy_by_name(
-        self, account_id: str, app_id: str, name: str
-    ) -> CloudflareAccessPolicy | None:
-        if self._mock_account_ok is not None:
-            policy = self._mock_access_policies.get(app_id)
-            if policy is not None and policy.name == name:
-                return policy
-            return None
-        payload = self._request_json(
-            method="GET",
-            path=f"/accounts/{account_id}/access/apps/{app_id}/policies",
-        )
-        policies = payload.get("result")
-        if not isinstance(policies, list):
-            raise CloudflareError("Cloudflare returned an invalid Access policy list.")
-        for item in policies:
-            policy = _parse_access_policy(item, app_id=app_id)
-            if policy.name == name and policy.decision == "allow":
-                return policy
-        return None
-
-    def create_access_policy(
-        self,
-        account_id: str,
-        *,
-        app_id: str,
-        name: str,
-        emails: tuple[str, ...],
-    ) -> CloudflareAccessPolicy:
-        if self._mock_account_ok is not None:
-            policy = CloudflareAccessPolicy(
-                policy_id=_mock_access_policy_id(app_id),
-                app_id=app_id,
-                name=name,
-                decision="allow",
-                emails=emails,
-            )
-            self._mock_access_policies[app_id] = policy
-            return policy
-        payload = self._request_json(
-            method="POST",
-            path=f"/accounts/{account_id}/access/apps/{app_id}/policies",
-            body={
-                "name": name,
-                "decision": "allow",
-                "include": [{"email": {"email": email}} for email in emails],
-            },
-        )
-        return _parse_access_policy(payload, app_id=app_id)
 
     def delete_tunnel(self, account_id: str, tunnel_id: str) -> None:
         if self._mock_account_ok is not None:
@@ -899,20 +461,6 @@ class CloudflareApiBackend:
             raise CloudflareError("Cloudflare API reported an unsuccessful response.")
         return payload
 
-
-def _parse_tunnel(payload: dict[str, Any]) -> CloudflareTunnel:
-    result = payload.get("result", payload)
-    if not isinstance(result, dict):
-        raise CloudflareError("Cloudflare returned an invalid tunnel payload.")
-    tunnel_id = result.get("id")
-    name = result.get("name")
-    if not isinstance(tunnel_id, str) or tunnel_id == "":
-        raise CloudflareError("Cloudflare tunnel payload is missing a valid id.")
-    if not isinstance(name, str) or name == "":
-        raise CloudflareError("Cloudflare tunnel payload is missing a valid name.")
-    return CloudflareTunnel(tunnel_id=tunnel_id, name=name)
-
-
 def _parse_dns_record(payload: dict[str, Any]) -> CloudflareDnsRecord:
     result = payload.get("result", payload)
     if not isinstance(result, dict):
@@ -939,60 +487,6 @@ def _parse_dns_record(payload: dict[str, Any]) -> CloudflareDnsRecord:
         content=content,
         proxied=proxied,
     )
-
-
-def _parse_certificate_pack(payload: dict[str, Any]) -> CloudflareCertificatePack:
-    result = payload.get("result", payload)
-    if not isinstance(result, dict):
-        raise CloudflareError("Cloudflare returned an invalid certificate pack payload.")
-    pack_id = result.get("id")
-    pack_type = result.get("type")
-    status = result.get("status")
-    hosts = result.get("hosts")
-    if not isinstance(pack_id, str) or pack_id == "":
-        raise CloudflareError("Cloudflare certificate pack payload is missing a valid id.")
-    if not isinstance(pack_type, str) or pack_type == "":
-        raise CloudflareError("Cloudflare certificate pack payload is missing a valid type.")
-    if not isinstance(status, str) or status == "":
-        raise CloudflareError("Cloudflare certificate pack payload is missing a valid status.")
-    if not isinstance(hosts, list) or not all(isinstance(item, str) and item for item in hosts):
-        raise CloudflareError("Cloudflare certificate pack payload is missing valid hosts.")
-    return CloudflareCertificatePack(
-        pack_id=pack_id,
-        pack_type=pack_type,
-        status=status,
-        hosts=tuple(hosts),
-    )
-
-
-def _parse_access_identity_provider(payload: dict[str, Any]) -> CloudflareAccessIdentityProvider:
-    result = payload.get("result", payload)
-    if not isinstance(result, dict):
-        raise CloudflareError("Cloudflare returned an invalid Access identity-provider payload.")
-    provider_id = result.get("id")
-    name = result.get("name")
-    provider_type = result.get("type")
-    if not isinstance(provider_id, str) or provider_id == "":
-        raise CloudflareError("Cloudflare Access identity provider payload is missing a valid id.")
-    if name is None:
-        name = ""
-    if not isinstance(name, str):
-        # An empty name is not a malformed payload: Cloudflare ships every account with
-        # one unnamed One-time PIN provider, and refusing to read it failed the whole
-        # Access phase on a real account the wizard had never touched.
-        raise CloudflareError(
-            "Cloudflare Access identity provider payload is missing a valid name."
-        )
-    if not isinstance(provider_type, str) or provider_type == "":
-        raise CloudflareError(
-            "Cloudflare Access identity provider payload is missing a valid type."
-        )
-    return CloudflareAccessIdentityProvider(
-        provider_id=provider_id,
-        name=name,
-        provider_type=provider_type,
-    )
-
 
 def _parse_access_application(payload: dict[str, Any]) -> CloudflareAccessApplication:
     result = payload.get("result", payload)
@@ -1023,45 +517,6 @@ def _parse_access_application(payload: dict[str, Any]) -> CloudflareAccessApplic
         ),
     )
 
-
-def _parse_access_policy(
-    payload: dict[str, Any], *, app_id: str | None = None
-) -> CloudflareAccessPolicy:
-    result = payload.get("result", payload)
-    if not isinstance(result, dict):
-        raise CloudflareError("Cloudflare returned an invalid Access policy payload.")
-    policy_id = result.get("id")
-    resolved_app_id = result.get("app_id") or result.get("appId") or app_id
-    name = result.get("name")
-    decision = result.get("decision")
-    include = result.get("include", ())
-    if not isinstance(policy_id, str) or policy_id == "":
-        raise CloudflareError("Cloudflare Access policy payload is missing a valid id.")
-    if not isinstance(resolved_app_id, str) or resolved_app_id == "":
-        raise CloudflareError("Cloudflare Access policy payload is missing a valid app id.")
-    if not isinstance(name, str) or name == "":
-        raise CloudflareError("Cloudflare Access policy payload is missing a valid name.")
-    if not isinstance(decision, str) or decision == "":
-        raise CloudflareError("Cloudflare Access policy payload is missing a valid decision.")
-    emails: list[str] = []
-    if isinstance(include, list):
-        for item in include:
-            if not isinstance(item, dict):
-                continue
-            email_rule = item.get("email")
-            if isinstance(email_rule, dict):
-                email = email_rule.get("email")
-                if isinstance(email, str) and email != "":
-                    emails.append(email.lower())
-    return CloudflareAccessPolicy(
-        policy_id=policy_id,
-        app_id=resolved_app_id,
-        name=name,
-        decision=decision,
-        emails=tuple(sorted(set(emails))),
-    )
-
-
 def _optional_bool(values: dict[str, str], key: str) -> bool | None:
     raw_value = values.get(key)
     if raw_value is None:
@@ -1073,37 +528,29 @@ def _optional_bool(values: dict[str, str], key: str) -> bool | None:
         return False
     raise StateValidationError(f"Invalid boolean value for '{key}': {raw_value!r}.")
 
-
 def _require_env_value(values: dict[str, str], key: str) -> str:
     value = values.get(key)
     if value is None or value == "":
         raise StateValidationError(f"Missing required env key '{key}'.")
     return value
 
-
 def _mock_dns_record_id(hostname: str) -> str:
     return hostname.lower().replace(".", "-")
-
 
 def _mock_certificate_pack_id(hostname: str) -> str:
     return f"cert-{hostname.lower().replace('.', '-')}"
 
-
 def _mock_tunnel_id(tunnel_name: str) -> str:
     return tunnel_name
-
 
 def _mock_access_provider_id() -> str:
     return "access-otp-provider"
 
-
 def _mock_access_app_id(hostname: str) -> str:
     return f"access-app-{hostname.lower().replace('.', '-')}"
 
-
 def _mock_access_policy_id(app_id: str) -> str:
     return f"access-policy-{app_id}"
-
 
 def _mock_zone_id(zone_name: str) -> str:
     return f"zone-{zone_name.lower()}"

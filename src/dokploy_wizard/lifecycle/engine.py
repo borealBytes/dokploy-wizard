@@ -166,20 +166,10 @@ def execute_lifecycle_plan(
                 connector_backend=backends.cloudflared,
             )
             phase_results[phase] = networking.result.to_dict()
-            if (
-                not dry_run
-                and networking.result.connector is not None
-                and networking.result.connector.passed
-            ):
-                _emit_dokploy_ready_hint(networking.result.connector.public_url)
             if not dry_run:
-                if networking.tunnel_resource_id is None:
-                    raise RuntimeError("Networking reconciliation did not return a tunnel id.")
                 current_ledger = build_networking_ledger(
                     existing_ledger=current_ledger,
-                    account_id=networking.result.account_id,
                     zone_id=networking.result.zone_id,
-                    tunnel_resource_id=networking.tunnel_resource_id,
                     dns_resource_ids=networking.dns_resource_ids,
                 )
                 write_ownership_ledger(state_dir, current_ledger)

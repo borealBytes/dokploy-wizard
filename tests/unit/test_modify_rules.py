@@ -75,7 +75,9 @@ def test_modify_domain_change_starts_at_networking() -> None:
                 "networking",
                 "shared_core",
                 "moodle",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -85,10 +87,58 @@ def test_modify_domain_change_starts_at_networking() -> None:
     assert plan.mode == "modify"
     assert plan.start_phase == "networking"
     assert plan.initial_completed_steps == ("preflight", "dokploy_bootstrap")
-    assert plan.phases_to_run == ("networking", "shared_core", "moodle")
+    # ADR 0029: a domain rotation also folds the teardown-only Access phase in
+    # so any gate under an OLD hostname comes out on the same pass.
+    assert plan.phases_to_run == ("networking", "shared_core", "moodle", "cloudflare_access")
 
 
-def test_modify_cloudflare_auth_rotation_only_reruns_networking() -> None:
+def test_modify_acme_staging_flip_reruns_the_edge_and_the_retirement_sweep() -> None:
+    # ADR 0029: CF_ACME_STAGING is the cutover knob and a supported mutable
+    # key; flipping it (either direction) re-runs the static-edge pass that
+    # reads it AND the Access sweep, so one modify carries the whole cutover
+    # on a tunnel-era box.
+    existing_raw = _raw(
+        {
+            "STACK_NAME": "wizard-stack",
+            "ROOT_DOMAIN": "example.com",
+            "CF_ACME_STAGING": "true",
+        }
+    )
+    requested_raw = _raw(
+        {
+            "STACK_NAME": "wizard-stack",
+            "ROOT_DOMAIN": "example.com",
+            "CF_ACME_STAGING": "false",
+        }
+    )
+    existing_desired = resolve_desired_state(existing_raw)
+    requested_desired = resolve_desired_state(requested_raw)
+
+    plan = classify_modify_request(
+        existing_raw=existing_raw,
+        existing_desired=existing_desired,
+        existing_applied=AppliedStateCheckpoint(
+            format_version=1,
+            desired_state_fingerprint=existing_desired.fingerprint(),
+            completed_steps=(
+                "preflight",
+                "dokploy_bootstrap",
+                "networking",
+                "shared_core",
+                "cloudflare_access",
+            ),
+        ),
+        existing_ledger=OwnershipLedger(format_version=1, resources=()),
+        requested_raw=requested_raw,
+        requested_desired=requested_desired,
+    )
+
+    assert plan.mode == "modify"
+    assert plan.phases_to_run == ("networking", "cloudflare_access")
+    assert plan.start_phase == "networking"
+
+
+def test_modify_cloudflare_auth_rotation_reruns_networking_and_the_access_sweep() -> None:
     existing_raw = _raw(
         {
             "STACK_NAME": "wizard-stack",
@@ -117,7 +167,9 @@ def test_modify_cloudflare_auth_rotation_only_reruns_networking() -> None:
                 "dokploy_bootstrap",
                 "networking",
                 "shared_core",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -125,7 +177,9 @@ def test_modify_cloudflare_auth_rotation_only_reruns_networking() -> None:
     )
 
     assert plan.start_phase == "networking"
-    assert plan.phases_to_run == ("networking",)
+    # Token/account rotation re-runs the Access teardown lane too: owned rows
+    # may only be releasable with the NEW token (ADR 0029).
+    assert plan.phases_to_run == ("networking", "cloudflare_access")
 
 
 def test_same_target_with_incomplete_checkpoint_and_stale_fingerprint_reruns_from_start() -> None:
@@ -209,9 +263,9 @@ def test_modify_access_email_change_reruns_access_phase() -> None:
 
 
 def test_modify_disabling_cloudflare_access_is_disable_only() -> None:
-    # Dropping the recipient list is the supported opt-out: no phase may re-run
-    # (the Access phase is no longer applicable), but the plan must classify
-    # cleanly so the disable plan can tear the existing records down.
+    # ADR 0029: dropping the recipient list still runs the (now teardown-only)
+    # Access phase exactly once — that pass is what sheds owned apps, policies,
+    # and the OTP provider instead of stranding them in the ledger.
     existing_raw = _raw(
         {
             "STACK_NAME": "wizard-stack",
@@ -251,8 +305,8 @@ def test_modify_disabling_cloudflare_access_is_disable_only() -> None:
     )
 
     assert plan.mode == "modify"
-    assert plan.phases_to_run == ()
-    assert "cloudflare_access" not in plan.applicable_phases
+    assert plan.phases_to_run == ("cloudflare_access",)
+    assert "cloudflare_access" in plan.applicable_phases
 
 
 def test_root_domain_rotation_reapplies_cloudflare_access_when_enabled() -> None:
@@ -362,7 +416,9 @@ def test_modify_dokploy_admin_credential_change_reruns_pack_consumers() -> None:
                 "seaweedfs",
                 "gitea",
                 "coder",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -389,7 +445,9 @@ def test_modify_rejects_stack_name_change() -> None:
                     "dokploy_bootstrap",
                     "networking",
                     "shared_core",
+                    "cloudflare_access",
                 ),
+
             ),
             existing_ledger=OwnershipLedger(format_version=1, resources=()),
             requested_raw=requested_raw,
@@ -428,7 +486,9 @@ def test_modify_disabling_matrix_is_supported_via_networking_only() -> None:
                 "networking",
                 "shared_core",
                 "matrix",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -472,7 +532,9 @@ def test_modify_disabling_headscale_is_supported_via_networking_only() -> None:
                 "networking",
                 "shared_core",
                 "headscale",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -508,7 +570,9 @@ def test_modify_ignores_ephemeral_docker_auth_key_differences() -> None:
                 "dokploy_bootstrap",
                 "networking",
                 "shared_core",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -546,7 +610,9 @@ def test_modify_ignores_remote_helper_key_differences() -> None:
                 "dokploy_bootstrap",
                 "networking",
                 "shared_core",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -583,7 +649,9 @@ def test_modify_ignores_desired_only_dokploy_api_url_drift() -> None:
                 "dokploy_bootstrap",
                 "networking",
                 "shared_core",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=raw,
@@ -619,7 +687,9 @@ def test_modify_rejects_unmodeled_env_changes() -> None:
                     "dokploy_bootstrap",
                     "networking",
                     "shared_core",
+                    "cloudflare_access",
                 ),
+
             ),
             existing_ledger=OwnershipLedger(format_version=1, resources=()),
             requested_raw=requested_raw,
@@ -642,7 +712,9 @@ def _apply_modify(
                 "dokploy_bootstrap",
                 "networking",
                 "shared_core",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=_raw(requested_raw),
@@ -720,7 +792,9 @@ def test_modify_ignores_redundant_pack_enable_flags_when_packs_is_authoritative(
                 "networking",
                 "shared_core",
                 "coder",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -847,7 +921,9 @@ def test_modify_accepts_canonical_nvidia_litellm_key_rotation_for_consumers() ->
                 "networking",
                 "shared_core",
                 "coder",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -890,7 +966,9 @@ def test_modify_coder_hermes_env_change_reruns_coder() -> None:
                 "networking",
                 "shared_core",
                 "coder",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -934,7 +1012,9 @@ def test_modify_coder_opencode_go_key_rotation_reruns_shared_core_and_coder() ->
                 "networking",
                 "shared_core",
                 "coder",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -983,7 +1063,9 @@ def _classify_mail_pack_modify(
                 "shared_core",
                 "moodle",
                 "docuseal",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -1043,7 +1125,9 @@ def test_modify_enabling_matrix_adds_networking_shared_core_and_matrix_phases() 
                 "networking",
                 "shared_core",
                 "moodle",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -1150,7 +1234,10 @@ def test_modify_gitea_flag_to_packs_alias_flip_is_noop() -> None:
         requested_desired=requested_desired,
     )
 
-    assert plan.mode == "noop"
+    # ADR 0029 doctrine: widening the applicable set with a teardown-only
+    # phase resumes EXACTLY that one phase; the pass after is the noop.
+    assert plan.mode == "resume"
+    assert plan.phases_to_run == ("cloudflare_access",)
 
 
 def test_modify_litellm_desired_only_local_alias_removal_reruns_consumers() -> None:
@@ -1196,7 +1283,9 @@ def test_modify_litellm_desired_only_local_alias_removal_reruns_consumers() -> N
                 "shared_core",
                 "moodle",
                 "coder",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=raw,
@@ -1240,7 +1329,9 @@ def test_modify_rejects_arbitrary_desired_only_shared_core_drift() -> None:
                     "networking",
                     "shared_core",
                     "coder",
+                    "cloudflare_access",
                 ),
+
             ),
             existing_ledger=OwnershipLedger(format_version=1, resources=()),
             requested_raw=raw,
@@ -1286,7 +1377,9 @@ def test_modify_litellm_admin_hostname_reconciles_networking_and_shared_core() -
                 "shared_core",
                 "seaweedfs",
                 "coder",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -1297,7 +1390,7 @@ def test_modify_litellm_admin_hostname_reconciles_networking_and_shared_core() -
     assert "LITELLM_ADMIN_SUBDOMAIN" in plan.reasons[0]
     # The admin hostname is not in desired hostnames, so the key alone has to reach
     # both the phase that publishes its DNS record and the service that advertises it.
-    assert plan.phases_to_run == ("networking", "shared_core")
+    assert plan.phases_to_run == ("networking", "shared_core", "cloudflare_access")
     assert plan.start_phase == "networking"
 
 
@@ -1417,8 +1510,11 @@ def test_modify_schedules_shared_core_for_projection_drift_and_unfinished_tail()
         shared_core=replace(requested_desired.shared_core, model_sync=None),
     )
     applicable = applicable_phases_for(requested_desired)
-    assert applicable[-1] == "coder"
-    completed = tuple(phase for phase in applicable if phase != "coder")
+    # ADR 0029: the teardown-only Access phase is always applicable and sits
+    # after every pack, so the unfinished tail is coder WITH access pending.
+    assert applicable[-1] == "cloudflare_access"
+    assert applicable[-2] == "coder"
+    completed = tuple(phase for phase in applicable if phase not in {"coder", "cloudflare_access"})
     existing_applied = AppliedStateCheckpoint(
         format_version=1,
         desired_state_fingerprint=existing_desired.fingerprint(),
@@ -1435,7 +1531,7 @@ def test_modify_schedules_shared_core_for_projection_drift_and_unfinished_tail()
     )
 
     assert plan.mode == "modify"
-    assert plan.phases_to_run == ("shared_core", "coder")
+    assert plan.phases_to_run == ("shared_core", "coder", "cloudflare_access")
     assert "moodle" in plan.preserved_phases
 
 
@@ -1556,7 +1652,9 @@ def test_modify_pack_gaining_a_hostname_with_no_env_change_reruns_networking_and
                 "shared_core",
                 "seaweedfs",
                 "filex",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=raw,
@@ -1613,7 +1711,9 @@ def test_modify_filex_addition_and_s3_de_expose_schedules_three_phases() -> None
                 "shared_core",
                 "seaweedfs",
                 "docuseal",
+                "cloudflare_access",
             ),
+
         ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
@@ -1821,16 +1921,14 @@ def test_modify_front_door_flip_reruns_seed_and_all_surfaces() -> None:
     )
 
     assert plan.mode == "modify"
-    # cloudflare_access rides along under ADR 0020 correction 10: the flip
-    # widens the applicable set (door + planned LiteLLM make the teardown
-    # lane reachable even with no OTP emails) and the never-run phase is
-    # scheduled in the same plan.
+    # ADR 0029 supersedes correction 10's widening: the Access phase is now
+    # always applicable and teardown-only, so a front-door flip (which does
+    # not move any hostname) no longer folds it into the plan.
     assert plan.phases_to_run == (
         "shared_core",
         "filex",
         "gitea",
         "coder",
-        "cloudflare_access",
     )
 
 
@@ -1846,7 +1944,16 @@ def test_modify_casdoor_optin_reruns_federated_packs_and_networking() -> None:
     )
 
     assert plan.mode == "modify"
-    assert plan.phases_to_run == ("networking", "shared_core", "filex", "gitea", "coder")
+    # ADR 0029: the CASDOOR_ENABLED flip moves the IdP hostname, so the
+    # Access teardown lane is folded in (a gate under the OLD name goes).
+    assert plan.phases_to_run == (
+        "networking",
+        "shared_core",
+        "filex",
+        "gitea",
+        "coder",
+        "cloudflare_access",
+    )
 
 
 def test_modify_casdoor_optout_recompose_drops_the_oidc_blocks() -> None:
@@ -1860,7 +1967,16 @@ def test_modify_casdoor_optout_recompose_drops_the_oidc_blocks() -> None:
     )
 
     assert plan.mode == "modify"
-    assert plan.phases_to_run == ("networking", "shared_core", "filex", "gitea", "coder")
+    # ADR 0029: the CASDOOR_ENABLED flip moves the IdP hostname, so the
+    # Access teardown lane is folded in (a gate under the OLD name goes).
+    assert plan.phases_to_run == (
+        "networking",
+        "shared_core",
+        "filex",
+        "gitea",
+        "coder",
+        "cloudflare_access",
+    )
 
 
 def test_modify_casdoor_projection_drift_reruns_federated_packs() -> None:

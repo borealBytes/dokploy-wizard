@@ -56,6 +56,8 @@ class DokployCloudflaredApi(Protocol):
         self, *, compose_id: str, title: str | None, description: str | None
     ) -> DokployDeployResult: ...
 
+    def delete_compose(self, *, compose_id: str) -> None: ...
+
 
 @dataclass(frozen=True)
 class _ComposeLocator:
@@ -121,6 +123,25 @@ class DokployCloudflaredBackend:
     def check_health(self, *, service: CloudflaredConnectorRecord, url: str) -> bool:
         del service
         return _wait_for_public_url(url)
+
+    def retire_service(self, resource_name: str) -> bool:
+        """ADR 0029 cutover: take the connector compose app off the box.
+
+        Dokploy's compose deletion undeploys the stack; the connector must be
+        gone BEFORE the tunnel delete, or Cloudflare refuses it (error 1022,
+        live WS connections) — the same ordering the uninstaller learned the
+        hard way. Returns False when nothing exists (converged box).
+        """
+        if resource_name != self._service_name:
+            return False
+        locator = self._find_compose_locator()
+        if locator is None:
+            return False
+        try:
+            self._client.delete_compose(compose_id=locator.compose_id)
+        except DokployApiError as error_value:
+            raise CloudflaredConnectorError(str(error_value)) from error_value
+        return True
 
     def _find_compose_locator(self) -> _ComposeLocator | None:
         if self._applied_locator is not None:

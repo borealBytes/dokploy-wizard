@@ -214,3 +214,69 @@ is right, but the shared-core reconciler could `docker start`
 ledger-owned exited containers instead of only asserting existence;
 candidate until a daemon upgrade reproduces it (first boot under the new
 posture may simply not have replayed auto-restart).
+
+## Addendum (2026-12-13, B4 CODE): the ingress recut lands as one commit
+
+The proxy-era edge flips in a single commit — edge patcher, planner,
+lifecycle, tests — because staging half the doctrine would only double
+the checkpoints the rollout must clear. Facts measured during the
+rewrite, the ones that changed the design:
+
+- Dokploy 0.31 runs Traefik as a PLAIN docker container (restart=always),
+  not a swarm service, and there is no `.env` file to lean on; the
+  dynamic dir is bind-mounted at the SAME path both sides of the wall.
+  So the wizard's accessLog writes `/etc/dokploy/traefik/dynamic/
+  wizard-access.log` and the cage's traefik jail logpath is retargeted
+  to match (TRAEFIK_ACCESS_LOG_PATH / _DIR in host_cage.py) — the jail
+  stays dark on a box until this line lands.
+- The coder wildcard's certificate lane is HTTP-01 through a Traefik
+  HostRegexp `{name:...}` subdomain-template rule plus the
+  `certresolver: letsencrypt` label. The rule shape is
+  `{name:[a-z0-9-]+(?:--[a-z0-9-]+)(?:--[a-z0-9-]+)*\.coder\.<root>`
+  — a quantifier `{2,}` cannot ride inside a subdomain template (the
+  parser splits the template at the FIRST `}`), and `(?i)` is invalid
+  (host matching is already case-insensitive). No DNS-01, no wildcard
+  cert, no Cloudflare token anywhere on the box; the cert-pack lane is
+  deleted outright.
+- `CF_ACME_STAGING=true` is a cutover-only knob: it points the shipped
+  resolver at the staging directory, and convergence REMOVES the
+  `caServer` line once the flag is off, so production CA is the stated
+  posture. The ACME email rides `DOKPLOY_ADMIN_EMAIL`.
+- The planner carries ONE grey-A DNS lane for every public hostname —
+  litellm-admin, casdoor, and the coder wildcard included — and retires
+  the connector compose app FIRST, then deletes the tunnel: CF error
+  1022 (active connections) is the measured race, and the delete lane
+  retries it with growing backoff (ten bounded attempts).
+- The Access phase is teardown-only and ALWAYS applicable. Every
+  classifier rule that used to guard the phase with "Access enabled"
+  now folds it in unconditionally: auth-key change, recipient-list
+  change (including the disable path), ROOT_DOMAIN rotation, the
+  CASDOOR_ENABLED/SUBDOMAIN flip, LITELLM_ADMIN_SUBDOMAIN change, and the
+  CF_ACME_STAGING cutover flip (a supported mutable key by rule — without
+  it the cutover modify itself would die on "unsupported mutable env
+  keys", caught pre-rollout) —
+  doctrine: a pre-widening checkpoint resumes EXACTLY one phase and the
+  pass after is the noop (measured across the modify_rules recut). The
+  stale sweep is gated on `owned_rows or cloudflare_access_otp_emails`,
+  so a converged box makes zero Access API calls; account validation
+  runs only while the ledger still holds a tunnel row — the B5 token
+  shape is zone-only.
+- Drift doctrine: a `cloudflare_tunnel` ledger row, or any non-
+  reuse_owned DNS action, IS networking drift ("tunnel-era retirement
+  still pending") — a preserved phase may not call itself healthy while
+  the proxy era is mid-retirement. A dry-run `plan_only` means a
+  teardown is pending; "applied" no longer exists on dry runs because
+  creation is gone.
+- `build_networking_ledger` filters BOTH tunnel and DNS rows and rebuilds
+  from the reconcile result: a retarget re-scopes an id and used to leave
+  a duplicate behind (the recut integration suite caught it — duplicate
+  identity fails closed in state).
+- The env-fixture mock zone fabricates unproxied grey A records on
+  `VPS_HOST` (not tunnel CNAMEs) so e2e reruns converge against the
+  direct steady state; `CLOUDFLARE_MOCK_EXISTING_TUNNEL_ID` is vestigial
+  in fixtures.
+
+Code gates: full suite green (1486 passed, 1 skipped), ruff and mypy
+clean. Rollout receipts — connector stack gone, tunnel deleted, every
+record grey, staging issuer first, production issuer after, traefik jail
+no longer dark — land with the reference-box pass.

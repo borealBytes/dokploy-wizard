@@ -293,11 +293,6 @@ def test_cli_install_then_rerun_surfaces_explicit_noop(tmp_path: Path) -> None:
             format_version=1,
             resources=(
                 OwnedResource(
-                    "cloudflare_tunnel",
-                    "lifecycle-stack-tunnel",
-                    "account:account-123",
-                ),
-                OwnedResource(
                     "cloudflare_dns_record",
                     "dokploy-example-com",
                     "zone:zone-123:dokploy.example.com",

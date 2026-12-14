@@ -542,7 +542,13 @@ def test_render_coder_compose_includes_root_and_wildcard_routes() -> None:
         in compose
     )
     assert (
-        'traefik.http.routers.wizard-stack-coder-wildcard.rule: "HostRegexp(`(?i)^[a-z0-9-]+(?:--[a-z0-9-]+){2,}\\\\.coder\\\\.example\\\\.com$`)"'
+        'traefik.http.routers.wizard-stack-coder-wildcard.rule: "HostRegexp(`{name:[a-z0-9-]+(?:--[a-z0-9-]+)(?:--[a-z0-9-]+)*\\\\.coder\\\\.example\\\\.com`)"'
+        in compose
+    )
+    # ADR 0029: HTTP-01 per workspace host via the {name} capture — the
+    # resolver label is what mints the certificate (no wildcard, no token).
+    assert (
+        'traefik.http.routers.wizard-stack-coder-wildcard.tls.certresolver: letsencrypt'
         in compose
     )
     assert (

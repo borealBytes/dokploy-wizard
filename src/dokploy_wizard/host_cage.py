@@ -38,8 +38,12 @@ CAGE_CHECK_NAME = "host_cage"
 FAILO2BAN_DEFAULTS_PATH = "/etc/fail2ban/jail.d/defaults-debian.local"
 FAILO2BAN_JAILS_PATH = "/etc/fail2ban/jail.d/dokploy-wizard.local"
 FAILO2BAN_TRAEFIK_FILTER_PATH = "/etc/fail2ban/filter.d/dokploy-wizard-traefik.conf"
-TRAEFIK_ACCESS_LOG_PATH = "/var/log/dokploy-wizard/traefik-access.log"
+# The access log lives in Dokploy's watched dynamic dir: the box measured the
+# dir bind-mounted at the SAME path inside the container, so one location
+# serves Traefik (writer), fail2ban (tailer), and logrotate (rotator).
+TRAEFIK_ACCESS_LOG_PATH = "/etc/dokploy/traefik/dynamic/wizard-access.log"
 LOGROTATE_TRAEFIK_PATH = "/etc/logrotate.d/dokploy-wizard-traefik"
+TRAEFIK_ACCESS_LOG_DIR = "/etc/dokploy/traefik/dynamic"
 DOCKER_USER_SCRIPT_PATH = "/usr/local/sbin/dokploy-wizard-cage.sh"
 CAGE_SERVICE_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-cage.service"
 APT_AUTO_UPGRADES_PATH = "/etc/apt/apt.conf.d/20auto-upgrades"

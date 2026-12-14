@@ -11,11 +11,7 @@ from typing import Any, cast
 import pytest
 
 from dokploy_wizard.lifecycle.drift import LifecycleDriftError, validate_preserved_phases
-from dokploy_wizard.networking import CloudflareDnsRecord, CloudflareTunnel
-from dokploy_wizard.networking.planner import (
-    _build_tunnel_ingress,
-    resolve_litellm_admin_hostname,
-)
+from dokploy_wizard.networking import CloudflareDnsRecord
 from dokploy_wizard.packs.docuseal.models import (
     DocuSealBootstrapState,
     DocuSealHealthState,
@@ -73,52 +69,6 @@ def _validate(
         moodle_backend=moodle_backend,
         docuseal_backend=docuseal_backend,
     )
-
-
-def test_validate_preserved_phases_allows_legacy_cloudflare_access_ownership_gap(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    desired_state = resolve_desired_state(
-        RawEnvInput(
-            format_version=1,
-            values={
-                "STACK_NAME": "openmerge",
-                "ROOT_DOMAIN": "openmerge.me",
-                "VPS_HOST": "203.0.113.9",
-                "CLOUDFLARE_ACCESS_OTP_EMAILS": "admin@example.com",
-            },
-        )
-    )
-    raw_env = RawEnvInput(
-        format_version=1,
-        values={"STACK_NAME": "openmerge", "ROOT_DOMAIN": "openmerge.me", "VPS_HOST": "203.0.113.9"},
-    )
-    ownership_ledger = OwnershipLedger(format_version=1, resources=())
-
-    monkeypatch.setattr(
-        "dokploy_wizard.lifecycle.drift.reconcile_cloudflare_access",
-        lambda **_: SimpleNamespace(
-            result=SimpleNamespace(
-                outcome="plan_only",
-                otp_provider=SimpleNamespace(action="reuse_existing"),
-                applications=(SimpleNamespace(action="create"),),
-                policies=(SimpleNamespace(action="create"),),
-            )
-        ),
-    )
-
-    report = _validate(
-        raw_env=raw_env,
-        desired_state=desired_state,
-        ownership_ledger=ownership_ledger,
-        preserved_phases=("cloudflare_access",),
-    )
-
-    assert len(report.entries) == 1
-    entry = report.entries[0]
-    assert entry.phase == "cloudflare_access"
-    assert entry.status == "ok"
-    assert "legacy no-ledger pattern" in entry.detail
 
 
 def test_validate_preserved_phases_still_rejects_cloudflare_access_drift_when_owned_resources_exist(
@@ -602,117 +552,121 @@ def test_validate_preserved_phases_rejects_stale_litellm_virtual_keys() -> None:
         )
 
 
-def test_validate_preserved_phases_rejects_stale_tunnel_ingress() -> None:
-    desired_state = resolve_desired_state(
-        RawEnvInput(
-            format_version=1,
-            values={
-                "STACK_NAME": "openmerge",
-                "ROOT_DOMAIN": "openmerge.me",
-                "VPS_HOST": "203.0.113.9",
-                "CLOUDFLARE_ACCOUNT_ID": "account-123",
-                "CLOUDFLARE_ZONE_ID": "zone-123",
-                "ENABLE_HEADSCALE": "true",
-            },
+def _direct_drift_dns_backend(*, ledger_ids: dict[str, str]) -> SimpleNamespace:
+    """A zone holding exactly the grey A records the ledger names."""
+
+    def list_dns_records(zone_id, *, hostname, record_type, content):
+        del zone_id, record_type, content
+        record_id = ledger_ids.get(hostname)
+        if record_id is None:
+            return ()
+        return (
+            CloudflareDnsRecord(
+                record_id=record_id,
+                name=hostname,
+                record_type="A",
+                content="203.0.113.9",
+                proxied=False,
+            ),
         )
-    )
-    networking_backend = SimpleNamespace(
-        get_tunnel_configuration=lambda account_id, tunnel_id: (
-            {
-                "hostname": "dokploy.openmerge.me",
-                "service": "http://localhost:3000",
-                "originRequest": {},
-            },
-            {"service": "http_status:404"},
-        ),
+
+    return SimpleNamespace(
         validate_account_access=lambda account_id: None,
         validate_zone_access=lambda zone_id: None,
-        get_tunnel=lambda account_id, tunnel_id: CloudflareTunnel(
-            tunnel_id=tunnel_id, name="openmerge-tunnel"
-        ),
-        find_tunnel_by_name=lambda account_id, tunnel_name: CloudflareTunnel(
-            tunnel_id="tunnel-123", name=tunnel_name
-        ),
-        create_tunnel=lambda account_id, tunnel_name: CloudflareTunnel(
-            tunnel_id="tunnel-123", name=tunnel_name
-        ),
-        list_dns_records=lambda zone_id, **kwargs: (
-            CloudflareDnsRecord(
-                record_id=(
-                "dns-1"
-                if kwargs["hostname"] == "dokploy.openmerge.me"
-                else "dns-3"
-                if kwargs["hostname"] == "litellm.openmerge.me"
-                else "dns-4"
-                if kwargs["hostname"] == "auth.openmerge.me"
-                else "dns-2"
-            ),
-                name=kwargs["hostname"],
-                # ADR 0020 direct-DNS lane: headscale's steady state is an
-                # unproxied grey A on the box IPv4, so the drift probe
-                # scripts it that way (the proxy-era CNAME migration is
-                # pinned in test_networking_planner).
-                record_type="A" if kwargs["hostname"] == "headscale.openmerge.me" else "CNAME",
-                content=(
-                    "203.0.113.9"
-                    if kwargs["hostname"] == "headscale.openmerge.me"
-                    else kwargs.get("content")
-                    or "8df8d550-b8ad-4444-ad28-b17f1291b5f2.cfargotunnel.com"
-                ),
-                proxied=kwargs["hostname"] != "headscale.openmerge.me",
-            ),
-        ),
+        resolve_zone_id=lambda account_id, zone_name: "zone-123",
+        list_dns_records=list_dns_records,
         create_dns_record=lambda zone_id, **kwargs: CloudflareDnsRecord(
-            record_id="dns-1",
+            record_id="dns-new",
             name=kwargs["hostname"],
-            record_type="CNAME",
+            record_type=kwargs.get("record_type", "CNAME"),
             content=kwargs["content"],
             proxied=kwargs["proxied"],
         ),
-        get_tunnel_token=lambda account_id, tunnel_id: "token",
-        update_tunnel_configuration=lambda account_id, tunnel_id, ingress: None,
+        update_dns_record=lambda zone_id, **kwargs: CloudflareDnsRecord(
+            record_id=kwargs["record_id"],
+            name=kwargs["hostname"],
+            record_type=kwargs.get("record_type", "CNAME"),
+            content=kwargs["content"],
+            proxied=kwargs["proxied"],
+        ),
+        delete_dns_record=lambda zone_id, *, record_id: None,
+        delete_tunnel=lambda account_id, tunnel_id: None,
     )
 
-    with pytest.raises(LifecycleDriftError, match="Cloudflare tunnel ingress no longer matches"):
-        _validate(
-            raw_env=_networking_drift_raw_env(),
-            desired_state=desired_state,
-            ownership_ledger=OwnershipLedger(
-                format_version=1,
-                resources=(
-                    OwnedResource(
-                        resource_type="cloudflare_tunnel",
-                        resource_id="tunnel-123",
-                        scope="account:account-123",
-                    ),
-                    OwnedResource(
-                        resource_type="cloudflare_dns_record",
-                        resource_id="dns-1",
-                        scope="zone:zone-123:dokploy.openmerge.me",
-                    ),
-                    OwnedResource(
-                        resource_type="cloudflare_dns_record",
-                        resource_id="dns-2",
-                        scope="zone:zone-123:headscale.openmerge.me",
-                    ),
-                    OwnedResource(
-                        resource_type="cloudflare_dns_record",
-                        resource_id="dns-3",
-                        scope="zone:zone-123:litellm.openmerge.me",
-                    ),
-                    # ADR 0020: the IdP hostname is wizard-owned DNS too, so the
-                    # stale-record lane stays clean and the rejection below still
-                    # fires for its ORIGINAL reason: the stale tunnel ingress.
-                    OwnedResource(
-                        resource_type="cloudflare_dns_record",
-                        resource_id="dns-4",
-                        scope="zone:zone-123:auth.openmerge.me",
-                    ),
-                ),
-            ),
-            preserved_phases=("networking",),
-            networking_backend=networking_backend,
+
+def _direct_drift_ledger(*, with_tunnel: bool) -> OwnershipLedger:
+    rows = [
+        OwnedResource(
+            resource_type="cloudflare_dns_record",
+            resource_id="dns-1",
+            scope="zone:zone-123:dokploy.openmerge.me",
+        ),
+        OwnedResource(
+            resource_type="cloudflare_dns_record",
+            resource_id="dns-2",
+            scope="zone:zone-123:headscale.openmerge.me",
+        ),
+        OwnedResource(
+            resource_type="cloudflare_dns_record",
+            resource_id="dns-3",
+            scope="zone:zone-123:litellm.openmerge.me",
+        ),
+        # ADR 0020: the IdP hostname is wizard-owned DNS too.
+        OwnedResource(
+            resource_type="cloudflare_dns_record",
+            resource_id="dns-4",
+            scope="zone:zone-123:auth.openmerge.me",
+        ),
+    ]
+    if with_tunnel:
+        rows.append(
+            OwnedResource(
+                resource_type="cloudflare_tunnel",
+                resource_id="tunnel-123",
+                scope="account:account-123",
+            )
         )
+    return OwnershipLedger(format_version=1, resources=rows)
+
+
+DIRECT_LEDGER_IDS = {
+    "dokploy.openmerge.me": "dns-1",
+    "headscale.openmerge.me": "dns-2",
+    "litellm.openmerge.me": "dns-3",
+    "auth.openmerge.me": "dns-4",
+}
+
+
+def test_validate_preserved_phases_flags_pending_tunnel_retirement() -> None:
+    """ADR 0029: a tunnel row in the ledger is drift even when every grey A
+    converges — the retirement lane still has work to do, and a preserved
+    phase must resume until the proxy era is gone."""
+    raw_env = _networking_drift_raw_env()
+    desired_state = resolve_desired_state(raw_env)
+
+    with pytest.raises(LifecycleDriftError, match="tunnel-era retirement still pending"):
+        _validate(
+            raw_env=raw_env,
+            desired_state=desired_state,
+            ownership_ledger=_direct_drift_ledger(with_tunnel=True),
+            preserved_phases=("networking",),
+            networking_backend=_direct_drift_dns_backend(ledger_ids=DIRECT_LEDGER_IDS),
+        )
+
+
+def test_validate_preserved_phases_accepts_converged_direct_dns() -> None:
+    """Every wizard hostname reads back as owned grey-A reuse and no tunnel
+    row remains: the direct-ingress steady state is drift-free."""
+    raw_env = _networking_drift_raw_env()
+    desired_state = resolve_desired_state(raw_env)
+
+    _validate(
+        raw_env=raw_env,
+        desired_state=desired_state,
+        ownership_ledger=_direct_drift_ledger(with_tunnel=False),
+        preserved_phases=("networking",),
+        networking_backend=_direct_drift_dns_backend(ledger_ids=DIRECT_LEDGER_IDS),
+    )
 
 
 def _networking_drift_raw_env() -> RawEnvInput:
@@ -721,125 +675,11 @@ def _networking_drift_raw_env() -> RawEnvInput:
         values={
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
-                "VPS_HOST": "203.0.113.9",
+            "VPS_HOST": "203.0.113.9",
             "CLOUDFLARE_ACCOUNT_ID": "account-123",
             "CLOUDFLARE_ZONE_ID": "zone-123",
             "ENABLE_HEADSCALE": "true",
         },
-    )
-
-
-def test_validate_preserved_phases_accepts_pushed_tunnel_ingress_including_admin_route() -> None:
-    """The drift probe must compare against exactly what the planner pushes.
-
-    The planner's ingress route set includes the on-demand LiteLLM admin
-    hostname; an expectation built without it can never match on a
-    LiteLLM-backed box, so every noop-classified modify would flag preserved
-    drift at 'networking' and rerun the whole downstream chain forever
-    (measured live on the box before the probe was aligned).
-    """
-    raw_env = _networking_drift_raw_env()
-    desired_state = resolve_desired_state(raw_env)
-    pushed_ingress = _build_tunnel_ingress(
-        desired_state,
-        litellm_admin_hostname=resolve_litellm_admin_hostname(
-            raw_env=raw_env, desired_state=desired_state
-        ),
-    )
-    # Guard the premise: this env really does resolve the admin route, and
-    # ADR 0020 added the Casdoor IdP hostname to the pushed route set too.
-    assert any(
-        rule.get("hostname") == "litellm.openmerge.me" for rule in pushed_ingress
-    )
-    assert any(rule.get("hostname") == "auth.openmerge.me" for rule in pushed_ingress)
-
-    networking_backend = SimpleNamespace(
-        get_tunnel_configuration=lambda account_id, tunnel_id: pushed_ingress,
-        validate_account_access=lambda account_id: None,
-        validate_zone_access=lambda zone_id: None,
-        get_tunnel=lambda account_id, tunnel_id: CloudflareTunnel(
-            tunnel_id=tunnel_id, name="openmerge-tunnel"
-        ),
-        find_tunnel_by_name=lambda account_id, tunnel_name: CloudflareTunnel(
-            tunnel_id="tunnel-123", name=tunnel_name
-        ),
-        create_tunnel=lambda account_id, tunnel_name: CloudflareTunnel(
-            tunnel_id="tunnel-123", name=tunnel_name
-        ),
-        list_dns_records=lambda zone_id, **kwargs: (
-            CloudflareDnsRecord(
-                record_id=(
-                    "dns-1"
-                    if kwargs["hostname"] == "dokploy.openmerge.me"
-                    else "dns-3"
-                    if kwargs["hostname"] == "litellm.openmerge.me"
-                    else "dns-4"
-                    if kwargs["hostname"] == "auth.openmerge.me"
-                    else "dns-2"
-                ),
-                name=kwargs["hostname"],
-                # ADR 0020 direct-DNS lane: headscale's steady state is an
-                # unproxied grey A on the box IPv4, so the drift probe
-                # scripts it that way (the proxy-era CNAME migration is
-                # pinned in test_networking_planner).
-                record_type="A" if kwargs["hostname"] == "headscale.openmerge.me" else "CNAME",
-                content=(
-                    "203.0.113.9"
-                    if kwargs["hostname"] == "headscale.openmerge.me"
-                    else kwargs.get("content")
-                    or "8df8d550-b8ad-4444-ad28-b17f1291b5f2.cfargotunnel.com"
-                ),
-                proxied=kwargs["hostname"] != "headscale.openmerge.me",
-            ),
-        ),
-        create_dns_record=lambda zone_id, **kwargs: CloudflareDnsRecord(
-            record_id="dns-1",
-            name=kwargs["hostname"],
-            record_type="CNAME",
-            content=kwargs["content"],
-            proxied=kwargs["proxied"],
-        ),
-        get_tunnel_token=lambda account_id, tunnel_id: "token",
-        update_tunnel_configuration=lambda account_id, tunnel_id, ingress: None,
-    )
-
-    _validate(
-        raw_env=raw_env,
-        desired_state=desired_state,
-        ownership_ledger=OwnershipLedger(
-            format_version=1,
-            resources=(
-                OwnedResource(
-                    resource_type="cloudflare_tunnel",
-                    resource_id="tunnel-123",
-                    scope="account:account-123",
-                ),
-                OwnedResource(
-                    resource_type="cloudflare_dns_record",
-                    resource_id="dns-1",
-                    scope="zone:zone-123:dokploy.openmerge.me",
-                ),
-                OwnedResource(
-                    resource_type="cloudflare_dns_record",
-                    resource_id="dns-2",
-                    scope="zone:zone-123:headscale.openmerge.me",
-                ),
-                OwnedResource(
-                    resource_type="cloudflare_dns_record",
-                    resource_id="dns-3",
-                    scope="zone:zone-123:litellm.openmerge.me",
-                ),
-                # ADR 0020: the IdP record is wizard-owned DNS on this box, so
-                # the whole route set comes back as owned reuse.
-                OwnedResource(
-                    resource_type="cloudflare_dns_record",
-                    resource_id="dns-4",
-                    scope="zone:zone-123:auth.openmerge.me",
-                ),
-            ),
-        ),
-        preserved_phases=("networking",),
-        networking_backend=networking_backend,
     )
 
 
@@ -1060,9 +900,10 @@ def test_preserved_access_probe_is_state_dir_aware(
 def test_preserved_access_probe_resumes_pending_teardown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # ADR 0020 correction 12: a dry-run Access probe answering 'applied'
-    # means a teardown is pending — the preserved phase is not healthy and
-    # the modify must resume it (else gates would never come out).
+    # ADR 0020 correction 12, re-shaped by ADR 0029: the dry-run probe now
+    # answers 'plan_only' when a teardown is pending — the preserved phase
+    # is not healthy and the modify must resume it (else gates would never
+    # come out). 'applied' no longer exists on a dry run: creation is gone.
     from dokploy_wizard.lifecycle.drift import LifecycleDriftError
 
     desired_state = resolve_desired_state(
@@ -1084,7 +925,7 @@ def test_preserved_access_probe_resumes_pending_teardown(
         "dokploy_wizard.lifecycle.drift.reconcile_cloudflare_access",
         lambda **_: SimpleNamespace(
             result=SimpleNamespace(
-                outcome="applied",
+                outcome="plan_only",
                 otp_provider=None,
                 applications=(),
                 policies=(),

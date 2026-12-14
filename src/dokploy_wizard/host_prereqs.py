@@ -16,6 +16,7 @@ from typing import Literal, Protocol
 from dokploy_wizard.host_cage import (
     CAGE_CHECK_NAME,
     DOCKER_DAEMON_JSON_PATH,
+    TRAEFIK_ACCESS_LOG_DIR,
     TRAEFIK_ACCESS_LOG_PATH,
     assess_host_cage,
     cage_files,
@@ -389,11 +390,11 @@ class UbuntuAptHostPrerequisiteBackend:
             self._run_privileged_command(command, failure_detail=f"applying {' '.join(command)}")
         self._apply_daemon_posture()
         self._run_privileged_command(
-            ("install", "-m", "0755", "-d", "/var/log/dokploy-wizard"),
-            failure_detail="creating the wizard log directory",
+            ("install", "-m", "0755", "-d", TRAEFIK_ACCESS_LOG_DIR),
+            failure_detail="creating the edge access log directory",
         )
-        # fail2ban tails the access log from day one; the directory is
-        # root-owned, so the file must exist before the jail starts. The
+        # fail2ban tails the access log from day one; the shared dynamic dir
+        # is root-owned, so the file must exist before the jail starts. The
         # rollout measured that noble's fail2ban user has no same-named
         # group (chown root:fail2ban -> invalid group), and the tailer only
         # needs READ, so the identity is root:root world-readable — Traefik

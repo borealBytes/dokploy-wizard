@@ -44,8 +44,8 @@ from dokploy_wizard.lifecycle import LifecyclePlan, classify_modify_request
 from dokploy_wizard.lifecycle.changes import _CASDOOR_SHARED_CONFIG_ENV_KEYS
 from dokploy_wizard.networking import CloudflareError
 from dokploy_wizard.networking.planner import (
-    _access_target_hostnames,
     _public_hostnames,
+    resolve_litellm_admin_hostname,
 )
 from dokploy_wizard.state import (
     STATE_FORMAT_VERSION,
@@ -789,9 +789,9 @@ def _classify(existing_values: dict[str, str], requested_values: dict[str, str])
     requested_raw = _raw({"STACK_NAME": "wizard-stack", **requested_values})
     existing_desired = resolve_desired_state(existing_raw)
     requested_desired = resolve_desired_state(requested_raw)
-    completed: tuple[str, ...] = _BASE_COMPLETED
-    if requested_desired.cloudflare_access_otp_emails:
-        completed = (*completed, "cloudflare_access")
+    # ADR 0029: the Access phase is always applicable, so a converged
+    # checkpoint names it even when the box never had OTP emails.
+    completed = (*_BASE_COMPLETED, "cloudflare_access")
     return classify_modify_request(
         existing_raw=existing_raw,
         existing_desired=existing_desired,
@@ -850,7 +850,9 @@ def test_modify_casdoor_projection_only_drift_schedules_shared_core() -> None:
     plan = classify_modify_request(
         existing_raw=requested_raw,
         existing_desired=existing_desired,
-        existing_applied=_applied_checkpoint(existing_desired, _BASE_COMPLETED),
+        existing_applied=_applied_checkpoint(
+            existing_desired, (*_BASE_COMPLETED, "cloudflare_access")
+        ),
         existing_ledger=OwnershipLedger(format_version=1, resources=()),
         requested_raw=requested_raw,
         requested_desired=requested_desired,
@@ -921,15 +923,33 @@ def test_public_hostnames_omit_casdoor_when_the_service_is_disabled() -> None:
     assert "casdoor" not in _public_hostnames(desired)
 
 
-def test_access_targets_gate_the_casdoor_console_alongside_the_litellm_admin() -> None:
+def test_public_hostnames_publish_the_casdoor_console_alongside_the_litellm_admin() -> None:
+    """ADR 0029: the Access gate is gone, but the DNS lane still publishes
+    both identity surfaces — casdoor rides desired hostnames, the LiteLLM
+    admin hostname is injected by the planner."""
     raw = _desired_env(CLOUDFLARE_ACCESS_OTP_EMAILS="owner@example.com")
     desired = resolve_desired_state(raw)
 
-    targets = _access_target_hostnames(raw_env=raw, desired_state=desired)
+    hostnames = _public_hostnames(
+        desired,
+        litellm_admin_hostname=resolve_litellm_admin_hostname(
+            raw_env=raw, desired_state=desired
+        ),
+    )
 
-    assert ("casdoor", "auth.example.com") in targets
-    assert ("litellm-admin", "litellm.example.com") in targets
+    assert hostnames["casdoor"] == "auth.example.com"
+    assert hostnames["litellm-admin"] == "litellm.example.com"
 
-    disabled = resolve_desired_state(_desired_env(CASDOOR_ENABLED="0", CLOUDFLARE_ACCESS_OTP_EMAILS="owner@example.com"))
-    disabled_targets = _access_target_hostnames(raw_env=_desired_env(CASDOOR_ENABLED="0"), desired_state=disabled)
-    assert all(key != "casdoor" for key, _hostname in disabled_targets)
+    disabled_raw = _desired_env(CASDOOR_ENABLED="0")
+    disabled = resolve_desired_state(disabled_raw)
+    disabled_hostnames = _public_hostnames(
+        disabled,
+        litellm_admin_hostname=resolve_litellm_admin_hostname(
+            raw_env=disabled_raw, desired_state=disabled
+        ),
+    )
+    assert "casdoor" not in disabled_hostnames
+    assert disabled_hostnames["litellm-admin"] == "litellm.example.com"
+
+
+

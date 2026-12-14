@@ -9,6 +9,7 @@ def root_install_env() -> RawEnvInput:
         values={
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "coder,seaweedfs",
             "CODER_WILDCARD_SUBDOMAIN": "*",
             "ENABLE_HEADSCALE": "false",

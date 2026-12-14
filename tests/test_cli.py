@@ -35,11 +35,6 @@ from dokploy_wizard.lifecycle import (
 )
 from dokploy_wizard.lifecycle import engine as lifecycle_engine
 from dokploy_wizard.lifecycle.drift import DriftEntry, DriftReport, LifecycleDriftError
-from dokploy_wizard.networking import planner as networking_planner
-from dokploy_wizard.networking.cloudflare import (
-    CloudflareAccessApplication,
-    CloudflareAccessPolicy,
-)
 from dokploy_wizard.packs import prompts as prompt_module
 from dokploy_wizard.packs.catalog import get_known_pack_names
 from dokploy_wizard.packs.prompts import (
@@ -115,6 +110,7 @@ def _modify_base_values(**overrides: str) -> dict[str, str]:
     values = {
         "STACK_NAME": "wizard-stack",
         "ROOT_DOMAIN": "example.com",
+        "VPS_HOST": "203.0.113.9",
         "ENABLE_MOODLE": "true",
         "AI_DEFAULT_API_KEY": "shared-key",
         "AI_DEFAULT_BASE_URL": "https://models.example.com/v1",
@@ -341,6 +337,7 @@ def test_resolve_desired_state_accepts_litellm_routing_env_and_rejects_removed_p
         {
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "ENABLE_CODER": "true",
             "AI_DEFAULT_PROVIDER": "openrouter",
             "AI_DEFAULT_MODEL": "anthropic/claude-sonnet-4",
@@ -360,6 +357,7 @@ def test_resolve_desired_state_accepts_litellm_routing_env_and_rejects_removed_p
         {
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "gitea",
         }
     )
@@ -373,6 +371,7 @@ def test_resolve_desired_state_accepts_litellm_routing_env_and_rejects_removed_p
         {
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "nextcloud,openclaw",
         }
     )
@@ -395,6 +394,7 @@ def test_gitea_env_flag_alias_resolves_identical_to_packs_form(
             {
                 "STACK_NAME": "wizard-stack",
                 "ROOT_DOMAIN": "example.com",
+                "VPS_HOST": "203.0.113.9",
                 "PACKS": "seaweedfs,coder,docuseal,moodle,filex",
                 "ENABLE_GITEA": "true",
             }
@@ -410,6 +410,7 @@ def test_gitea_env_flag_alias_resolves_identical_to_packs_form(
             {
                 "STACK_NAME": "wizard-stack",
                 "ROOT_DOMAIN": "example.com",
+                "VPS_HOST": "203.0.113.9",
                 "PACKS": "seaweedfs,coder,docuseal,moodle,filex,gitea",
             }
         )
@@ -614,87 +615,6 @@ def test_modify_shared_ai_defaults_rerun_shared_core_and_consumers() -> None:
     assert "AI_DEFAULT_MODEL" in coder_consumer_plan.reasons[0]
     assert no_consumer_plan.phases_to_run == ("shared_core",)
     assert coder_consumer_plan.phases_to_run == ("shared_core", "coder")
-
-
-def test_cloudflare_access_names_use_pack_display_labels() -> None:
-    class _FakeAccessBackend:
-        def get_access_application(
-            self, account_id: str, app_id: str
-        ) -> CloudflareAccessApplication | None:
-            del account_id, app_id
-            return None
-
-        def find_access_application_by_domain(
-            self, account_id: str, hostname: str
-        ) -> CloudflareAccessApplication | None:
-            del account_id, hostname
-            return None
-
-        def create_access_application(
-            self, *args: object, **kwargs: object
-        ) -> CloudflareAccessApplication:
-            raise AssertionError("dry-run test should not create access apps")
-
-        def get_access_policy(
-            self, account_id: str, app_id: str, policy_id: str
-        ) -> CloudflareAccessPolicy | None:
-            del account_id, app_id, policy_id
-            return None
-
-        def find_access_policy_by_name(
-            self, account_id: str, app_id: str, name: str
-        ) -> CloudflareAccessPolicy | None:
-            del account_id, app_id, name
-            return None
-
-        def create_access_policy(self, *args: object, **kwargs: object) -> CloudflareAccessPolicy:
-            raise AssertionError("dry-run test should not create access policies")
-
-    backend = cast(Any, _FakeAccessBackend())
-
-    pack_app, _ = networking_planner._resolve_access_application(
-        dry_run=True,
-        account_id="account-123",
-        pack_name="matrix",
-        hostname="matrix.example.com",
-        provider_id="provider-1",
-        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
-        backend=backend,
-    )
-    admin_app, _ = networking_planner._resolve_access_application(
-        dry_run=True,
-        account_id="account-123",
-        pack_name="litellm-admin",
-        hostname="litellm.example.com",
-        provider_id="provider-1",
-        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
-        backend=backend,
-    )
-    pack_policy, _ = networking_planner._resolve_access_policy(
-        dry_run=True,
-        account_id="account-123",
-        pack_name="matrix",
-        hostname="matrix.example.com",
-        app_id="app-1",
-        emails=("operator@example.com",),
-        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
-        backend=backend,
-    )
-    admin_policy, _ = networking_planner._resolve_access_policy(
-        dry_run=True,
-        account_id="account-123",
-        pack_name="litellm-admin",
-        hostname="litellm.example.com",
-        app_id="app-2",
-        emails=("operator@example.com",),
-        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
-        backend=backend,
-    )
-
-    assert pack_app.name == "matrix protected"
-    assert admin_app.name == "LiteLLM Admin protected"
-    assert pack_policy.name == "Allow matrix"
-    assert admin_policy.name == "Allow LiteLLM Admin"
 
 
 def test_help_lists_expected_subcommands() -> None:
@@ -1170,6 +1090,7 @@ def test_build_live_drift_report_classifies_required_collision_types(
             **parse_env_file(FIXTURES_DIR / "lifecycle-headscale.env").values,
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "moodle,coder,seaweedfs",
             "SEAWEEDFS_ACCESS_KEY": "seaweed-access",
             "SEAWEEDFS_SECRET_KEY": "seaweed-secret",
@@ -1269,6 +1190,7 @@ def test_build_live_drift_report_recognizes_label_backed_managed_compose_contain
             **parse_env_file(FIXTURES_DIR / "lifecycle-headscale.env").values,
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "docuseal,matrix,moodle,coder,seaweedfs",
             "SEAWEEDFS_ACCESS_KEY": "seaweed-access",
             "SEAWEEDFS_SECRET_KEY": "seaweed-secret",
@@ -1517,6 +1439,7 @@ def test_build_live_drift_report_treats_filex_office_sidecar_as_managed_filex_au
             **parse_env_file(FIXTURES_DIR / "lifecycle-headscale.env").values,
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "seaweedfs,filex",
         },
     )
@@ -1583,6 +1506,7 @@ def test_build_live_drift_report_treats_model_sync_sidecar_as_managed_litellm_au
             **parse_env_file(FIXTURES_DIR / "lifecycle-headscale.env").values,
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "",
             "LITELLM_OPENROUTER_API_KEY": "or-key",
         },
@@ -1657,6 +1581,7 @@ def test_build_live_drift_report_does_not_match_seaweedfs_alias_by_random_substr
             **parse_env_file(FIXTURES_DIR / "lifecycle-headscale.env").values,
             "STACK_NAME": "openmerge",
             "ROOT_DOMAIN": "openmerge.me",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "seaweedfs",
             "SEAWEEDFS_ACCESS_KEY": "seaweed-access",
             "SEAWEEDFS_SECRET_KEY": "seaweed-secret",
@@ -1997,6 +1922,7 @@ def test_build_coder_backend_uses_litellm_virtual_key_for_hermes(
         values={
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "PACKS": "coder",
             "DOKPLOY_API_URL": "https://dokploy.example.com/api",
             "DOKPLOY_API_KEY": "dokploy-api-key",
@@ -2050,6 +1976,7 @@ def test_install_persists_post_auth_target_before_later_failure(
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -2241,7 +2168,7 @@ def test_install_classification_ignores_remote_helper_key_differences() -> None:
         {
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
-            "VPS_HOST": "203.0.113.10",
+            "VPS_HOST": "203.0.113.9",
             "VPS_ROOT_PASSWORD": "temporary-root-password",
         }
     )
@@ -2275,6 +2202,7 @@ def test_install_classification_ignores_docker_auth_pair_differences() -> None:
         {
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOCKER_USERNAME": "pusher",
             "DOCKER_PAT": "dckr_pat_transient",
         }
@@ -3453,6 +3381,7 @@ def test_ensure_dokploy_api_auth_rewrites_env_with_generated_key(
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -3529,6 +3458,7 @@ def test_ensure_dokploy_api_auth_refreshes_invalid_existing_key(
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -3602,6 +3532,7 @@ def test_ensure_dokploy_api_auth_reuses_project_key_when_ai_requires_session_aut
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -3667,6 +3598,7 @@ def test_ensure_dokploy_api_auth_accepts_new_project_key_when_ai_requires_sessio
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -3736,6 +3668,7 @@ def test_ensure_dokploy_api_auth_reuses_valid_existing_key_even_when_password_pr
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "changed-password",
@@ -3844,6 +3777,7 @@ def test_ensure_dokploy_api_auth_fails_when_auth_cannot_be_bootstrapped(
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -3888,6 +3822,7 @@ def test_run_install_flow_persists_scaffold_before_auth_bootstrap(
         values={
             "STACK_NAME": "guided-stack",
             "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
             "DOKPLOY_SUBDOMAIN": "dokploy",
             "DOKPLOY_ADMIN_EMAIL": "admin@example.com",
             "DOKPLOY_ADMIN_PASSWORD": "secret-123",
@@ -4609,7 +4544,6 @@ def test_remote_helper_keys_are_removed_from_persisted_raw_input() -> None:
         {
             "STACK_NAME": "wizard-stack",
             "ROOT_DOMAIN": "example.com",
-            "VPS_HOST": "203.0.113.10",
             "VPS_ROOT_PASSWORD": "temporary-root-password",
         }
     )
@@ -6308,11 +6242,11 @@ def test_litellm_sso_enabled_flip_reruns_shared_core_and_access() -> None:
     assert "cloudflare_access" in plan.phases_to_run
 
 
-def test_door_widens_access_applicability_without_otp_emails() -> None:
-    # A door box that never configured OTP emails must still be able to run
-    # the teardown lane; and because cloudflare_access is LAST in the order,
-    # a same-target modify resumes exactly that one phase from the existing
-    # checkpoint — no fold needed, noop after.
+def test_access_phase_is_always_applicable_after_direct_ingress() -> None:
+    # ADR 0029 supersedes correction 10's conditional widening: the Access
+    # lane is teardown-only, so the phase is ALWAYS applicable and LAST in
+    # the order. A pre-widening checkpoint resumes exactly that one phase on
+    # the next same-target modify — no fold needed, noop after.
     from dokploy_wizard.lifecycle import applicable_phases_for
 
     values = _modify_base_values(
@@ -6325,6 +6259,7 @@ def test_door_widens_access_applicability_without_otp_emails() -> None:
     assert "cloudflare_access" in phases
     assert phases[-1] == "cloudflare_access"
 
-    # Door off, no emails: the phase stays inapplicable (historical shape).
+    # Door off, no emails: the phase STILL applies (the sweep reports skipped
+    # without an Access call once the ledger is clean).
     plain = resolve_desired_state(_raw_input(_modify_base_values()))
-    assert "cloudflare_access" not in applicable_phases_for(plain)
+    assert "cloudflare_access" in applicable_phases_for(plain)

@@ -7,22 +7,6 @@ from typing import Any
 
 
 @dataclass(frozen=True)
-class PlannedTunnel:
-    action: str
-    tunnel_id: str
-    tunnel_name: str
-    dns_target: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "action": self.action,
-            "dns_target": self.dns_target,
-            "tunnel_id": self.tunnel_id,
-            "tunnel_name": self.tunnel_name,
-        }
-
-
-@dataclass(frozen=True)
 class PlannedDnsRecord:
     action: str
     hostname: str
@@ -37,24 +21,6 @@ class PlannedDnsRecord:
             "hostname": self.hostname,
             "proxied": self.proxied,
             "record_id": self.record_id,
-        }
-
-
-@dataclass(frozen=True)
-class PlannedTunnelConnector:
-    action: str
-    resource_id: str | None
-    resource_name: str
-    public_url: str
-    passed: bool | None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "action": self.action,
-            "passed": self.passed,
-            "public_url": self.public_url,
-            "resource_id": self.resource_id,
-            "resource_name": self.resource_name,
         }
 
 
@@ -100,19 +66,15 @@ class NetworkingResult:
     account_id: str
     zone_id: str
     validation_checks: tuple[str, ...]
-    tunnel: PlannedTunnel
     dns_records: tuple[PlannedDnsRecord, ...]
-    connector: PlannedTunnelConnector | None
     notes: tuple[str, ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "account_id": self.account_id,
-            "connector": None if self.connector is None else self.connector.to_dict(),
             "dns_records": [record.to_dict() for record in self.dns_records],
             "notes": list(self.notes),
             "outcome": self.outcome,
-            "tunnel": self.tunnel.to_dict(),
             "validation_checks": list(self.validation_checks),
             "zone_id": self.zone_id,
         }
@@ -121,7 +83,6 @@ class NetworkingResult:
 @dataclass(frozen=True)
 class NetworkingPhase:
     result: NetworkingResult
-    tunnel_resource_id: str | None
     dns_resource_ids: dict[str, str]
 
 

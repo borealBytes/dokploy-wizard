@@ -62,6 +62,11 @@ _SUPPORTED_TAILSCALE_KEYS = {
     "TAILSCALE_SUBNET_ROUTES",
 }
 _SUPPORTED_ACCESS_KEYS = {"CLOUDFLARE_ACCESS_OTP_EMAILS"}
+# ADR 0029: the cutover-only ACME staging knob must survive a modify pass —
+# it is the edge's static-config posture, read straight from raw env by the
+# networking planner (no DesiredState field on purpose: it changes nothing
+# about the desired topology, only which CA issues).
+_SUPPORTED_ACME_KEYS = {"CF_ACME_STAGING"}
 _SUPPORTED_HOSTNAME_KEYS = {
     "ROOT_DOMAIN",
     "DOKPLOY_SUBDOMAIN",
@@ -145,6 +150,7 @@ _SUPPORTED_MODIFY_KEYS = (
     | _SUPPORTED_DOKPLOY_ADMIN_KEYS
     | _SUPPORTED_TAILSCALE_KEYS
     | _SUPPORTED_ACCESS_KEYS
+    | _SUPPORTED_ACME_KEYS
     | _SUPPORTED_HOSTNAME_KEYS
     | _SUPPORTED_ENABLEMENT_KEYS
     | _SUPPORTED_MUTABLE_PACK_ENV_KEYS
@@ -416,17 +422,14 @@ def applicable_phases_for(desired_state: DesiredState) -> tuple[str, ...]:
         phases.add("gitea")
     if "coder" in desired_state.enabled_packs:
         phases.add("coder")
-    if _access_enabled(desired_state):
-        phases.add("cloudflare_access")
-    elif desired_state.casdoor_front_door and desired_state.shared_core.litellm is not None:
-        # ADR 0020 directive: the teardown lane must be REACHABLE on a door box
-        # that never configured OTP emails — a stale Access app (operator-made
-        # or predecessor-owned, box-measured) sits before the door's hostname,
-        # and the phase only runs when applicable. The phase itself stays
-        # cheap: no oracle, no owned/stale app, no side effect. Appended LAST
-        # in PHASE_ORDER, so the widened set resumes exactly one phase from an
-        # existing checkpoint and lands on noop after.
-        phases.add("cloudflare_access")
+    # ADR 0029: the Access phase is ALWAYS applicable — it is teardown-only
+    # now, and mid-cutover boxes must be able to shed apps, policies, and the
+    # OTP provider regardless of OTP emails (correction 12's widening, made
+    # unconditional). Converged boxes pay nothing: the sweep sees no owned
+    # rows and no stale app and returns skipped without an Access call.
+    # Appended LAST in PHASE_ORDER, so widening an existing checkpoint resumes
+    # exactly one phase and lands on noop after.
+    phases.add("cloudflare_access")
     return tuple(phase for phase in PHASE_ORDER if phase in phases)
 
 
@@ -555,9 +558,17 @@ def classify_modify_request(
             phases_to_run.add("coder")
     if effective_changed_keys & _SUPPORTED_AUTH_KEYS:
         phases_to_run.add("networking")
-    if effective_changed_keys & (_SUPPORTED_AUTH_KEYS | _SUPPORTED_ACCESS_KEYS) and _access_enabled(
-        requested_desired
-    ):
+    if effective_changed_keys & _SUPPORTED_ACME_KEYS:
+        # The staging/prod CA flip is the cutover pass itself: networking
+        # rewrites the Traefik static posture (add/remove caServer) and the
+        # Access sweep rides the same pass so a tunnel-era box retires the
+        # proxy leftovers while the edge is being re-pointed anyway (ADR 0029).
+        phases_to_run.update({"networking", "cloudflare_access"})
+    # ADR 0029: the Access phase is teardown-only, so every rule that used to
+    # fold it in "when Access is enabled" now folds it in unconditionally:
+    # the pass either sheds owned rows/stale gates or converges to skipped
+    # without a single Access API call.
+    if effective_changed_keys & (_SUPPORTED_AUTH_KEYS | _SUPPORTED_ACCESS_KEYS):
         phases_to_run.add("cloudflare_access")
     if (
         effective_changed_keys & _CODER_RUNTIME_ENV_KEYS
@@ -600,11 +611,10 @@ def classify_modify_request(
                     requested_desired,
                 )
             )
-    if (
-        existing_desired.cloudflare_access_otp_emails
-        != requested_desired.cloudflare_access_otp_emails
-        and _access_enabled(requested_desired)
-    ):
+    if existing_desired.cloudflare_access_otp_emails != requested_desired.cloudflare_access_otp_emails:
+        # Any drift in the (now legacy) recipient list re-runs the teardown
+        # lane: on the disable path it sheds owned rows instead of stranding
+        # them in the ledger; on any other change it is a cheap no-op.
         phases_to_run.add("cloudflare_access")
     if effective_changed_keys & _OUTBOUND_MAIL_ENV_KEYS:
         phases_to_run.add("shared_core")
@@ -646,31 +656,28 @@ def classify_modify_request(
         # into the same plan (their renders read the state document fresh).
         phases_to_run.update(_federated_pack_phases(requested_desired))
         if effective_changed_keys & {"CASDOOR_ENABLED", "CASDOOR_SUBDOMAIN"}:
-            # The hostname moves: networking owns the DNS record and the
-            # tunnel ingress; the Access app exists only on OTP boxes.
+            # The hostname moves: networking owns the DNS record, and any
+            # Access-era gate under the OLD hostname comes out on the same
+            # pass (ADR 0029 teardown).
             phases_to_run.add("networking")
-            if _access_enabled(requested_desired):
-                phases_to_run.add("cloudflare_access")
-        if effective_changed_keys & {"LITELLM_SSO_ENABLED"} and _access_enabled(
-            requested_desired
-        ):
-            # The gate over the LiteLLM admin hostname flips with the login
-            # that replaces it (on with the door, off when the door ships).
+            phases_to_run.add("cloudflare_access")
+        if effective_changed_keys & {"LITELLM_SSO_ENABLED"}:
+            # A gate over the LiteLLM admin hostname, if any still exists,
+            # is swept whenever the login story changes under it.
             phases_to_run.add("cloudflare_access")
     if set(removed_packs) & _LITELLM_CONSUMER_PHASES:
         phases_to_run.add("shared_core")
     phases_to_run.update(_hostname_change_phases(existing_desired, requested_desired))
-    if "ROOT_DOMAIN" in effective_changed_keys and _access_enabled(requested_desired):
-        # A domain rotation rewrites every hostname, including the derived LiteLLM
-        # admin hostname the Access application protects, so the policy has to be
-        # re-applied or the admin UI comes up unguarded on the new domain.
+    if "ROOT_DOMAIN" in effective_changed_keys:
+        # A domain rotation rewrites every hostname, including the derived
+        # LiteLLM admin hostname; any Access-era gate under an old hostname
+        # is out of scope for the zone now and must be swept (ADR 0029).
         phases_to_run.add("cloudflare_access")
     if effective_changed_keys & _LITELLM_ADMIN_HOSTNAME_ENV_KEYS:
-        # networking publishes the DNS record and the Access application for the admin
-        # hostname, and shared_core re-renders the LiteLLM service that advertises it.
-        phases_to_run.update({"networking", _LITELLM_PHASE})
-        if _access_enabled(requested_desired):
-            phases_to_run.add("cloudflare_access")
+        # networking publishes the grey DNS record for the admin hostname,
+        # shared_core re-renders the LiteLLM service that advertises it, and
+        # the Access lane sweeps any gate left under the OLD admin hostname.
+        phases_to_run.update({"networking", _LITELLM_PHASE, "cloudflare_access"})
     phases_to_run.update(_new_pack_phases(existing_desired, requested_desired))
 
     access_disable_only = bool(existing_desired.cloudflare_access_otp_emails) and not bool(
@@ -924,12 +931,6 @@ def _sorted_reasons(changed_keys: set[str], phases_to_run: set[str]) -> tuple[st
         f"Supported modify keys changed: {sorted(changed_keys)}.",
         f"Lifecycle phases scheduled in fixed order: {scheduled_phases}.",
     )
-
-
-def _access_enabled(desired_state: DesiredState) -> bool:
-    # Gate on the operator's intent: the hostnames Access protects come from
-    # _access_target_hostnames, and no surviving pack implies Access on its own.
-    return bool(desired_state.cloudflare_access_otp_emails)
 
 
 def _model_sync_projection_drift_only(

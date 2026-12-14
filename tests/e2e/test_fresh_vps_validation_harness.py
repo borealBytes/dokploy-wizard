@@ -25,6 +25,7 @@ def _run_harness(*args: str) -> subprocess.CompletedProcess[str]:
 def _write_install_env(path: Path) -> Path:
     path.write_text(
         "ROOT_DOMAIN=example.com\n"
+                "VPS_HOST=203.0.113.9\n"
         "STACK_NAME=example\n"
         "PACKS=moodle\n"
         "DOKPLOY_API_URL=http://127.0.0.1:3000\n",

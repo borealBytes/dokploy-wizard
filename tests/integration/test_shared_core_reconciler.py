@@ -22,10 +22,7 @@ from dokploy_wizard.dokploy import (
 )
 from dokploy_wizard.networking import (
     CloudflareAccessApplication,
-    CloudflareAccessIdentityProvider,
-    CloudflareAccessPolicy,
     CloudflareDnsRecord,
-    CloudflareTunnel,
 )
 from dokploy_wizard.packs.headscale import HeadscaleResourceRecord
 from dokploy_wizard.state import (
@@ -71,11 +68,8 @@ class FakeDokployBackend:
 
 @dataclass
 class FakeCloudflareBackend:
-    existing_tunnel: CloudflareTunnel | None = None
     dns_records: dict[str, CloudflareDnsRecord] = field(default_factory=dict)
-    access_provider: CloudflareAccessIdentityProvider | None = None
     access_apps: dict[str, CloudflareAccessApplication] = field(default_factory=dict)
-    access_policies: dict[str, CloudflareAccessPolicy] = field(default_factory=dict)
     deleted_access_providers: list[str] = field(default_factory=list)
 
     def validate_account_access(self, account_id: str) -> None:
@@ -83,28 +77,6 @@ class FakeCloudflareBackend:
 
     def validate_zone_access(self, zone_id: str) -> None:
         return None
-
-    def get_tunnel(self, account_id: str, tunnel_id: str) -> CloudflareTunnel | None:
-        if self.existing_tunnel is not None and self.existing_tunnel.tunnel_id == tunnel_id:
-            return self.existing_tunnel
-        return None
-
-    def find_tunnel_by_name(self, account_id: str, tunnel_name: str) -> CloudflareTunnel | None:
-        if self.existing_tunnel is not None and self.existing_tunnel.name == tunnel_name:
-            return self.existing_tunnel
-        return None
-
-    def create_tunnel(self, account_id: str, tunnel_name: str) -> CloudflareTunnel:
-        self.existing_tunnel = CloudflareTunnel(tunnel_id="nextcloud-tunnel", name=tunnel_name)
-        return self.existing_tunnel
-
-    def get_tunnel_token(self, account_id: str, tunnel_id: str) -> str:
-        return f"token-{tunnel_id}"
-
-    def update_tunnel_configuration(
-        self, account_id: str, tunnel_id: str, ingress: tuple[dict[str, object], ...]
-    ) -> None:
-        del account_id, tunnel_id, ingress
 
     def ensure_always_use_https(self, zone_id: str) -> bool:
         if not hasattr(self, "always_use_https_calls"):
@@ -166,102 +138,15 @@ class FakeCloudflareBackend:
         self.dns_records[hostname] = record
         return record
 
-    def get_access_identity_provider(
-        self, account_id: str, provider_id: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        del account_id
-        if self.access_provider is not None and self.access_provider.provider_id == provider_id:
-            return self.access_provider
-        return None
-
-    def find_access_identity_provider_by_name(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider | None:
-        del account_id
-        if self.access_provider is not None and self.access_provider.name == name:
-            return self.access_provider
-        return None
-
-    def create_access_identity_provider(
-        self, account_id: str, name: str
-    ) -> CloudflareAccessIdentityProvider:
-        del account_id
-        self.access_provider = CloudflareAccessIdentityProvider(
-            provider_id="otp-provider-1",
-            name=name,
-            provider_type="onetimepin",
-        )
-        return self.access_provider
-
-    def get_access_application(
-        self, account_id: str, app_id: str
-    ) -> CloudflareAccessApplication | None:
-        del account_id
-        return next((item for item in self.access_apps.values() if item.app_id == app_id), None)
-
     def find_access_application_by_domain(
         self, account_id: str, domain: str
     ) -> CloudflareAccessApplication | None:
         del account_id
         return self.access_apps.get(domain)
 
-    def create_access_application(
-        self,
-        account_id: str,
-        *,
-        name: str,
-        domain: str,
-        allowed_identity_provider_ids: tuple[str, ...],
-    ) -> CloudflareAccessApplication:
-        del account_id
-        app = CloudflareAccessApplication(
-            app_id=f"app-{domain}",
-            name=name,
-            domain=domain,
-            app_type="self_hosted",
-            allowed_identity_provider_ids=allowed_identity_provider_ids,
-        )
-        self.access_apps[domain] = app
-        return app
-
-    def get_access_policy(
-        self, account_id: str, app_id: str, policy_id: str
-    ) -> CloudflareAccessPolicy | None:
-        del account_id, policy_id
-        return self.access_policies.get(app_id)
-
-    def find_access_policy_by_name(
-        self, account_id: str, app_id: str, name: str
-    ) -> CloudflareAccessPolicy | None:
-        del account_id
-        policy = self.access_policies.get(app_id)
-        if policy is not None and policy.name == name:
-            return policy
-        return None
-
     def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None:
         del account_id
         self.deleted_access_providers.append(provider_id)
-
-    def create_access_policy(
-        self,
-        account_id: str,
-        *,
-        app_id: str,
-        name: str,
-        emails: tuple[str, ...],
-    ) -> CloudflareAccessPolicy:
-        del account_id
-        policy = CloudflareAccessPolicy(
-            policy_id=f"policy-{app_id}",
-            app_id=app_id,
-            name=name,
-            decision="allow",
-            emails=emails,
-        )
-        self.access_policies[app_id] = policy
-        return policy
-
 
 @dataclass
 class FakeSharedCoreBackend:
@@ -555,13 +440,13 @@ def test_install_plans_and_persists_shared_core_once_for_matrix(tmp_path: Path) 
         "shared_core",
         "headscale",
         "matrix",
+        "cloudflare_access",  # ADR 0029 teardown lane, always LAST
     )
     assert loaded_state.ownership_ledger is not None
     assert {
         (resource.resource_type, resource.scope)
         for resource in loaded_state.ownership_ledger.resources
     } == {
-        ("cloudflare_tunnel", "account:account-123"),
         ("cloudflare_dns_record", "zone:zone-123:dokploy.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:litellm.example.com"),
         ("cloudflare_dns_record", "zone:zone-123:auth.example.com"),
@@ -607,11 +492,7 @@ def test_install_rerun_reuses_owned_shared_core_resources(tmp_path: Path) -> Non
         raw_env=raw_env,
         bootstrap_backend=FakeDokployBackend(True, True),
         networking_backend=FakeCloudflareBackend(
-            existing_tunnel=CloudflareTunnel(
-                tunnel_id="nextcloud-tunnel",
-                name="nextcloud-stack-tunnel",
-            ),
-            dns_records={
+                        dns_records={
                 "litellm.example.com": CloudflareDnsRecord(
                     record_id="dns-litellm.example.com",
                     name="litellm.example.com",
@@ -713,11 +594,7 @@ def test_install_fails_closed_when_shared_core_owned_resource_drifted(tmp_path: 
             raw_env=raw_env,
             bootstrap_backend=FakeDokployBackend(True, True),
             networking_backend=FakeCloudflareBackend(
-                existing_tunnel=CloudflareTunnel(
-                    tunnel_id="nextcloud-tunnel",
-                    name="nextcloud-stack-tunnel",
-                ),
-                dns_records={
+                                dns_records={
                     "litellm.example.com": CloudflareDnsRecord(
                         record_id="dns-litellm.example.com",
                         name="litellm.example.com",
@@ -772,7 +649,7 @@ def test_dokploy_shared_core_backend_creates_project_compose_and_reuses_owned_re
             values={
                 "STACK_NAME": "nextcloud-stack",
                 "ROOT_DOMAIN": "example.com",
-               "VPS_HOST": "203.0.113.9",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_MATRIX": "true",
                 "DOKPLOY_API_URL": "https://dokploy.example.com",
                 "DOKPLOY_API_KEY": "dokp-key-123",
@@ -866,7 +743,7 @@ def test_shared_core_reconciles_litellm_after_postgres_allocations() -> None:
             values={
                 "STACK_NAME": "nextcloud-stack",
                 "ROOT_DOMAIN": "example.com",
-               "VPS_HOST": "203.0.113.9",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_MATRIX": "true",
             },
         )
@@ -900,7 +777,7 @@ def test_dokploy_shared_core_backend_defers_litellm_runtime_until_explicit_recon
             values={
                 "STACK_NAME": "nextcloud-stack",
                 "ROOT_DOMAIN": "example.com",
-               "VPS_HOST": "203.0.113.9",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_MATRIX": "true",
                 "DOKPLOY_API_URL": "https://dokploy.example.com",
                 "DOKPLOY_API_KEY": "dokp-key-123",
@@ -945,7 +822,7 @@ def test_dokploy_shared_core_backend_updates_existing_compose_when_mail_relay_co
             values={
                 "STACK_NAME": "docuseal-stack",
                 "ROOT_DOMAIN": "example.com",
-               "VPS_HOST": "203.0.113.9",
+                "VPS_HOST": "203.0.113.9",
                 "ENABLE_DOCUSEAL": "true",
                 "DOKPLOY_API_URL": "https://dokploy.example.com",
                 "DOKPLOY_API_KEY": "dokp-key-123",
