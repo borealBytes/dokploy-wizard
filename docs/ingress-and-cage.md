@@ -140,33 +140,45 @@ that leaves firewall, fail2ban, and Docker daemon posture untouched.
 ## The credential lane: the cf-CLI device-flow bootstrap (B5)
 
 `CLOUDFLARE_API_TOKEN` is optional. On an interactive install with
-`CLOUDFLARE_BOOTSTRAP=1`, the wizard mints its own credential: the official
-`cf` CLI's device flow (`cf auth login --device --no-browser`, RFC 8628, the
-CLI's own 300 s cap) takes the operator's consent at a printed URL, then
-`cf accounts tokens create` mints a zone-scoped `{stack}-wizard` account token
-— Zone Read + DNS Edit, permission-group ids resolved live by name so a
-renamed upstream group aborts the mint instead of silently under-granting.
+`CLOUDFLARE_BOOTSTRAP=1`, the wizard mints its own credential. It first
+probes the box's existing `cf` CLI session (`session_can_mint`: the user
+token catalog and the zone lookup — the two ceilings the lane lives under);
+only when that session cannot mint does the device flow run
+(`cf auth login --device --no-browser --force --scopes zone:read --scopes
+user:read --scopes user-api-tokens.write`, RFC 8628, the CLI's own 300 s
+cap — and `--scopes` REPLACES the 478-scope defaults). On the consent screen
+the **"API Tokens Write"** toggle under *Sensitive scopes* must stay ON.
+Then `cf user tokens create` mints a zone-scoped `{stack}-wizard` **user**
+token (`cfut_`) — Zone Read + DNS Read + DNS Write (the runtime adoption
+lane reads records, so a two-group token would mint green and die at the
+first networking modify), permission-group ids resolved live by name from
+the user catalog so a renamed upstream group aborts the mint instead of
+silently under-granting.
 
 Posture:
 
 - the mint persists at state `cloudflare/token` (0600) with a config document
   and an ownership-ledger row (`account:{id}:api-token:{stack}-wizard`) — the
-  ledger is the uninstall authority and uninstall revokes by value (the
-  zone-scoped token carries no token:edit, so self-revocation is the only lane
-  it can present; already-gone converges as a note);
+  ledger is the uninstall authority and uninstall destroys the token
+  **by id** (`cf user tokens delete <id> --force`, authenticated by the cf
+  CLI login session: there is no self-revocation lane — the CLI has no
+  revoke verb and a zone-scoped user token cannot delete even itself;
+  already-gone converges as a note, and a pass without a capable authority
+  fails actionably with the id printed and the docs kept);
 - the state-dir token, account id, and zone id **outrank** env values at
   consumption: once the wizard minted its own credential, dropping
   `CLOUDFLARE_API_TOKEN` into the env file does not silently swap what Traefik
   and the DNS lane run under;
-- every pass verifies the stored token; a stale one rotates (env token as mint
-  authority if present, else device consent);
+- every pass verifies the stored token (the CLI answers `user tokens verify`
+  UNWRAPPED — `{"id","status"}`); a stale one rotates: destroy the old by id
+  FIRST, then mint the replacement (env token or login session as authority);
 - non-interactive passes never prompt — they reuse the state token or fail
   with a pointer to this key;
 - a hand-made token remains as-is forever for boxes that keep using one (that
   lane never calls cf at all), and `CLOUDFLARE_ZONE_ID` itself is optional —
-  the wizard resolves it from the root domain. The converged box needs Zone DNS
-  Edit and nothing else; the token is read fresh, and the wizard never touches
-  zone settings.
+  the wizard resolves it from the root domain. The converged box needs Zone
+  Read, DNS Read, and DNS Write on its own zone and nothing else; the token is
+  read fresh, and the wizard never touches zone settings.
 
 ## The managed DNS set (B6), and what the tunnel left behind
 
