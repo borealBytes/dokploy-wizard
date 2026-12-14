@@ -696,3 +696,16 @@ Gallery duty folded in the same sweep: the `day2/cli-dokploy` fixture now
 prints the post-B6 roster (cloudflared gone from the box and the frame),
 and the studio measures terminal frames from the document instead of
 guessing line pitch, so a growing roster can never clip again.
+
+### Addendum (2026-12-14, night): the remote helper carries a PTY for device-flow installs
+
+Pre-flight for the B7 fresh-box `proof`: the device lane refuses to fire on a
+non-TTY pass (by design — the operator must SEE the URL and one-time code),
+and the remote helper ran every command over a plain `exec_command` channel.
+The proof flow now decides per-run from the env file it uploads: opted into
+`CLOUDFLARE_BOOTSTRAP` with no `CLOUDFLARE_API_TOKEN` means consent is
+coming, so the two install commands run under an allocated PTY (the stream
+layer already strips the PTY's CRs; the CLI's stderr merges into the same
+channel, so the code prints as a live `[remote:mutate-install:stdout]` line).
+Everything else keeps the plain exec lane. Without this the B7 proof would
+die at exactly the step it exists to witness.

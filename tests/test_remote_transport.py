@@ -16,6 +16,7 @@ class FakeTransport:
         self.uploads: list[tuple[str, str]] = []
         self.chmod_calls: list[tuple[str, int]] = []
         self.commands: list[tuple[str, str]] = []
+        self.pty_calls: list[tuple[str, bool]] = []
 
     def ensure_dir(self, remote_path: str) -> None:
         self.created_directories.append(remote_path)
@@ -26,8 +27,9 @@ class FakeTransport:
     def chmod(self, remote_path: str, mode: int) -> None:
         self.chmod_calls.append((remote_path, mode))
 
-    def run(self, subcommand: str, command: str) -> None:
+    def run(self, subcommand: str, command: str, *, pty: bool = False) -> None:
         self.commands.append((subcommand, command))
+        self.pty_calls.append((subcommand, pty))
         failure = self.failures.get(subcommand)
         if failure is not None:
             raise RuntimeError(failure)
@@ -495,4 +497,93 @@ def test_verbose_stream_outputs_heartbeat_for_silent_remote_command(
             "progress",
             "still running mutate-install (1s elapsed, waiting for output)",
         ),
+    ]
+
+
+def test_run_proof_allocates_pty_for_installs_when_env_opts_into_device_flow(
+    remote_transport_subject: ModuleType,
+    make_fake_transport: Any,
+    repo_archive: Path,
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".install.env"
+    env_file.write_text(
+        "ROOT_DOMAIN=example.com\nCLOUDFLARE_BOOTSTRAP=true\n", encoding="utf-8"
+    )
+    transport = make_fake_transport()
+    session = _build_session(remote_transport_subject, transport=transport)
+    session.upload_bundle(repo_archive=repo_archive, install_env_file=env_file)
+
+    session.run_proof(strict_idempotency=True)
+
+    # The install commands must run on a TTY so the cf device flow will fire
+    # (the wizard trusts that lane only when the operator can SEE the code);
+    # the rest of the proof stays on the plain exec lane.
+    assert transport.pty_calls == [
+        ("mutate-install", True),
+        ("verify-services", False),
+        ("assert-strict-idempotency", True),
+        ("inspect-state", False),
+    ]
+
+
+def test_run_proof_keeps_installs_off_pty_when_env_carries_token(
+    remote_transport_subject: ModuleType,
+    make_fake_transport: Any,
+    repo_archive: Path,
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".install.env"
+    env_file.write_text(
+        "ROOT_DOMAIN=example.com\nCLOUDFLARE_BOOTSTRAP=1\nCLOUDFLARE_API_TOKEN=dummy\n",
+        encoding="utf-8",
+    )
+    transport = make_fake_transport()
+    session = _build_session(remote_transport_subject, transport=transport)
+    session.upload_bundle(repo_archive=repo_archive, install_env_file=env_file)
+
+    session.run_proof()
+
+    assert all(not pty for _, pty in transport.pty_calls)
+
+
+def test_device_flow_env_probe_tolerates_missing_file(remote_transport_subject: ModuleType) -> None:
+    assert remote_transport_subject._install_env_requests_device_flow(None) is False
+    assert (
+        remote_transport_subject._install_env_requests_device_flow(Path("/no/such/env"))
+        is False
+    )
+
+
+def test_paramiko_transport_passes_get_pty_flag(remote_transport_subject: ModuleType) -> None:
+    recorded: list[tuple[str, bool]] = []
+
+    class _Channel:
+        def recv_exit_status(self) -> int:
+            return 0
+
+    class _Stream:
+        channel = _Channel()
+
+        def read(self) -> bytes:
+            return b""
+
+    class _Client:
+        def exec_command(
+            self, command: str, *, get_pty: bool = False
+        ) -> tuple[None, _Stream, _Stream]:
+            recorded.append((command, get_pty))
+            return None, _Stream(), _Stream()
+
+    transport = remote_transport_subject.ParamikoRemoteTransport(
+        client=_Client(),
+        remote_root="/root/dokploy-wizard",
+    )
+
+    transport.run("mutate-install", "true", pty=True)
+    transport.run("verify-services", "true")
+
+    assert recorded == [
+        ("cd /root/dokploy-wizard && true", True),
+        ("cd /root/dokploy-wizard && true", False),
     ]

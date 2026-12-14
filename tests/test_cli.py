@@ -143,6 +143,7 @@ def _classify_modify_plan(
 class _ProofTransport:
     def __init__(self) -> None:
         self.commands: list[tuple[str, str]] = []
+        self.pty_calls: list[tuple[str, bool]] = []
         self.ensured_dirs: list[str] = []
         self.uploads: list[tuple[Path, str]] = []
         self.chmods: list[tuple[str, int]] = []
@@ -156,8 +157,9 @@ class _ProofTransport:
     def chmod(self, remote_path: str, mode: int) -> None:
         self.chmods.append((remote_path, mode))
 
-    def run(self, subcommand: str, command: str) -> None:
+    def run(self, subcommand: str, command: str, *, pty: bool = False) -> None:
         self.commands.append((subcommand, command))
+        self.pty_calls.append((subcommand, pty))
 
 
 def test_compose_hash_state_round_trips_through_applied_checkpoint() -> None:
@@ -274,6 +276,9 @@ def test_remote_proof_default_flow_is_verification_first_after_install() -> None
             "--state-dir /root/dokploy-wizard/state",
         ),
     ]
+    # No env file was uploaded with the session: the device-flow probe sees no
+    # CLOUDFLARE_BOOTSTRAP and every command keeps the plain exec lane.
+    assert all(not pty for _, pty in transport.pty_calls)
 
 
 def test_remote_proof_strict_mode_keeps_explicit_idempotency_install() -> None:

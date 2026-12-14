@@ -24,6 +24,41 @@ def _redact_secret(value: str, password: str | None) -> str:
     return redact_text(value)
 
 
+# Must match cf_bootstrap._BOOTSTRAP_TRUTHY; duplicated to keep this module
+# free of the networking import chain (the proof layer stays transport-only).
+_BOOTSTRAP_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def _install_env_requests_device_flow(env_path: Path | None) -> bool:
+    """True when the uploaded env opts into the B5 device flow.
+
+    Opted-in (CLOUDFLARE_BOOTSTRAP truthy) AND no CLOUDFLARE_API_TOKEN: that
+    combination makes the remote install run the blocking cf device login,
+    which the wizard only trusts on a TTY — so the transport must allocate a
+    PTY for the install commands.
+    """
+    if env_path is None:
+        return False
+    opt_in = False
+    has_token = False
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip("'\"")
+        if key == "CLOUDFLARE_BOOTSTRAP":
+            opt_in = value.lower() in _BOOTSTRAP_TRUTHY
+        elif key == "CLOUDFLARE_API_TOKEN":
+            has_token = value != ""
+    return opt_in and not has_token
+
+
 class RemoteCommandFailure(RuntimeError):
     """Raised when a remote lifecycle command fails."""
 
@@ -46,7 +81,7 @@ class RemoteTransport(Protocol):
 
     def chmod(self, remote_path: str, mode: int) -> None: ...
 
-    def run(self, subcommand: str, command: str) -> None: ...
+    def run(self, subcommand: str, command: str, *, pty: bool = False) -> None: ...
 
 
 class RemoteTransportSession:
@@ -63,11 +98,13 @@ class RemoteTransportSession:
         self.remote_install_env_path = posixpath.join(self.remote_root, ".install.env")
         self.remote_state_dir = posixpath.join(self.remote_root, "state")
         self.progress_callback = progress_callback
+        self.local_install_env_path: Path | None = None
 
     def upload_bundle(self, repo_archive: Path, install_env_file: Path) -> None:
         self.transport.ensure_dir(self.remote_root)
         self.transport.upload(repo_archive, self.remote_archive_path)
         self.transport.upload(install_env_file, self.remote_install_env_path)
+        self.local_install_env_path = install_env_file
         self.transport.chmod(self.remote_install_env_path, 0o600)
 
     def run_proof(
@@ -102,8 +139,22 @@ class RemoteTransportSession:
 
         commands.append(("inspect-state", self._build_inspect_state_command()))
 
+        # ADR 0029 B5: a credential-less bootstrap install runs the cf device
+        # flow, and the wizard only trusts that lane on a TTY (the operator
+        # must SEE the URL + one-time code). Allocating a PTY for the install
+        # commands is therefore decided from the uploaded env file: opted in
+        # and no API token means consent is coming. The stream layer already
+        # tolerates the PTY's CRLF translation, and stderr merges into the
+        # same channel — the code prints as a live stream line.
+        install_needs_tty = _install_env_requests_device_flow(self.local_install_env_path)
+        tty_subcommands = frozenset({"mutate-install", "assert-strict-idempotency"})
         for subcommand, command in commands:
-            self.run_command(subcommand=subcommand, command=command, password=password)
+            self.run_command(
+                subcommand=subcommand,
+                command=command,
+                password=password,
+                pty=install_needs_tty and subcommand in tty_subcommands,
+            )
 
     def run_command(
         self,
@@ -111,11 +162,12 @@ class RemoteTransportSession:
         subcommand: str,
         command: str,
         password: str | None = None,
+        pty: bool = False,
     ) -> None:
         self._emit_progress(f"starting remote command: {subcommand}")
         started = time.monotonic()
         try:
-            self.transport.run(subcommand, command)
+            self.transport.run(subcommand, command, pty=pty)
         except RemoteCommandFailure:
             elapsed = time.monotonic() - started
             self._emit_progress(f"failed remote command: {subcommand} ({elapsed:.1f}s)")
@@ -294,8 +346,8 @@ class ParamikoRemoteTransport:
         finally:
             sftp.close()
 
-    def run(self, subcommand: str, command: str) -> None:
-        self._exec(command, in_remote_root=True, subcommand=subcommand)
+    def run(self, subcommand: str, command: str, *, pty: bool = False) -> None:
+        self._exec(command, in_remote_root=True, subcommand=subcommand, pty=pty)
 
     def close(self) -> None:
         self.client.close()
@@ -306,11 +358,12 @@ class ParamikoRemoteTransport:
         *,
         in_remote_root: bool = False,
         subcommand: str = "remote",
+        pty: bool = False,
     ) -> None:
         remote_command = command
         if in_remote_root:
             remote_command = f"cd {shlex.quote(self.remote_root)} && {command}"
-        _stdin, stdout, stderr = self.client.exec_command(remote_command)
+        _stdin, stdout, stderr = self.client.exec_command(remote_command, get_pty=pty)
         if self.verbose and self.output_callback is not None:
             exit_status, stdout_text, stderr_text = self._stream_command_output(
                 stdout.channel,
