@@ -6397,6 +6397,48 @@ def test_preflight_allows_ports_for_interrupted_first_pass_with_healthy_bootstra
     assert allowance == REQUIRED_PORTS
 
 
+def test_preflight_allows_ports_for_the_burn_box_resume_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The exact plan the classifier returned on the burn box (measured):
+    # mode=resume, start_phase=preflight, zero completed steps, and the
+    # bootstrap phase inside phases_to_run - where reconcile_dokploy
+    # converges against the healthy stack as already_present.
+    allowance = _preflight_port_allowance(
+        monkeypatch,
+        loaded_state=_scaffold_state(()),
+        lifecycle_plan=SimpleNamespace(
+            mode="resume",
+            start_phase="preflight",
+            phases_to_run=("preflight", "dokploy_bootstrap", "networking", "shared_core"),
+        ),
+        existing_state=True,
+        healthy=True,
+    )
+    assert allowance == REQUIRED_PORTS
+
+
+def test_preflight_rejects_a_resume_plan_that_never_touches_the_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A resume plan that skips the bootstrap phase entirely while nothing
+    # records it completed (e.g. a manual --force-phase far downstream on a
+    # checkpoint that lost the bootstrap step): the ports are unexplained,
+    # so preflight must still fail rather than bless a squatter.
+    allowance = _preflight_port_allowance(
+        monkeypatch,
+        loaded_state=_scaffold_state(()),
+        lifecycle_plan=SimpleNamespace(
+            mode="resume",
+            start_phase="networking",
+            phases_to_run=("networking", "shared_core"),
+        ),
+        existing_state=True,
+        healthy=True,
+    )
+    assert allowance == ()
+
+
 def test_preflight_still_rejects_when_a_tracked_install_exists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

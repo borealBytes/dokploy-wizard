@@ -801,3 +801,20 @@ Two negatives pinned as tests: a state dir with completed steps still fails
 and an empty scaffold behind an UNHEALTHY bootstrap still fails (the proof is
 `is_healthy()`, not hope). The same lesson had already been paid once in the
 drift-gate lane (the FileX sidecar incident); preflight was the last holdout.
+
+### Addendum (2026-12-14, later that night): the burn box corrected the fix's location
+
+The fallback widening above was necessary but NOT sufficient: run #3 still
+died at the same port check. On-box classification of the identical state dir
+returned `mode=resume, start_phase=preflight, phases_to_run=[…dokploy_bootstrap…]`
+— the incomplete-scaffold state does NOT raise out of `classify_install_request`
+(the restart-plan path never fires for it), it resumes from the empty prefix.
+So the allowance had to move into the resume lane itself: a plan may treat the
+required ports as expected whenever IT runs the bootstrap phase —
+`dokploy_bootstrap ∈ phases_to_run` — because `reconcile_dokploy` converges
+against a healthy stack (`already_present`, zero writes); the ports cannot be
+beyond the plan's own authority if the plan re-runs the phase that owns them.
+Three tests pin the resume shapes (burn-box plan passes; a resume plan that
+skips the bootstrap while nothing records it completed still fails). The
+install-mode fallback and its negatives stay — they cover the restart-plan
+path (state docs that DO raise the classifier) and the stateless box.

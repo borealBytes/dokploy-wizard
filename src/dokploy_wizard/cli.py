@@ -2228,9 +2228,18 @@ def _can_treat_required_ports_as_expected(
     applied_state = getattr(loaded_state, "applied_state", None)
     if applied_state is None:
         return False
+    # The ports are OURS if the bootstrap already completed, if the plan
+    # resumes INTO the bootstrap phase, or if the plan carries the bootstrap
+    # phase at all: reconcile_dokploy converges against a healthy stack
+    # (outcome already_present, zero writes), so a plan that runs the phase
+    # proves it will accept the running services. (B7 burn box, 2026-12-14:
+    # an interrupted first pass classifies as mode=resume start_phase=
+    # preflight with zero completed steps — the pre-widening predicate
+    # rejected the wizard's own half-finished bootstrap as a squatter.)
     if (
         "dokploy_bootstrap" not in applied_state.completed_steps
         and lifecycle_plan.start_phase != "dokploy_bootstrap"
+        and "dokploy_bootstrap" not in lifecycle_plan.phases_to_run
     ):
         return False
     return True
@@ -2388,6 +2397,7 @@ def _expected_ports_in_use_for_retry(
     if (
         "dokploy_bootstrap" in applied_state.completed_steps
         or lifecycle_plan.start_phase == "dokploy_bootstrap"
+        or "dokploy_bootstrap" in lifecycle_plan.phases_to_run
     ):
         expected.extend([80, 443, 3000])
     return tuple(sorted(set(expected)))
