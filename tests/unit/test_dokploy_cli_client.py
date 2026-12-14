@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 from urllib import request
 
 import pytest
@@ -158,6 +158,44 @@ def test_false_boolean_delegates_to_inherited_rest_lane() -> None:
 
     assert run.calls == []  # CLI untouched
     assert seen == ["https://dokploy.example.test/api/schedule.update"]
+
+
+def test_compose_delete_true_ships_the_required_delete_volumes_flag() -> None:
+    # B4 rollout pass 1 measured it: the pinned CLI makes --deleteVolumes a
+    # REQUIRED option on compose delete, so the payload always carries the key
+    # and the flag renders when the caller means it (ADR 0029 connector
+    # retire — the app has no volumes, but the posture is honest).
+    client, run = _client({"success": True})
+    client.delete_compose(compose_id="cmp-1", delete_volumes=True)
+
+    assert run.last_argv == [
+        "dokploy",
+        "compose",
+        "delete",
+        "--composeId",
+        "cmp-1",
+        "--deleteVolumes",
+        "--json",
+    ]
+
+
+def test_compose_delete_false_rides_the_rest_presence_gap() -> None:
+    # deleteVolumes=false cannot render on a presence-only flag (measured
+    # 0.30.7, ADR 0027): the call falls through to the inherited REST lane
+    # with the explicit false, so --retain-data uninstalls keep volumes.
+    seen: list[tuple[str, bytes | None]] = []
+
+    def fake_request(req: request.Request) -> object:
+        seen.append((req.full_url, cast("bytes | None", req.data)))
+        return {"data": {"deleted": True}}
+
+    client, run = _client([], request_fn=fake_request)
+    client.delete_compose(compose_id="cmp-1", delete_volumes=False)
+
+    assert run.calls == []  # CLI untouched
+    assert seen and seen[0][0] == "https://dokploy.example.test/api/compose.delete"
+    assert seen[0][1] is not None
+    assert json.loads(seen[0][1]) == {"composeId": "cmp-1", "deleteVolumes": False}
 
 
 def test_unmapped_path_fails_loudly() -> None:

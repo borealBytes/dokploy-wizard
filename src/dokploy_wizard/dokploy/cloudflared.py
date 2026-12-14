@@ -56,7 +56,7 @@ class DokployCloudflaredApi(Protocol):
         self, *, compose_id: str, title: str | None, description: str | None
     ) -> DokployDeployResult: ...
 
-    def delete_compose(self, *, compose_id: str) -> None: ...
+    def delete_compose(self, *, compose_id: str, delete_volumes: bool = ...) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -138,7 +138,7 @@ class DokployCloudflaredBackend:
         if locator is None:
             return False
         try:
-            self._client.delete_compose(compose_id=locator.compose_id)
+            self._client.delete_compose(compose_id=locator.compose_id, delete_volumes=True)
         except DokployApiError as error_value:
             raise CloudflaredConnectorError(str(error_value)) from error_value
         return True

@@ -867,4 +867,9 @@ def test_dokploy_client_deletes_compose_with_json_payload() -> None:
     client.delete_compose(compose_id="cmp-1")
 
     assert captured["url"] == "https://dokploy.example.com/api/compose.delete"
-    assert json.loads(str(captured["body"])) == {"composeId": "cmp-1"}
+    # B4 rollout pass 1: deleteVolumes always rides the payload (the CLI's
+    # required option; false keeps --retain-data volumes, ADR 0027 gap lane).
+    assert json.loads(str(captured["body"])) == {
+        "composeId": "cmp-1",
+        "deleteVolumes": False,
+    }

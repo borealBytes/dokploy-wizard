@@ -203,16 +203,23 @@ class DokployApiClient:
         environment_id = _require_string(environment, "environmentId")
         return DokployCreatedProject(project_id=project_id, environment_id=environment_id)
 
-    def delete_compose(self, *, compose_id: str) -> None:
+    def delete_compose(self, *, compose_id: str, delete_volumes: bool = False) -> None:
         # Box-measured 2026-12-11 (the first real run of this lane): the
         # procedure is compose.DELETE, not compose.remove — .remove answers a
         # route-level NOT_FOUND (no data.path field), while a missing compose
         # at the real route answers 404 WITH data.path, which is what the
         # uninstall lane treats as already-gone convergence.
+        #
+        # ADR 0027/0029 (B4 rollout pass 1, box-measured): the official CLI
+        # marks --deleteVolumes a REQUIRED option on compose delete, so the
+        # key always rides the payload. False cannot render as a presence-only
+        # flag and drops to the REST lane (the measured gap ADR 0027 carves
+        # out); true ships the flag. Callers that must preserve data volumes
+        # (uninstall --retain-data) keep the default.
         payload = self._request_json(
             "POST",
             "/api/compose.delete",
-            {"composeId": compose_id},
+            {"composeId": compose_id, "deleteVolumes": delete_volumes},
         )
         if not isinstance(payload, dict):
             raise DokployApiError("Dokploy compose.remove response must be an object.")
