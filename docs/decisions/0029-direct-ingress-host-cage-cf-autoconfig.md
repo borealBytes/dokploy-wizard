@@ -484,3 +484,10 @@ proxy owns the structural check (unknown shape = its 404, not the edge's).
 wildcard `Host()` rules contribute nothing to ACME either. Dropped from the
 render: the capture template, its brace-quantifier caveat, and the
 regex-escape helper (no longer needed).
+
+**Fix 10 rollout receipt (same evening)**: `modify --force-phase coder`
+(189.7s) shipped the rule; the live router reads `Host(`*.<root>`)` and the
+workspace-app lane is proven through the edge — the agent desktop front
+answers `200` with its own page title, the SSO-fronted opencode shim answers
+its `302` to the door, and code-server `307`s to its folder route: no 404s
+left at the proxy, structural host vetting now owned by coder as designed.
