@@ -1606,6 +1606,7 @@ def _render_compose_file(
         f'      traefik.http.routers.{service_name}.rule: "Host(`{hostname}`)"\n'
         f'      traefik.http.routers.{service_name}.middlewares: "{service_name}-forwarded-https,{service_name}-forwarded-host"\n'
         f'      traefik.http.routers.{service_name}.tls: "true"\n'
+        f'      traefik.http.routers.{service_name}.tls.certresolver: letsencrypt\n'
         f'      traefik.http.routers.{service_name}-wildcard.entrypoints: "websecure"\n'
         # ADR 0029: the {name:...} capture template turns this router into
         # Traefik's subdomain-certificate lane — one HTTP-01 cert per workspace

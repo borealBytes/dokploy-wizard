@@ -1633,6 +1633,7 @@ def _render_compose_file(
         f'      traefik.http.routers.{service_name}.rule: "Host(`{hostname}`)"\n'
         f'      traefik.http.routers.{service_name}.middlewares: "{service_name}-forwarded-https"\n'
         f'      traefik.http.routers.{service_name}.tls: "true"\n'
+        f'      traefik.http.routers.{service_name}.tls.certresolver: letsencrypt\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Proto: "https"\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Host: "{hostname}"\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Port: "443"\n'
@@ -1650,6 +1651,7 @@ def _render_compose_file(
         f'"Host(`{office_hostname}`) && PathPrefix(`{_OFFICE_FRAME_PATH}`)"\n'
         f'      traefik.http.routers.{service_name}-office-frame.priority: "200"\n'
         f'      traefik.http.routers.{service_name}-office-frame.tls: "true"\n'
+        f'      traefik.http.routers.{service_name}-office-frame.tls.certresolver: letsencrypt\n'
         f'      traefik.http.routers.{service_name}-office-frame.middlewares: '
         f'"{service_name}-office-frame-forwarded-https"\n'
         f'      traefik.http.middlewares.{service_name}-office-frame-forwarded-https.headers.'
@@ -1692,6 +1694,7 @@ def _render_compose_file(
         f'      traefik.http.routers.{office_name}.rule: '
         f'"{_office_ds_rule(office_hostname)}"\n'
         f'      traefik.http.routers.{office_name}.tls: "true"\n'
+        f'      traefik.http.routers.{office_name}.tls.certresolver: letsencrypt\n'
         # Its own hostname, its own certificate route, root-mounted: no
         # prefix middleware, no stripprefix, no X-Forwarded-Prefix — the
         # sidecar and the app are separate origins by measured necessity

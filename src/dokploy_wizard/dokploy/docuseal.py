@@ -562,6 +562,7 @@ def _render_compose_file(
         f'      traefik.http.routers.{service_name}.rule: "Host(`{hostname}`)"\n'
         f'      traefik.http.routers.{service_name}.middlewares: "{service_name}-forwarded-https"\n'
         f'      traefik.http.routers.{service_name}.tls: "true"\n'
+        f'      traefik.http.routers.{service_name}.tls.certresolver: letsencrypt\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Proto: "https"\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Host: "{hostname}"\n'
         f'      traefik.http.middlewares.{service_name}-forwarded-https.headers.customrequestheaders.X-Forwarded-Port: "443"\n'

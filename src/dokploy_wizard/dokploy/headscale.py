@@ -413,6 +413,7 @@ def _render_compose_file(
         f'      traefik.http.routers.{service_name}.entrypoints: "websecure"\n'
         f'      traefik.http.routers.{service_name}.rule: "Host(`{hostname}`)"\n'
         f'      traefik.http.routers.{service_name}.tls: "true"\n'
+        f'      traefik.http.routers.{service_name}.tls.certresolver: letsencrypt\n'
         f'      traefik.http.services.{service_name}.loadbalancer.server.port: "8080"\n'
         "    expose:\n"
         "      - '8080'\n"
