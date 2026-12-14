@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import shutil
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -67,6 +68,9 @@ GITEA_IDENTITIES_FILE = "gitea-identities.json"
 # inspect-state must not mutate the canonical raw-input/desired-state pair the
 # uninstall fingerprint gate compares against.
 INSPECTION_SNAPSHOT_FILE = "inspection-snapshot.json"
+# ADR 0029 B5: the cf-CLI bootstrap keeps its own subdirectory (token 0600 +
+# config.json) beside the flat docs; full teardown sweeps the whole subtree.
+CLOUDFLARE_STATE_DIRNAME = "cloudflare"
 STATE_DOCUMENT_FILES = (
     RAW_INPUT_FILE,
     DESIRED_STATE_FILE,
@@ -944,6 +948,9 @@ def clear_state_documents(state_dir: Path) -> None:
         document_path = state_dir / file_name
         if document_path.exists():
             document_path.unlink()
+    cloudflare_dir = state_dir / CLOUDFLARE_STATE_DIRNAME
+    if cloudflare_dir.is_dir():
+        shutil.rmtree(cloudflare_dir)
 
 
 def _load_optional_document(

@@ -13,6 +13,7 @@ from dokploy_wizard.networking import (
     DNS_RESOURCE_TYPE,
     TUNNEL_RESOURCE_TYPE,
 )
+from dokploy_wizard.networking.cf_bootstrap import API_TOKEN_RESOURCE_TYPE
 from dokploy_wizard.networking.edge_https import EDGE_HTTPS_FILENAME, TRAEFIK_DYNAMIC_DIR
 from dokploy_wizard.packs.coder import (
     CODER_IDENTITY_TIMER_RESOURCE_TYPE,
@@ -114,6 +115,7 @@ class ShellUninstallBackend:
         coder_teardown: Callable[[], list[str]] | None = None,
         destroy_data: bool = False,
         probe_cleaner: Callable[[], int] | None = None,
+        cf_token_teardown: Callable[[OwnedResource], str] | None = None,
     ) -> None:
         values = raw_input.values
         self._cloudflare_backend = cloudflare_backend
@@ -121,6 +123,7 @@ class ShellUninstallBackend:
         self._coder_teardown = coder_teardown
         self._destroy_data = destroy_data
         self._probe_cleaner = probe_cleaner
+        self._cf_token_teardown = cf_token_teardown
         self._probe_cleaned = False
         self._removed_composes: set[str] = set()
         self._coder_torndown = False
@@ -216,6 +219,21 @@ class ShellUninstallBackend:
             return
         if resource.resource_type in _CLOUDFLARE_DELETION_TYPES:
             self._delete_cloudflare_resource(resource)
+            return
+        if resource.resource_type == API_TOKEN_RESOURCE_TYPE:
+            # ADR 0029 B5: the ledger row is a promise the minted token dies
+            # with the stack. The cf CLI's revoke-by-value lane authenticates
+            # WITH the token itself (a zone-scoped token has no token:edit
+            # scope for an id-addressed delete); already-gone converges like
+            # the DNS/tunnel DELETE lanes, and a real failure keeps the row
+            # for the retry pass.
+            if self._cf_token_teardown is None:
+                self.teardown_notes.append(
+                    f"Ledger row '{resource.resource_id}' dropped without host "
+                    "confirmation: no cf-CLI token lane was available."
+                )
+                return
+            self.teardown_notes.append(self._cf_token_teardown(resource))
             return
         if resource.resource_type == CODER_IDENTITY_TIMER_RESOURCE_TYPE:
             _remove_identity_timer_units(timer_unit=resource.resource_id)

@@ -491,3 +491,85 @@ workspace-app lane is proven through the edge — the agent desktop front
 answers `200` with its own page title, the SSO-fronted opencode shim answers
 its `302` to the door, and code-server `307`s to its folder route: no 404s
 left at the proxy, structural host vetting now owned by coder as designed.
+
+## Addendum (2026-12-14, B5 code lands): the cf-CLI device-flow bootstrap is the credential lane
+
+`networking/cf_bootstrap.py` ships the ladder's auto-config rung: the operator
+supplies `ROOT_DOMAIN`, and the wizard mints, stores, verifies, rotates, and
+revokes its own zone-scoped token through the pinned cf CLI (the
+`CF_CLI_VERSION` constant from the B2 lane — reused, not re-pinned). What the
+line commits to, in code:
+
+- **The lane runs before the networking phase, on every pass**
+  (`_run_lifecycle_flow` → `_converge_cloudflare_bootstrap`): a stored token
+  is VERIFIED (`cf user tokens verify` — active: reuse, zero writes; stale:
+  ROTATE); no state file + env token → untouched, existing boxes pay nothing
+  and make zero cf calls; no credential at all → device-flow mint when
+  interactive and opted in, otherwise the pass fails with the message naming
+  both doors. The outcome rides the plan summary as `cloudflare_bootstrap`
+  (a deliberate deviation from "note in the phase notes": the rotation happens
+  before the phase object exists, and the summary field is where operators
+  read host-lane outcomes — `host_prerequisites` and `host_cage` set the
+  pattern).
+- **Device-flow env hygiene**: the login runs
+  `cf auth login --device --no-browser --force` with `CLOUDFLARE_API_TOKEN`
+  AND `CLOUDFLARE_ACCOUNT_ID` UNSET from the child env (the token is the
+  measured no-op trap; the account pin is the measured wrong-account trap
+  when the operator has more than one), `CF_SEND_TELEMETRY=false` on EVERY
+  subprocess env (the posture the B2 note assigned to this call site), and
+  the CLI's stderr streamed so the operator actually sees the one-time code
+  and URL while the 300s consent window runs (wait cap 330s so the CLI's own
+  expiry message is the failure the operator reads).
+- **Zone-scoped by construction**: discovery is
+  `cf zones list --name <«root»>` and the account id is read off the ZONE
+  payload — `cf accounts list` is never trusted for this because a
+  zone-scoped token answers it with an empty array (measured). The policy
+  resource is the discovered zone's own id
+  (`{"com.cloudflare.api.account.zone.<zone-id>": "*"}`, the B4-era measured
+  `--policies` shape on `cf accounts tokens create`), the grants are the two
+  the runtime lane needs, resolved live via
+  `cf accounts tokens permission-groups list`: a name we expect missing
+  ABORTS the mint and prints the live group list — a renamed upstream group
+  must never silently downgrade the token. Matching normalizes the name
+  (`Zone/Zone Read`, `Zone - Read`, … aliases → one fold) and embeds the
+  entry's `uuid`. The secret exists only on the create response
+  (`result.value`, `cfat_`-prefixed); the wizard never logs it.
+- **State docs + ledger**: `cloudflare/token` (0600) and
+  `cloudflare/config.json` (0600: zone id, account id, token id, name,
+  minted-at) in the state dir, plus the exact ladder row
+  `account:{account_id}:api-token:{stack}-wizard` (resource_type
+  `cloudflare_api_token`, resource_id = the mint's id) written through
+  `write_ownership_ledger`. A rotation REPLACES the row by scope and then
+  revokes the superseded token — already-gone converges as a note.
+- **Consumption**: `with_cloudflare_state` makes the state docs OUTRANK the
+  env values for the token, account, and zone before any Cloudflare object is
+  built — the same value keeps flowing the existing lanes
+  (`edge_https.sync_traefik_dns_token`, the DNS upserts). raw-input.json is
+  deliberately captured BEFORE the overlay (and `CLOUDFLARE_BOOTSTRAP` joins
+  both ignored-key sets): a minted token leaking into the persisted pair would
+  read as a `CLOUDFLARE_API_TOKEN` change on every later modify and fold
+  networking forever — the noop gate dies first, and the secret leaks second.
+- **Uninstall teardown**: the planner maps the new type to the networking
+  phase, retain-safe, priority 62 — AFTER its own DNS rows (60), because
+  those deletions authenticate with the token being revoked. The executor
+  hands the row to a cf-CLI lane: `cf user tokens revoke --body
+  {"token": …}` authenticated with the token itself (a zone-scoped token
+  carries no token:edit, so self-revocation is the only lane it can present;
+  the verb/flag is trusted from the API docs — no cf binary on the dev box
+  today, B7's fresh-box proof is the receipt), error 1000/404 detail converges
+  as already-gone exactly like the compose/DNS DELETE lanes, state docs come
+  out, and `clear_state_documents` sweeps the `cloudflare/` subtree.
+- **Parsing doctrine**: no `--json`/`--output` exists (the permanent ADR 0027
+  finding), so every read strips an optional `result_info:` line and parses
+  the trailing JSON document, leniently; an empty array is an ANSWER (that is
+  how "no zone here" and the stale-scope account signal read).
+
+**Reference box posture**: the env token stays. The bootstrap is opt-in
+(`CLOUDFLARE_BOOTSTRAP=1`) until B7's fresh-box proof carries the full
+from-zero story; a ROOT_DOMAIN rotation on a bootstrapped box means deleting
+the state-dir `cloudflare/` pair and letting the next interactive pass re-mint
+against the new zone (the config pins the zone it minted for — stated limit,
+not a bug in this rung). The guided first-run prompt still asks for the
+hand-made token; the ROOT_DOMAIN-only flow is the `--env-file` lane B7 proves.
+
+Full suite 1537 passed / 1 skipped, ruff and mypy clean.

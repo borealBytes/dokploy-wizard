@@ -81,6 +81,12 @@ from dokploy_wizard.networking import (
     CloudflareError,
     resolve_litellm_admin_hostname,
 )
+from dokploy_wizard.networking.cf_bootstrap import (
+    CfCli,
+    ensure_cloudflare_bootstrap_token,
+    revoke_bootstrap_token,
+    with_cloudflare_state,
+)
 from dokploy_wizard.packs.coder import CoderBackend, CoderError, ShellCoderBackend
 from dokploy_wizard.packs.docuseal import (
     DocuSealBackend,
@@ -1006,6 +1012,40 @@ def _state_persistable_raw_env_input(raw_env: RawEnvInput) -> RawEnvInput:
     return RawEnvInput(format_version=raw_env.format_version, values=values)
 
 
+def _converge_cloudflare_bootstrap(
+    *,
+    raw_env: RawEnvInput,
+    desired_state: DesiredState,
+    state_dir: Path,
+    dry_run: bool,
+) -> dict[str, Any] | None:
+    """ADR 0029 B5: the zone-token guard that runs before the networking phase.
+
+    Verify the state-dir token (rotate-on-stale), or mint one through the cf
+    device flow when this box has no credential and the operator opted in on
+    an interactive terminal. Returns the outcome dict the summary reports, or
+    None when the env-token lane carries on untouched (existing boxes:
+    unchanged behavior, zero cf calls). Raises CfBootstrapError — a
+    CloudflareError subclass the command handlers already redact — with the
+    actionable B5 message when no lane exists.
+    """
+    env_token = str(raw_env.values.get("CLOUDFLARE_API_TOKEN", "") or "").strip()
+    outcome = ensure_cloudflare_bootstrap_token(
+        cli=CfCli(api_token=env_token or None),
+        state_dir=state_dir,
+        stack_name=desired_state.stack_name,
+        root_domain=desired_state.root_domain,
+        env_values=raw_env.values,
+        interactive=_stdin_is_interactive(),
+        dry_run=dry_run,
+    )
+    if outcome.action == "none":
+        return None
+    payload = outcome.to_dict()
+    payload["ledger_changed"] = outcome.ledger_changed
+    return payload
+
+
 def _redacted_cli_error(error: BaseException) -> str:
     return redact_text(str(error))
 
@@ -1402,12 +1442,21 @@ def _build_uninstall_backend(
                 password=coder_password or "",
             )
 
+    cloudflare_raw_input = with_cloudflare_state(raw_input, state_dir)
     cloudflare_backend = (
-        CloudflareApiBackend(raw_input) if values.get("CLOUDFLARE_API_TOKEN") else None
+        CloudflareApiBackend(cloudflare_raw_input)
+        if cloudflare_raw_input.values.get("CLOUDFLARE_API_TOKEN")
+        else None
     )
+
+    def cf_token_teardown(resource: Any) -> str:
+        del resource
+        return revoke_bootstrap_token(state_dir)
+
     return ShellUninstallBackend(
-        raw_input,
+        cloudflare_raw_input,
         cloudflare_backend=cloudflare_backend,
+        cf_token_teardown=cf_token_teardown,
         compose_deleter=compose_deleter,
         coder_teardown=coder_teardown,
         destroy_data=destroy_data,
@@ -1790,6 +1839,29 @@ def _run_lifecycle_flow(
         require_real_dokploy_auth=require_real_dokploy_auth,
     )
     desired_state = resolve_desired_state(raw_env)
+    # ADR 0029 B5: re-capture the persistable doc AFTER Dokploy auth (the
+    # generated key belongs in raw-input.json) but BEFORE any Cloudflare
+    # overlay — a state-dir token must never leak into the persisted pair, or
+    # every modify would read it as a CLOUDFLARE_API_TOKEN change and fold
+    # networking forever (the noop gate on a bootstrap box dies).
+    persisted_raw_env = _state_persistable_raw_env_input(raw_env)
+    # An injected networking backend is the test seam that replaces the box's
+    # whole credential story: with it present the phase runs on the caller's
+    # object, so the bootstrap guard (and its no-credential refusal) stays out
+    # of the way. Production always runs the guard.
+    cloudflare_bootstrap = (
+        None
+        if networking_backend is not None
+        else _converge_cloudflare_bootstrap(
+            raw_env=raw_env,
+            desired_state=desired_state,
+            state_dir=state_dir,
+            dry_run=dry_run,
+        )
+    )
+    raw_env = with_cloudflare_state(raw_env, state_dir)
+    if cloudflare_bootstrap is not None and cloudflare_bootstrap.get("ledger_changed"):
+        ownership_ledger = load_state_dir(state_dir).ownership_ledger or ownership_ledger
     if lifecycle_plan.mode != "noop":
         # Mutation-endpoint qualification only matters when this run mutates;
         # noop plans just re-validate ledger state against the (now real) backends.
@@ -1991,7 +2063,7 @@ def _run_lifecycle_flow(
     if not dry_run and lifecycle_plan.mode != "noop":
         write_target_state(
             state_dir,
-            _state_persistable_raw_env_input(raw_env),
+            persisted_raw_env,
             desired_state,
         )
     if allow_modify and disable_plan is not None:
@@ -2008,6 +2080,8 @@ def _run_lifecycle_flow(
         summary["host_prerequisites"] = host_prerequisite_summary
     if host_cage_summary is not None:
         summary["host_cage"] = host_cage_summary
+    if cloudflare_bootstrap is not None:
+        summary["cloudflare_bootstrap"] = cloudflare_bootstrap
     summary["host_swap"] = host_swap_summary
     summary["state_dir"] = str(state_dir)
     return summary

@@ -1,5 +1,11 @@
 """Public networking interface for the Cloudflare reconciliation phase."""
 
+# NOTE: cf_bootstrap is deliberately NOT re-exported here. It imports the
+# dokploy package (for the shared RunFn shape), and dokploy -> coder ->
+# litellm -> networking — a package-level import would close that cycle
+# (measured on the conftest import). Import
+# dokploy_wizard.networking.cf_bootstrap directly, as cli.py and the
+# uninstall lane do.
 from dokploy_wizard.networking.cloudflare import (
     CloudflareAccessApplication,
     CloudflareApiBackend,

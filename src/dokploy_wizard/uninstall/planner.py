@@ -20,6 +20,7 @@ from dokploy_wizard.networking import (
     DNS_RESOURCE_TYPE,
     TUNNEL_RESOURCE_TYPE,
 )
+from dokploy_wizard.networking.cf_bootstrap import API_TOKEN_RESOURCE_TYPE
 from dokploy_wizard.packs.coder import (
     CODER_DATA_RESOURCE_TYPE,
     CODER_IDENTITY_TIMER_RESOURCE_TYPE,
@@ -195,6 +196,10 @@ _RULES: dict[str, DeletionRule] = {
     SHARED_REDIS_RESOURCE_TYPE: DeletionRule(phase="shared_core", retain_safe=False, priority=53),
     DNS_RESOURCE_TYPE: DeletionRule(phase="networking", retain_safe=True, priority=60),
     TUNNEL_RESOURCE_TYPE: DeletionRule(phase="networking", retain_safe=True, priority=61),
+    # ADR 0029 B5: the wizard-minted token goes LAST in the networking teardown
+    # (priority 62, after its own DNS rows at 60 and the tunnel at 61) — the
+    # DNS deletions above authenticate with it.
+    API_TOKEN_RESOURCE_TYPE: DeletionRule(phase="networking", retain_safe=True, priority=62),
 }
 
 _LITELLM_CONSUMER_PACKS = {"coder", "openclaw", "my-farm-advisor", "surfsense"}

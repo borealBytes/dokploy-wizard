@@ -122,6 +122,11 @@ _HOST_SWAP_ENV_KEYS = {
 }
 _IGNORED_INSTALL_RAW_ENV_KEYS = {
     "CLOUDFLARE_API_TOKEN",
+    # ADR 0029 B5: the device-flow opt-in switch is read fresh by the bootstrap
+    # guard on every pass (and the state-dir token outranks env values at
+    # consumption), so a CLOUDFLARE_BOOTSTRAP delta is never a change a phase
+    # must model — flipping it just changes which lane the next pass takes.
+    "CLOUDFLARE_BOOTSTRAP",
     "DOKPLOY_API_URL",
     "DOKPLOY_API_KEY",
     "DOKPLOY_ADMIN_EMAIL",
@@ -144,6 +149,14 @@ _IGNORED_MODIFY_RAW_ENV_KEYS = {
     "DOKPLOY_MOCK_API_MODE",
     "DOCKER_USERNAME",
     "DOCKER_PAT",
+    # ADR 0029 B5: same posture as the install-ignore above — the bootstrap
+    # opt-in is read fresh every pass; and the state-dir overlay must never
+    # look like a credential change (raw-input.json stores the env-file pair
+    # WITHOUT the overlay, so a bootstrap box carries none of these keys and
+    # the comparison stays noop-clean). CLOUDFLARE_API_TOKEN/ACCOUNT_ID/
+    # ZONE_ID are NOT ignored here: an env-token change is a real auth change
+    # that folds networking.
+    "CLOUDFLARE_BOOTSTRAP",
 } | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS
 _SUPPORTED_MODIFY_KEYS = (
     _SUPPORTED_AUTH_KEYS

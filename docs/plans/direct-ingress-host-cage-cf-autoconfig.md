@@ -196,7 +196,7 @@ packets bypass UFW's INPUT chains entirely
 | B2 ✅ | host_prereqs: fail2ban + unattended-upgrades install; cf CLI lane (npm-only reality — see the B2 note below — `CF_SEND_TELEMETRY=false` moves to the B5 call site) | package state (done 2026-12-13, gates green) |
 | B3 ✅ | The cage: Contabo-console precondition → daemon.json posture → `ufw allow 22/tcp` + limit + tailscale → `ufw --force enable` → allow 80,443 → DOCKER-USER rules (drop-3000-always; conntrack-scoped 80/443 except ACME) → fail2ban jails as above → **live swarm-ingress ban proof** | config renders + off-box sweep (panel gone, doors up) |
 | B4 ✅ | Ingress recut (fix 9 same day: workspace-app wildcard now DNS-01; see ADR addendum; fix 10 same evening: v3 rule syntax — wildcard router is Host(`*.<root>`), see ADR addendum): delete cloudflared pack + tunnel API lane; Access lane deleted; DNS → `cf dns records` A-records grey (upsert by name); acme email + staging-CA-for-cutover patch via `settings update-traefik-config`; native redirect entrypoint replaces edge_https drop-in; forwardedHeaders trust stripped; accessLog lane of our own | all hostnames serve real LE certs on :443; staging receipt — CLOSED 2026-12-14, production flip + rollout fixes 1–8 (receipts in ADR 0029 addenda) |
-| B5 | Auto-config bootstrap: install-step `cf auth login --device --no-browser` (unset env token first!) → zone/account discovery (`cf zones list --name <domain>`, `cf accounts list`) → mint `cfat_` `{stack}-wizard` zone-scoped token (permission-groups UUIDs listed live at bootstrap) → state dir `cloudflare/token` 0600 + `config.json` + ledger row `account:{id}:api-token:{stack}-wizard`; token verify guard on every pass; rotate-on-stale; uninstall deletes | fresh install with ONLY ROOT_DOMAIN + device pin; second pass no-ops |
+| B5 🔶 | Auto-config bootstrap: install-step `cf auth login --device --no-browser` (unset env token first!) → zone/account discovery (`cf zones list --name <domain>`, `cf accounts list`) → mint `cfat_` `{stack}-wizard` zone-scoped token (permission-groups UUIDs listed live at bootstrap) → state dir `cloudflare/token` 0600 + `config.json` + ledger row `account:{id}:api-token:{stack}-wizard`; token verify guard on every pass; rotate-on-stale; uninstall deletes | fresh install with ONLY ROOT_DOMAIN + device pin; second pass no-ops — **code landed 2026-12-14** (networking/cf_bootstrap.py + gates green; pending B7 box proof for the ✅ — see ADR 0029 B5 addendum for the trusted-vs-measured split) |
 | B6 | Lifecycle: uninstall/inspect-state updated (tunnel+Access teardown paths, DNS teardown, token teardown); CLOUDFLARE_TUNNEL_TOKEN retired from env contract | uninstall → reinstall proof |
 | B7 | ADR-0025 two-path validation: fresh-box `proof` (direct from zero, device bootstrap) + reference-box `modify` migration | both green |
 | B8 | `dokploy server security` receipt + external nmap sweep + ADR checklist closure + gallery/docs refresh | receipts in ADR |
@@ -212,6 +212,24 @@ packets bypass UFW's INPUT chains entirely
 - Whether the wizard-minted token ALSO gets Zero Trust read for the
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
+
+## B5 code landed (2026-12-14); box proof owed at B7
+
+`networking/cf_bootstrap.py`: `CfCli` (injected RunFn, telemetry-off + token-stripped
+device env, lenient result_info/JSON parsing), the verify-guard orchestration
+(reuse / rotate-on-stale / device-flow mint / actionable no-credential failure),
+state docs (`cloudflare/token` 0600 + `config.json` 0600), the exact
+`account:{id}:api-token:{stack}-wizard` ledger row, the state-over-env
+consumption overlay (raw-input.json captured pre-overlay so the classifier
+stays noop-clean), and the uninstall revoke-by-value lane (row priority 62,
+after its own DNS rows; already-gone converges). Wired into
+`_run_lifecycle_flow` (summary field `cloudflare_bootstrap`),
+`_build_uninstall_backend`, and the modify classifier ignore sets.
+`CLOUDFLARE_BOOTSTRAP=1` opts in; env-token boxes change nothing. The revoke
+and verify verbs are trusted from the API docs (no cf binary on the dev box);
+B7's fresh-box `proof` is the receipt that closes this rung with a ✅.
+Full suite 1537 passed / 1 skipped, ruff and mypy clean; doctrine in the ADR
+2026-12-14 B5 addendum.
 
 ## B4 CLOSED (2026-12-14): reference-box cutover converged, receipts in ADR 0029's rollout-closure addendum
 
