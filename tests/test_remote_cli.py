@@ -45,7 +45,7 @@ class _FakeRemoteTransport:
     def chmod(self, _remote_path: str, _mode: int) -> None:
         return None
 
-    def run(self, subcommand: str, _command: str) -> None:
+    def run(self, subcommand: str, _command: str, *, pty: bool = False) -> None:
         if self.output_callback is not None:
             self.output_callback(subcommand, "stdout", f"{subcommand} streamed")
 
@@ -680,9 +680,11 @@ class _RecordingRemoteTransport(_FakeRemoteTransport):
     def __init__(self) -> None:
         super().__init__(output_callback=None)
         self.commands: list[tuple[str, str]] = []
+        self.pty_calls: list[tuple[str, bool]] = []
 
-    def run(self, subcommand: str, command: str) -> None:
+    def run(self, subcommand: str, command: str, *, pty: bool = False) -> None:
         self.commands.append((subcommand, command))
+        self.pty_calls.append((subcommand, pty))
 
 
 def _patch_recording_remote_run(
