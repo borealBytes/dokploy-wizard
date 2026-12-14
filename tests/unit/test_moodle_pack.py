@@ -1389,3 +1389,51 @@ def test_issuer_lane_degrades_to_a_note_when_sql_fails(
     # Fail-open like the coder weld: a loud note, never a failed pass — the
     # local password lane still works, and the next pass retries.
     assert note is not None and note.startswith("Skipped Moodle Casdoor issuer")
+
+def test_recreate_window_exec_errors_retry_until_the_container_is_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # B4 rollout pass 3: the label recut recreated the moodle task while the
+    # SMTP lane was mid-exec — 'No such container', 'is not running', and the
+    # bare 'unknown error' (daemon leaves nothing on stderr) all describe a
+    # window that closes on its own, so the shared retry lane must cover them.
+    from dokploy_wizard.dokploy import moodle as moodle_module
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(moodle_module.time, "sleep", sleeps.append)
+
+    for flake_text in (
+        "Unable to configure Moodle SMTP: Error response from daemon: No such container: abc",
+        "Unable to configure Moodle SMTP: Error response from daemon: Container x is not running",
+        "Unable to configure Moodle SMTP: unknown error",
+    ):
+        calls: list[int] = []
+
+        def action(text: str = flake_text) -> None:
+            calls.append(1)
+            if len(calls) == 1:
+                raise MoodleError(text)
+
+        moodle_module._run_moodle_upgrade_retry(action)
+        assert len(calls) == 2, flake_text
+    assert sleeps == [5.0, 5.0, 5.0]
+
+
+def test_hard_exec_failures_still_raise_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A real CLI failure carries its own stderr: no retry window, fail loud.
+    from dokploy_wizard.dokploy import moodle as moodle_module
+
+    monkeypatch.setattr(moodle_module.time, "sleep", lambda _s: None)
+    calls: list[int] = []
+
+    def action() -> None:
+        calls.append(1)
+        raise MoodleError("Unable to configure Moodle SMTP: PHP Fatal error: cfg.php missing")
+
+    with pytest.raises(MoodleError, match="PHP Fatal error"):
+        moodle_module._run_moodle_upgrade_retry(action)
+    assert len(calls) == 1
+
+

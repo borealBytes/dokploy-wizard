@@ -1098,11 +1098,31 @@ def _run_moodle_upgrade_retry(
             action()
             return
         except MoodleError as exc:
-            if _MOODLE_UPGRADE_IN_PROGRESS_TEXT not in str(exc):
+            if not _retriable_moodle_exec_window(str(exc)):
                 raise
             if attempt >= attempts - 1:
                 raise
             time.sleep(delay_seconds)
+
+
+def _retriable_moodle_exec_window(exc_text: str) -> bool:
+    """Errors that mean 'the container is mid-recreate or mid-upgrade'.
+
+    The lane rides docker exec, so a Dokploy redeploy between the phase gate
+    and the exec (measured B4 rollout pass 3: the label recut recreated the
+    moodle task while the SMTP lane targeted it) surfaces as 'No such
+    container', 'is not running', or — when the daemon leaves nothing on
+    stderr — the bare 'unknown error'. All three close on their own within
+    the retry window; a real CLI failure carries its own stderr and raises
+    immediately.
+    """
+    low = exc_text.lower()
+    return (
+        _MOODLE_UPGRADE_IN_PROGRESS_TEXT.lower() in low
+        or "no such container" in low
+        or "is not running" in low
+        or low.endswith(": unknown error")
+    )
 
 
 def _repair_moodle_config_file(container_name: str, config_path: str) -> None:
