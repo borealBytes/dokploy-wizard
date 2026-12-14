@@ -636,3 +636,19 @@ env, and the managed-set growth is invisible there. The box proof runs
 `modify --force-phase networking`, which converges the set and re-ledgers it;
 the drift report flags the same pending creates, so a resume-path pass folds
 them automatically. Full suite 1543 passed / 1 skipped, ruff and mypy clean.
+
+### Addendum (2026-12-14, night): B6 reference-box migration receipt — managed set folded live
+
+`modify --force-phase networking` on the reference box folded the grown
+managed-DNS set without incident: the zone's pre-cutover wildcard A was
+ADOPTED by name (one record, now a ledger row), the mail TXT trio published
+earlier by hand matched the planner's rendered values and converged to
+ledger rows (`zone:<id>:<name>:TXT` scopes), every app grey-A carries its
+row, and the next plain pass answers `noop`. Uninstall's DNS teardown will
+therefore remove exactly this fifteen-row set (thirteen grey A's + three
+TXTs minus overlap) — ledger-scoped per ADR 0006. The `_acme-challenge`
+lane stays lego's, confirmed by absence: the zone shows no residue.
+A live observation for B7: the operator laptop's probes tripped the cage
+(fail2ban all-ports ban after a 34-port SYN sweep — the cage works; run
+external sweeps from a NON-probing host or wait out the ban, and mind the
+bantime when scripting receipt passes).
