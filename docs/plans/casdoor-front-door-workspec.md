@@ -399,6 +399,13 @@ posture is one operator env line and reversible.
 
 ### H.1 Verdicts after the conversion + weld (reference box, 2026-12-10, ADR 0020 correction 9)
 
+**Rollout refresh (2026-12-14, ADR 0020 addendum):** the weld is LIVE on
+the box (`CODER_DISABLE_PASSWORD_AUTH=true` in the container env, token doc
+`password_door_shipped=true`); the Gitea bounce is box-verified at the edge
+(`303 -> /user/oauth2/casdoor`); the internal-relay mail row is seeded
+`Active` and the relay is inbox-proven. The rows below stay as written —
+this is the dated proof they were waiting for.
+
 - Item 1 CLOSED with a status-word correction: under the shipped
   `CODER_DISABLE_PASSWORD_AUTH=true`, `POST /api/v2/users/login` answers
   **401 "Incorrect email or password."** for the owner's CORRECT password —

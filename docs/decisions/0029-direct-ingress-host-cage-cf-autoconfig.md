@@ -435,3 +435,20 @@ Fix (rollout fix 9, this commit):
 - carried to B6: the wildcard A itself — `*.<root>` grey today (pre-cutover
   residue) — joins the wizard's managed-records set alongside the new
   SPF/DMARC hygiene records.
+
+### Addendum (2026-12-14, later that day): fix 9 rollout receipts — wildcard issued, production issuer
+
+Applied via `modify --force-phase coder` then `networking` (one bounce, as
+planned): Traefik recreated with `CF_DNS_API_TOKEN` in its container env
+(count=1), `letsencrypt-dns` present in the static config and in acme.json's
+resolver stores, and `openssl s_client` at a workspace-app SNI now serves
+`subject=CN=*.<root>`, `issuer=Let's Encrypt ... YR2` (production — the
+staging flip's semantics survived the cutover), validity +90d. The zone
+carries `_acme-challenge` TXT residue as expected — lego's own, deliberately
+unledgered. One live defect surfaced during verification and is NOT the cert
+lane: the workspace-app hostnames now 404 at coderd itself (connection log:
+`ConnectionMethod=workspace_app Code=404`) even though the agent registers
+the apps healthy — under triage as the subdomain-proxy config question
+(`CODER_WILDCARD_ACCESS_URL` shipping on the compose render since B1),
+tracked below B4's rung, not a blocker for the TLS claim this addendum
+proves.

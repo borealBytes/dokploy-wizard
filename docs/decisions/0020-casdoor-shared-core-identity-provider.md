@@ -1596,3 +1596,25 @@ And the workspec's two seed bugs (`"affiliates"` phantom field, `homepageUrl`
 pointing at the door instead of the surface) shipped earlier in the
 correction-15 era with payload pins; the workspec verdict table was refreshed
 in the same batch as this addendum.
+
+### Addendum (2026-12-14, rollout verification): weld live, gitea bounced, relay row Active — receipts
+
+Same-day box receipts for the batch landed above:
+
+- **Coder weld VERIFIED-LIVE**: container env carries
+  `CODER_DISABLE_PASSWORD_AUTH=true`; the wizard token document reads
+  `owner_login_type=oidc`, `password_door_shipped=true`; the PAT answers 200
+  against `/api/v2/users/` (the conversion the deferral gate demanded had
+  already happened on an earlier pass — the gate, not the operator, shipped
+  it).
+- **Gitea door VERIFIED-LIVE**: `GET /user/login` at the edge answers
+  `303 -> /user/oauth2/casdoor` — the zero-click bounce, not a button page.
+- **Mail row VERIFIED**: the seeded provider row reads back over the REST
+  lane exactly as rendered (`owner=admin`, `smtp-dokploy-wizard`,
+  host = the shared postfix service, port 587, `state=Active`, clientId
+  empty = no SASL). A product footnote while checking: Casdoor v4's own
+  console *Email Test* (`/api/send-test-email`) denies for our global admin
+  (enforcer log: `subOwner=<stack org>, subName=<admin>, result=deny,
+  nomatch`) — the test BUTTON is built-in-org-scoped, while the real lanes
+  (invites, resets) read the same provider row; the relay itself is
+  separately proven end-to-end (postfix `status=sent`, operator inbox).
