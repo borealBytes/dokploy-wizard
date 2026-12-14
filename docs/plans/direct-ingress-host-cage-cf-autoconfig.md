@@ -213,7 +213,7 @@ packets bypass UFW's INPUT chains entirely
   transition teardown (Access deletion via the OLD hand-made token happens
   once at cutover; the minted token needs DNS+Zone only thereafter).
 
-## B4 code landed (2026-12-13); rollout pending
+## B4 CLOSED (2026-12-14): reference-box cutover converged, receipts in ADR 0029's rollout-closure addendum
 
 One recut commit: `edge_https.py` rewritten as the direct-edge static
 patcher (entrypoint redirect, forwardedHeaders trust REMOVED, ACME email

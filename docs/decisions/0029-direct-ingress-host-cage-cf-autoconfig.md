@@ -280,3 +280,87 @@ Code gates: full suite green (1486 passed, 1 skipped), ruff and mypy
 clean. Rollout receipts — connector stack gone, tunnel deleted, every
 record grey, staging issuer first, production issuer after, traefik jail
 no longer dark — land with the reference-box pass.
+
+
+## Addendum (2026-12-14): B4 ROLLOUT CLOSED — seven measured fixes, receipts in
+
+The reference-box cutover converged on the fifth modify pass after seven
+ship-on-failure fixes (each landed with pins, commits `52cea29`→`d691cde`):
+
+1. **`dokploy compose delete` requires `deleteVolumes`** — without it the
+   connector stack's volume lingered and the tunnel delete raced the ledger.
+2. **All 12 public routers carry `.tls.certresolver: letsencrypt`** — the
+   grey-A records made Traefik the issuer for the first time (seaweedfs
+   deliberately stays internal).
+3. **Moodle exec-recreate retry** — an unrelated compose-apply flake the
+   pass surfaced; bounded retries now absorb it.
+4. **The staging trust lane.** A grey edge on the staging CA serves a chain
+   no stock store carries, and the coder server fetches its own OIDC
+   discovery across that edge — it crash-looped on x509 (reproduced
+   in-container: system roots alone fail, system+anchor bundle serves clean).
+   The pinned v2.40.1 binary is static musl/Go with NO `CODER_TLS_*`
+   custom-CA knob (strings-measured), but crypto/x509 honors
+   `SSL_CERT_FILE`, so networking writes
+   `/etc/dokploy/traefik/dynamic/acme-staging-ca.pem` (system store + the
+   staging anchors) and the coder compose bind-mounts it at
+   `/etc/ssl/certs/dokploy-wizard-ca.pem` with the env pin. The bundle is a
+   SUPERSET by necessity: `SSL_CERT_FILE` replaces the pool it points at.
+5. **The traefik jail pins `backend = polling`.** fail2ban 1.0.2 inherited
+   `[DEFAULT] backend = systemd` (our own twin pins journald for sshd) and
+   logged "Jail 'traefik' uses systemd {}" — the jail read the journal while
+   the access log grew JSON nobody tailing: a loaded-but-dark jail that every
+   file-level check calls healthy. `cage_drift()` now asks the runtime
+   (`fail2ban-client get traefik logpath` must name the file; missing CLI
+   degrades to drift, never a raise — the CLI e2e flows run on bare
+   machines).
+6. **+6b: `acme.json` is DISCARDED at the CA flip.** Traefik renews only
+   near expiry and the staging TTL sits far below the threshold, so removing
+   the `caServer` line alone kept the whole fleet serving untrusted staging
+   chain for days (the headscale health gate caught it). The issuer test
+   reads the leaf DER for the ASCII `(STAGING)` marker — and the field is
+   **base64(PEM chain text)**, leaf first with intermediates in their own
+   armor blocks (Traefik stores what the CA returned): only the FIRST block
+   may be parsed (joining bodies dies on 'Excess data after padding'; a
+   raw-bytes test of the outer decode calls every staging cert production —
+   the flip exposed this twice, and the shipped decoder is validated against
+   the box file: 10 STAGING + 1 PROD, exact openssl agreement). The discard
+   lands BEFORE the restart on a patching pass, carries its own restart on a
+   converged pass, and leaves malformed storage alone.
+7. **+7b: headscale joins the trust lane via STORE OVERLAY.** Its image is
+   distroless (no `/bin/sh`, no CA env knob — measured) but its OIDC-at-
+   startup fetch (ADR 0020's rehearsal lane) reads the system store file, so
+   the bundle mounts directly over `/etc/ssl/certs/ca-certificates.crt`
+   read-only — no env pin, works through both the pure-Go and OpenSSL lanes.
+   **The bundle anchors BOTH staging intermediates** — (STAGING) Ersatz
+   Emmer YR2 (RSA) AND (STAGING) Dastardly Durum YR1 (ECDSA): lego picks
+   either key family per issuance and the box served both families at the
+   flip, so a single-anchor bundle leaves half the fleet unverifiable even
+   with the mount proven live.
+
+The classifier's `CF_ACME_STAGING` rule grew to fold the whole cutover into
+ONE modify: networking + (pack-gated) headscale + coder (the two OIDC-at-
+startup composes that gain/shed the trust lane) + the Access sweep. Two
+operational notes measured en route: a FAILED pass still advances the
+desired-state checkpoint (the next run must request the value it wants to
+flip FROM, not assume the old one; and `--force-phase` remains the
+single-valued escape hatch), and the staging→production flip sequence is
+prove-once (staging pass) → flip pass (discard + reissue + shed lanes in one
+go).
+
+Receipts (reference box, 2026-12-14 03:2x UTC): `caServer` line gone from
+the static config; staging bundle removed; coder re-rendered WITHOUT the
+mount or pin and healthy; headscale Up (crash-loop cleared) and
+`/health` answers 200 through the edge; every public SNI serves a
+production issuer (YR1/YR2 mix, no `(STAGING)` anywhere); the cloudflared
+stack is gone and the tunnel retired ("no wizard-owned gates remain");
+every wizard hostname is a grey A to the box (media.* and the other
+projects' proxied records belong to external owners — zone-busy doctrine:
+the wizard never fights them); the traefik jail tails the access log, the
+first real 401 from an off-box IP lands as a JSON line with the REAL client
+address (forwardedHeaders removal working — bans and logs see the attacker,
+not the Docker gateway), and `Total failed` increments. `fail2ban-regex`
+scores the shipped filter 1/1 against the live line.
+
+Steady state (all pass the same gate twice): a plain modify answers
+`mode: noop`; the flip-back to staging on a future cutover re-runs the same
+folds and lands the bundle, both anchors, and both mounts automatically.
