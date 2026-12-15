@@ -83,7 +83,7 @@ first implementation and the rest are future work of the same shape.
 
 ## Implementation
 
-- (landing this branch — sha pending)
+- (landed: fd15829)
 - Lanes: `snapshots/` (protocol, `plan_pruning`, `contabo` provider
   driving `cntb`), the CLI verbs, the timer-pair render on the
   identity-timer pattern, `.install.env` keys + deployment.md rows, and

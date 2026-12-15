@@ -70,5 +70,8 @@ tests, not whatever the tag happens to serve.
 - Lanes: the compose renders resolve through `state/image-pins.json`;
   `upgrade --refresh-pins [--age-days N]` is the observe+adopt command,
   `upgrade --check` grows the observation report, and the timer pair
-  follows the identity-timer pattern (`OnUnitActiveSec`-style daily).
-- (landing this branch — sha pending)
+  `dokploy-wizard-pins.{service,timer}` (OnBootSec=30min, OnUnitActiveSec=24h)
+  runs the daily pass on the identity-timer pattern. The auto-catalog covers
+  the compose images that floated; gitea/filex/onlyoffice ship source-pinned
+  digests and a guard test keeps them out of the auto lane.
+- (landed: fd15829)

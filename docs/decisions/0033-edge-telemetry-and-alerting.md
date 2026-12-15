@@ -103,7 +103,7 @@ confirmed enabled on the reference box, and no box-side follow-up exists.
 
 ## Implementation
 
-- (landing this branch — sha pending)
+- (landed: fd15829)
 - Lanes: the static-edge patcher grows the headers block +
   `api.insecure: false` + unfiltered accessLog (the filter removed, the
   0600 mode comment rewritten); a logrotate render; the cage renderer gains
