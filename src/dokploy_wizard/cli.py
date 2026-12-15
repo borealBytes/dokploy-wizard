@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -1021,7 +1021,11 @@ def _handle_verify_jail(args: argparse.Namespace) -> int:
 
 
 def _security_cert_lines(acme_path: str) -> list[str]:
+    import base64
     import datetime
+    import os
+    import ssl
+    import tempfile
 
     lines: list[str] = []
     try:
@@ -1030,30 +1034,75 @@ def _security_cert_lines(acme_path: str) -> list[str]:
     except (OSError, ValueError):
         return ["  acme store unreadable (no certs yet?)"]
 
-    def visit(node: object, depth: int = 0) -> Iterator[tuple[str, str]]:
-        if depth > 16:
-            return
-        if isinstance(node, dict):
-            domain, after = node.get("domain"), node.get("notAfter")
-            if isinstance(domain, dict) and isinstance(after, str):
-                yield (str(domain.get("main") or "?"), after)
-            else:
-                for value in node.values():
-                    yield from visit(value, depth + 1)
-        elif isinstance(node, list):
-            for value in node:
-                yield from visit(value, depth + 1)
-        elif isinstance(node, str) and '"notAfter"' in node:
-            try:
-                yield from visit(json.loads(node), depth + 1)
-            except ValueError:
-                pass
+    def leaf_pem(blob: object) -> bytes | None:
+        # Box-measured: acme.json's `certificate` is base64(PEM chain); this
+        # Dokploy-bundled Traefik carries NO notAfter JSON field, so the leaf
+        # is the only source of truth for expiry. Only the first armor block
+        # (the leaf) is parsed — the chain's intermediates would confuse it.
+        if not isinstance(blob, str):
+            return None
+        try:
+            raw = base64.b64decode(blob, validate=True)
+        except Exception:
+            return None
+        start = raw.find(b"-----BEGIN CERTIFICATE-----")
+        stop = raw.find(b"-----END CERTIFICATE-----")
+        if start == -1 or stop == -1:
+            return None
+        return raw[start : stop + len(b"-----END CERTIFICATE-----")]
+
+    def not_after(entry: Mapping[str, Any]) -> str | None:
+        after = entry.get("notAfter")
+        if isinstance(after, str) and after:
+            return after
+        pem = leaf_pem(entry.get("certificate"))
+        if pem is None:
+            return None
+        handle = tempfile.NamedTemporaryFile("wb", suffix=".pem", delete=False)
+        try:
+            handle.write(pem)
+            handle.close()
+            return str(ssl._ssl._test_decode_cert(handle.name).get("notAfter") or "")  # type: ignore[attr-defined]  # noqa: SLF001
+        except Exception:
+            return None
+        finally:
+            os.unlink(handle.name)
+
+    def parse(value: str | None) -> datetime.datetime | None:
+        if not value:
+            return None
+        text = value.strip()
+        for suffix in (" GMT", " UTC"):
+            if text.endswith(suffix):
+                text = text[: -len(suffix)]
+                break
+        try:
+            return datetime.datetime.strptime(text, "%b %d %H:%M:%S %Y").replace(
+                tzinfo=datetime.timezone.utc
+            )
+        except ValueError:
+            pass
+        try:
+            return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
 
     limit = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30)
-    for main, after in sorted(set(visit(data))):
-        try:
-            when = datetime.datetime.fromisoformat(after.replace("Z", "+00:00"))
-        except ValueError:
+    rows: list[tuple[str, datetime.datetime | None]] = []
+    resolvers = data.values() if isinstance(data, dict) else ()
+    for resolver in resolvers:
+        if not isinstance(resolver, dict):
+            continue
+        entries = resolver.get("Certificates", ())
+        for entry in entries if isinstance(entries, list) else ():
+            if not isinstance(entry, dict):
+                continue
+            domain = entry.get("domain")
+            domain = domain if isinstance(domain, dict) else {}
+            main = str(domain.get("main") or "?")
+            rows.append((main, parse(not_after(entry))))
+    for main, when in sorted(set(rows)):
+        if when is None:
             lines.append(f"  {main}: unparsable notAfter")
             continue
         days = (when - datetime.datetime.now(datetime.timezone.utc)).days
@@ -1075,9 +1124,9 @@ def _handle_security(args: argparse.Namespace) -> int:
     import shutil
 
     from dokploy_wizard.host_cage import (
-        ALERT_ACME_JSON_PATH,
         REPORT_HTTPD_PORT,
         TRAEFIK_ACCESS_LOG_PATH,
+        resolve_acme_json_path,
     )
 
     print("dokploy-wizard security posture (read-only)")
@@ -1110,7 +1159,7 @@ def _handle_security(args: argparse.Namespace) -> int:
         print(f"  jail {jail}: currently-banned={current} lifetime={lifetime}")
 
     print("\ncertificates (from the ACME store ground truth)")
-    for line in _security_cert_lines(ALERT_ACME_JSON_PATH):
+    for line in _security_cert_lines(resolve_acme_json_path()):
         print(line)
 
     print("\nhost")

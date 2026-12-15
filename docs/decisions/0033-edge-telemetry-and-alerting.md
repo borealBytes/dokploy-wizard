@@ -221,3 +221,53 @@ earned. ``SEND-OK`` was hollow because skip-exit-0 is correct behavior for
 a headless box with no mail pack; the fix selects by the service-name
 suffix instead, and the unit assertion now pins the selector shape (and
 forbids the dead exact-label filter).
+
+## Addendum — the cert-expiry check was reading the wrong file, on the wrong shape (2026-12-15)
+
+Writing the operator-facing monitoring page (`docs/security-monitoring.md`) and
+re-running `security` on the reference box exposed that the certificate lane —
+the one check on the alert list that reads a structured store rather than a
+service — had **never actually run** on a Dokploy box, on two independent
+counts, and both pointed the same direction (silent false-green, never a false
+alarm):
+
+- **Wrong path.** The alert probe and the `security` verb read
+  `/etc/dokploy/traefik/acme.json`. The store actually lives at
+  `/etc/dokploy/traefik/**dynamic**/acme.json` — the file-provider subdir the
+  wizard's *own* access log writes to (`host_cage.TRAEFIK_ACCESS_LOG_PATH`) and
+  that `edge_https.ACME_STORAGE_PATH` already states. The two constants had
+  drifted. The probe's `[ -r "$ACME_JSON" ]` guard failed, the whole cert check
+  was skipped, and `security` printed "acme store unreadable (no certs yet?)"
+  on a box serving fresh nine-name Let's Encrypt chains (measured: `YR2`,
+  `notAfter` 2027). A cert quietly aging toward expiry would not have alerted.
+- **Wrong shape.** Even at the right path the check was dead: Dokploy's bundled
+  Traefik writes each certificate entry with only `Store`/`certificate`/`domain`
+  /`key` — **no `notAfter` JSON field** (measured). The parser keyed on that
+  field and yielded nothing. The expiry oracle is the leaf certificate itself.
+  Both the probe and the verb now base64-decode the `certificate` PEM (leaf
+  armor block first, matching `edge_https._leaf_der`'s whole-chain lesson), run
+  it through stdlib `ssl._ssl._test_decode_cert`, and read `notAfter` from the
+  parse — with the JSON field kept as the fallback for builds that *do* carry
+  it, so an upstream that adds the field back is not a regression either.
+
+Fix, same commit as the doc that surfaced it:
+
+- `host_cage.ALERT_ACME_JSON_CANDIDATES` — the dynamic path first, the legacy
+  path second. The rendered probe picks the **first readable candidate at
+  runtime** (`for candidate in … ; do [ -r ] && break`) rather than trusting one
+  baked location, because the vendor has moved this file once already and a
+  stale guess is exactly what silences a cert check. `resolve_acme_json_path()`
+  is the package-side equivalent for the verb.
+- Leaf-PEM expiry decode in both the embedded probe (`_ALERT_SCRIPT_TEMPLATE`)
+  and the verb (`_security_cert_lines`), no new dependency: stdlib `ssl`, no
+  `cryptography`, no `openssl` subprocess in the cron probe.
+- Tests: the alert render now pins the dynamic-first candidate order and the
+  decode path; three verb tests drive a real self-signed cert (imminent + 2031
+  fixtures, both branches stable against the wall clock for years), the JSON-
+  `notAfter` fallback, and the empty/unreadable answers.
+
+Doctrine note: the alert lane's whole claim is "reads ACME ground truth, cannot
+go stale between passes." It read a path it never verified existed. The lesson
+is the same one the relay-selector addendum above already carries — a `SEND-OK`
+or a no-op exit is not proof the check ran; assert the observable (here, the
+cert names actually appearing) before believing the mechanism.

@@ -3,10 +3,15 @@
 Every README gallery image is captured by this studio, from the **live box**,
 and redacted **deterministically** — no hand-drawn boxes in an editor, no
 unrepeatable manual flow. `make all` against a freshly proven box reproduces
-the whole gallery byte-comparable modulo page churn. The single exception is
-`cloudflare/`: those shots show vendor screens (the cf-CLI device pairing
-page) that no box hosts, captured headlessly against the public URL — no
-session, hence nothing to redact.
+the whole gallery byte-comparable modulo page churn. Two areas are
+documentation illustrations outside that loop, because the tour gallery does
+not list them (they are prose aids on specific doc pages, not the per-app
+gallery): `cloudflare/` shows vendor screens (the cf-CLI device pairing page)
+that no box hosts, captured headlessly against the public URL — no session,
+hence nothing to redact; `security/` shows the box's own edge telemetry — the
+GoAccess report and CLI transcripts — captured through an SSH tunnel (the
+report port is tailnet/loopback-only, never public) and cropped above the
+fold so the visitor tables that carry client IPs stay out of frame.
 
 ## How it works
 

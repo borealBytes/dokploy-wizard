@@ -144,6 +144,7 @@ action, not silent reinstall.
 | [docs/TOUR.md](docs/TOUR.md) | the walkthrough: one section per app and per host layer, with the full 63-frame gallery |
 | [docs/HISTORY.md](docs/HISTORY.md) | the repo's memory: eras, the pack graveyard, the open ledger of what is owed |
 | [docs/ingress-and-cage.md](docs/ingress-and-cage.md) · [docs/identity-and-door.md](docs/identity-and-door.md) · [docs/litellm-gateway.md](docs/litellm-gateway.md) | deep dives: the edge, the door, the gateway |
+| [docs/security-monitoring.md](docs/security-monitoring.md) | the box's own dashboard + alarm: the GoAccess edge report, edge-triggered posture mail, the `security` / `verify-jail` verbs — no new daemon or SaaS |
 | [docs/validation.md](docs/validation.md) | how claims get proven on a real box |
 | [docs/packs/](docs/packs/) | per-pack depth: coder-workspaces, filex, gitea |
 | [docs/decisions/](docs/decisions/README.md) | the why, one ADR per decision |

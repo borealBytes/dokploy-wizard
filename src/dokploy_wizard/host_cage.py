@@ -100,7 +100,37 @@ GOACCESS_CONF_PATH = "/var/lib/dokploy-wizard/goaccess.conf"
 ALERT_SCRIPT_PATH = "/usr/local/bin/dokploy-wizard-alert"
 ALERT_CRON_PATH = "/etc/cron.d/dokploy-wizard-alert"
 ALERT_STATE_DIR = "/var/lib/dokploy-wizard/alerts"
-ALERT_ACME_JSON_PATH = "/etc/dokploy/traefik/acme.json"
+# The Traefik ACME store, read for cert-expiry posture by the alert probe and
+# the `security` verb. Box-measured 2026-12-15: Dokploy's bundled Traefik
+# points its acme storage at the file-provider *dynamic* dir (the same path
+# edge_https.ACME_STORAGE_PATH writes into the resolver config), NOT the old
+# bare traefik/acme.json. Probed at both locations at runtime (cheaper than
+# assuming the vendor never moves it again) so a cert about to expire can
+# never alert on a stale guess and stay silent — the whole point of the check.
+ALERT_ACME_JSON_CANDIDATES: tuple[str, ...] = (
+    "/etc/dokploy/traefik/dynamic/acme.json",
+    "/etc/dokploy/traefik/acme.json",
+)
+# Back-compatible name (tests + the alert render keep referring to a single
+# path); resolves to the first candidate that actually exists on the box.
+ALERT_ACME_JSON_PATH = ALERT_ACME_JSON_CANDIDATES[0]
+
+
+def resolve_acme_json_path() -> str:
+    """The first ACME-store candidate present on this host (else the default).
+
+    The alert script embeds the candidate list and picks at runtime; this is
+    the package-side equivalent for the `security` verb, so a location drift
+    (the vendor moved this file once already) never silences the cert check.
+    """
+    import os
+
+    for candidate in ALERT_ACME_JSON_CANDIDATES:
+        if os.path.exists(candidate):
+            return candidate
+    return ALERT_ACME_JSON_CANDIDATES[0]
+
+
 # RFC 5737 TEST-NET-2: never routable on the public internet, never a real
 # client IP, so the live ban proof can use it without collateral.
 JAIL_PROOF_SOURCE_IP = "198.51.100.10"
@@ -456,7 +486,13 @@ _ALERT_SCRIPT_TEMPLATE = """#!/bin/bash
 # keeps the alert lane at zero new listeners and zero new packages.
 set -u
 STATE_DIR="__STATE_DIR__"
-ACME_JSON="__ACME_JSON__"
+# The ACME store moved once already (bare traefik/acme.json -> the dynamic
+# dir), so the probe picks the first readable candidate at runtime rather than
+# trusting a baked path — a stale guess would silence the cert check forever.
+ACME_JSON=""
+for candidate in __ACME_JSON_CANDIDATES__; do
+  if [ -r "$candidate" ]; then ACME_JSON="$candidate"; break; fi
+done
 TO="__EMAIL__"
 FROM="__SENDER__"
 HOSTNAME_LABEL="$(hostname -f 2>/dev/null || hostname)"
@@ -476,30 +512,66 @@ systemctl is-active --quiet fail2ban || red+=("fail2ban inactive")
 systemctl is-active --quiet docker || red+=("docker inactive")
 # Cert health reads Traefik's ACME store directly: ground truth for every
 # cert the box holds (wildcards included), with no DNS or TLS round-trip and
-# no dependence on a rendered host list going stale between passes.
-if [ -r "$ACME_JSON" ]; then
+# no dependence on a rendered host list going stale between passes. This
+# Dokploy-bundled Traefik writes NO notAfter/issuedAt JSON field (measured
+# 2026-12-15), so the expiry is read from the leaf certificate with stdlib ssl
+# — no cryptography, no openssl subprocess in the cron probe — falling back to
+# the JSON field when a build does carry one.
+if [ -n "$ACME_JSON" ] && [ -r "$ACME_JSON" ]; then
   expiring=$(python3 - "$ACME_JSON" "$CERT_WARN_DAYS" <<'PYEOF'
-import datetime, json, sys
+import base64, datetime, json, os, ssl, sys, tempfile
 
 
-def visit(node, depth=0):
-    if depth > 16:
-        return
-    if isinstance(node, dict):
-        domain, after = node.get("domain"), node.get("notAfter")
-        if isinstance(domain, dict) and after:
-            yield domain.get("main") or "?", after
-        else:
-            for value in node.values():
-                yield from visit(value, depth + 1)
-    elif isinstance(node, list):
-        for value in node:
-            yield from visit(value, depth + 1)
-    elif isinstance(node, str) and '"notAfter"' in node:
-        try:
-            yield from visit(json.loads(node), depth + 1)
-        except ValueError:
-            pass
+def leaf_pem(blob):
+    if not isinstance(blob, str):
+        return None
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except Exception:
+        return None
+    start = raw.find(b"-----BEGIN CERTIFICATE-----")
+    stop = raw.find(b"-----END CERTIFICATE-----")
+    if start == -1 or stop == -1:
+        return None
+    return raw[start : stop + len(b"-----END CERTIFICATE-----")]
+
+
+def not_after(entry):
+    after = entry.get("notAfter")
+    if isinstance(after, str) and after:  # some Traefik builds carry it
+        return after
+    pem = leaf_pem(entry.get("certificate"))
+    if pem is None:
+        return None
+    handle = tempfile.NamedTemporaryFile("wb", suffix=".pem", delete=False)
+    try:
+        handle.write(pem)
+        handle.close()
+        return ssl._ssl._test_decode_cert(handle.name).get("notAfter")
+    except Exception:
+        return None
+    finally:
+        os.unlink(handle.name)
+
+
+def parse(value):
+    if not value:
+        return None
+    text = str(value).strip()
+    for suffix in (" GMT", " UTC"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+            break
+    try:  # openssl %c: "Mar 14 20:29:48 2027"
+        return datetime.datetime.strptime(text, "%b %d %H:%M:%S %Y").replace(
+            tzinfo=datetime.timezone.utc
+        )
+    except ValueError:
+        pass
+    try:  # ISO-8601, for builds that emit it
+        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 limit = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=int(sys.argv[2]))
@@ -509,15 +581,21 @@ except (OSError, ValueError):
     print("acme-store-unreadable")
     raise SystemExit
 seen = False
-for main, after in sorted(set(visit(data))):
-    seen = True
-    try:
-        when = datetime.datetime.fromisoformat(str(after).replace("Z", "+00:00"))
-    except ValueError:
-        print(f"{main}\\tunparsable-notAfter")
+for resolver in (data.values() if isinstance(data, dict) else []):
+    if not isinstance(resolver, dict):
         continue
-    if when < limit:
-        print(f"{main}\\t{when.date().isoformat()}")
+    for entry in resolver.get("Certificates", []) or []:
+        if not isinstance(entry, dict):
+            continue
+        domain = entry.get("domain") if isinstance(entry.get("domain"), dict) else {}
+        main = domain.get("main") or "?"
+        seen = True
+        when = parse(not_after(entry))
+        if when is None:
+            print(f"{main}\\tunparsable-notAfter")
+            continue
+        if when < limit:
+            print(f"{main}\\t{when.date().isoformat()}")
 if not seen:
     print("acme-store-empty")
 PYEOF
@@ -593,7 +671,10 @@ fi
 def render_alert_script(config: AlertConfig) -> str:
     body = _ALERT_SCRIPT_TEMPLATE
     body = body.replace("__STATE_DIR__", ALERT_STATE_DIR)
-    body = body.replace("__ACME_JSON__", ALERT_ACME_JSON_PATH)
+    body = body.replace(
+        "__ACME_JSON_CANDIDATES__",
+        " ".join(f'"{c}"' for c in ALERT_ACME_JSON_CANDIDATES),
+    )
     body = body.replace("__EMAIL__", config.email)
     body = body.replace("__SENDER__", config.sender)
     return body

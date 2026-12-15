@@ -8,6 +8,44 @@ plus ADR 0029's dated addenda; this file is the prose, not the evidence.
 ADR 0002's tunnel-only doctrine is superseded here, and ADR 0020's headscale
 direct-DNS lane was the proving ground.
 
+## At a glance
+
+A request to any wizard hostname resolves straight to the box and must clear
+the host firewall before it reaches anything, and the firewall's job is to
+make "the whole box is public" false. This is the whole edge in one picture:
+
+```mermaid
+flowchart TD
+    Client["🌍 a client (or a scanner)"]
+    DNS["☁️ Cloudflare — DNS-only<br/>grey A → box IPv4<br/>(no proxy, no Access)"]
+    subgraph Host["the box — the perimeter is the host"]
+      UFW["UFW INPUT: default-deny<br/>allow :22 :80 :443 + tailnet"]
+      DU["DOCKER-USER chain<br/>raw :3000 drop (off-box)<br/>fail2ban jump"]
+      F2B["fail2ban<br/>sshd + traefik jails"]
+      TRAEFIK["🚦 Traefik (host-published)<br/>web → websecure 301<br/>ACME HTTP-01 + DNS-01 wildcard<br/>HSTS / nosniff / TLS 1.2 floor"]
+    end
+    Apps["📦 packs: Dokploy panel, Casdoor, Coder,<br/>Gitea, FileX, Moodle, DocuSeal, Matrix…"]
+    Client --> DNS -->|:443| UFW
+    UFW -->|published ports bypass INPUT| DU
+    DU --> TRAEFIK --> Apps
+    F2B -.bans land in.-> UFW
+    F2B -.jumps into.-> DU
+```
+
+The port map, which is the single most useful thing to memorise about this
+box:
+
+| Port | Reachable from | What answers | Why |
+|---|---|---|---|
+| **:22** | anywhere (rate-`LIMIT`ed + fail2ban sshd jail) | OpenSSH → root, **key-only** after first login (ADR 0030) | the operator lane; password auth is turned off only once a key login is proven |
+| **:80** | anywhere | Traefik — 301 to HTTPS, except the ACME HTTP-01 challenge router at MaxInt priority | mints the box's own certs and upgrades plain `http://` |
+| **:443** | anywhere | Traefik `websecure` — TLS 1.2 floor, HSTS 2y, all apps | the whole public surface lives here; TLS is the box's, not Cloudflare's |
+| **:3000** | **the tailnet and the box only** (raw `DROP` in DOCKER-USER for off-box) | the Dokploy panel's upstream port | Dokploy publishes it host-mode with no loopback option, so the cage closes it; the panel still answers through Traefik on :443 |
+| **:8124** | **the tailnet and loopback only** (UFW never learns it) | the GoAccess edge report | observability that phones home to nobody — see [security-monitoring.md](security-monitoring.md) |
+
+Anything not in that table is not listening on a public interface. The rest of
+this file is the detail behind each arrow.
+
 ## The shape
 
 Public ingress lands directly on the box. Every wizard hostname is an
@@ -161,39 +199,24 @@ that leaves firewall, fail2ban, and Docker daemon posture untouched.
 
 ## Edge telemetry and alerting (ADR 0033)
 
-The cage is an instrument, not just a wall. On the same convergence lane:
+The cage is an instrument, not just a wall. Traefik's full JSON access log (the
+unfiltered stream above) is the raw feed; downstream of it the wizard runs a
+zero-resident GoAccess report on `:8124`, an edge-triggered posture-alert cron,
+and a standing ban-path proof — with no new daemon, listener, or package. The
+operator's README for all three (what they check, mail semantics, how to reach
+the dashboard, and the `security` / `verify-jail` verbs) is
+**[security-monitoring.md](security-monitoring.md)**. The two facts that belong
+to *this* story:
 
-- **The report is the Cloudflare view without the stack.** A goaccess
-  oneshot (systemd timer: `OnBootSec=2min`, `OnUnitInactiveSec=1h`; noble
-  1:1.8.1, JSON input) renders the access log into static HTML under
-  `/var/lib/dokploy-wizard/report/`, served by `busybox httpd` on `:8124`
-  (busybox-static is already in the cloud image). The listener binds
-  public, but ufw never learns 8124: the report answers
-  `http://<tailscale-ip>:8124/` on the tailnet and loopback on the box.
-  Zero resident cost between runs — the resident piece is ~1 MB of httpd.
-- **Mail alerts are edge-triggered.**
-  `/usr/local/bin/dokploy-wizard-alert` on cron `*/15` checks disk ≥ 90%,
-  pending SECURITY updates, ufw/fail2ban/docker active, and certs under
-  30 days to expiry read straight from `acme.json` ground truth (wildcards
-  included, no DNS round-trip, cannot go stale between wizard passes). One
-  `[ALERT]` on red, one `[ALL CLEAR]` on green, nothing between.
-  `WIZARD_ALERT_EMAIL` opts in; `WIZARD_ALERT_FROM` defaults to the relay's
-  own `CASDOOR_SMTP_FROM_ADDRESS` so the relay never rejects us;
-  `WIZARD_ALERT_HEARTBEAT=true` adds the daily one-line posture dump so
-  silence cannot mean "the alarm died". Mail rides the shared-core relay
-  container (`docker exec <postfix> sendmail`) — the relay is
-  internal-only, the host has no MTA, so the lane adds no new listener and
-  no new package. flock-guarded; delivery failure goes to syslog and state
-  `mail.err`, never raising a pass.
-- **`verify-jail` is the standing ban-path proof.** It binds
-  198.51.100.10 (TEST-NET-2, RFC 5737 — never a real client) to the
-  default-route interface and fires 21 POSTs at the LiteLLM `/v1` lane
-  (401 by design), so the request arrives as a stranger: loopback and the
-  tailnet are ignoreip'd and could never prove a ban. It asserts the ban
-  lands in the jail AND the `f2b-traefik` jump appears in DOCKER-USER —
-  first-ban chain creation was the cage's unproven edge — then always
-  unbans and removes the address, printing receipts. `dokploy-wizard
-  security` prints the same posture read-only, no live fire.
+- the log is mode **0600** and the only tailer is **root** (client IPs are
+  personal data; measured — the fail2ban unit carries no `User=` and noble has
+  no `fail2ban` system user), and logrotate (`hourly`, `maxsize 64M`,
+  `rotate 6`, compress) bounds it so the unfiltered stream never means
+  unbounded disk;
+- the ban has to land in the chain that actually carries published-port
+  traffic — that is the `f2b-traefik` jump in **DOCKER-USER**, which is exactly
+  what `verify-jail` proves rather than assuming (the cage's one unproven edge
+  before the probe existed).
 
 ## The SSH lane: key-only root (ADR 0030)
 

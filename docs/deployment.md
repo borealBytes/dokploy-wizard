@@ -299,6 +299,12 @@ uninstall, inspect-state, proof}` — plus the ops verbs
 on the remote side too, and the proof flow
 collecting state and logs locally at the end.
 
+The `security`, `verify-jail`, and report-lane trio is the box's own
+security-monitoring stack — the operator's README for it (what the report
+shows, the alert mail's red-list, how to reach the tailnet-only dashboard, and
+the honest `security` transcript) is
+**[security-monitoring.md](security-monitoring.md)**.
+
 **The quiet machinery speaks by mail.** With `WIZARD_ALERT_EMAIL` set, a
 digest-pin adoption (ADR 0032) sends one receipt line, and snapshot
 failures (ADR 0034) plus the alert lane's own red/green transitions

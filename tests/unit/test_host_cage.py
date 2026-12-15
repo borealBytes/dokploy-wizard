@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -509,9 +510,18 @@ def test_alert_script_is_bash_valid_and_edge_triggered() -> None:
     assert 'com.docker.compose.service' in rendered
     assert "'label=com.docker.compose.service=postfix'" not in rendered
     assert "/usr/sbin/sendmail -t -i" in rendered
-    # cert truth reads the ACME store, not a rendered host list
-    assert "/etc/dokploy/traefik/acme.json" in rendered
+    # cert truth reads the ACME store, not a rendered host list. The dynamic/
+    # path is the one Dokploy's bundled Traefik actually uses (box-measured);
+    # the bare path rides as a fallback candidate, and the probe picks at
+    # runtime rather than trusting a single baked location.
+    assert '"/etc/dokploy/traefik/dynamic/acme.json"' in rendered
+    assert '"/etc/dokploy/traefik/acme.json"' in rendered
+    assert "for candidate in" in rendered
     assert "notAfter" in rendered
+    # the Dokploy-bundled Traefik writes no notAfter JSON field, so the leaf
+    # certificate is the expiry oracle (base64(PEM) -> ssl decode).
+    assert "_test_decode_cert" in rendered
+    assert "-----BEGIN CERTIFICATE-----" in rendered
     # no mail-flood primitives: sends only sit at the three mode branches
     # (heartbeat x2, edge-trigger x2, explicit --send)
     assert rendered.count("send_mail ") <= 5
@@ -699,3 +709,118 @@ def test_goaccess_conf_is_the_measured_positional_recipe() -> None:
         "ServiceName", "ServiceURL", "StartLocal", "StartUTC", "TLSCipher",
         "TLSVersion", "entryPointName", "level", "msg", "time",
     ]
+
+
+# -- ADR 0033 cert-expiry posture: leaf-PEM decode (the Dokploy Traefik build
+# carries no notAfter JSON field; the certificate is the only oracle) --------
+
+# Deterministic self-signed fixtures. `soon` expires ~5 days after the 2026-12-15
+# capture (always < the 30-day warn window, and stays flagged once it lapses);
+# `far` expires in 2031 (always clear). Both branches hold against wall-clock for
+# years, so the test never flakes on the calendar.
+_SOON_CERT_B64 = (
+    "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJqVENDQVRPZ0F3SUJBZ0lVSkwydzBD"
+    "SkNkNlJVYnZFMnBjcnNDWDNxUFcwd0NnWUlLb1pJemowRUF3SXcKSERFYU1CZ0dBMVVFQXd3"
+    "UmMyOXZiaTVsZUdGdGNHeGxMblJsYzNRd0hoY05Nall4TWpFMU1qTXlPREV3V2hjTgpNall4"
+    "TWpJd01qTXlPREV3V2pBY01Sb3dHQVlEVlFRRERCRnpiMjl1TG1WNFlXMXdiR1V1ZEdWemRE"
+    "QlpNQk1HCkJ5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEEwSUFCQk5MMCt2U2pxVnFLMWR2S2Jl"
+    "MlNyWU40Qm9VS1loTkR3MXEKcDA0eHBFSG9yUXk1alQzWmM1NEFUNS8xUHZ3bEdaU0l3QXZ2"
+    "STRJM2lTV01KQnVuc2ppalV6QlJNQjBHQTFVZApEZ1FXQkJSc2VOR0NsS2FjU3p3SDBHZDRV"
+    "cTZ2WDVNQTBUQWZCZ05WSFNNRUdEQVdnQlJzZU5HQ2xLYWNTendICjBHZDRVcTZ2WDVNQTBU"
+    "QVBCZ05WSFJNQkFmOEVCVEFEQVFIL01Bb0dDQ3FHU000OUJBTUNBMGdBTUVVQ0lRQ3IKcGxL"
+    "bWNlS1l1eG81aXJsMDlqK1krRlhOSlY5WkFKQnFmczVXcFgyTWZBSWdEbVg4NWJma0RZT2tk"
+    "T3BXZ3BjVQpZejQvbDFGK0FnSktpajNzUjFGWFplZz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUt"
+    "LS0tLQo="
+)
+_FAR_CERT_B64 = (
+    "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJqRENDQVRHZ0F3SUJBZ0lVWTZBNTB3"
+    "aytYbFFrWU9Xbkg0QlhvTENZbzY4d0NnWUlLb1pJemowRUF3SXcKR3pFWk1CY0dBMVVFQXd3"
+    "UVptRnlMbVY0WVcxd2JHVXVkR1Z6ZERBZUZ3MHlOakV5TVRVeU16STRNVEJhRncwegpNVEV4"
+    "TVRreU16STRNVEJhTUJzeEdUQVhCZ05WQkFNTUVHWmhjaTVsZUdGdGNHeGxMblJsYzNRd1dU"
+    "QVRCZ2NxCmhrak9QUUlCQmdncWhrak9QUU1CQndOQ0FBUVRTOVByMG82bGFpdFhieW0zdGtx"
+    "MkRlQWFGQ21JVFE4TmFxZE8KTWFSQjZLME11WTA5MlhPZUFFK2Y5VDc4SlJtVWlNQUw3eU9D"
+    "TjRrbGpDUWJwN0k0bzFNd1VUQWRCZ05WSFE0RQpGZ1FVYkhqUmdwU21uRXM4QjlCbmVGS3Vy"
+    "MStUQU5Fd0h3WURWUjBqQkJnd0ZvQVViSGpSZ3BTbW5FczhCOUJuCmVGS3VyMStUQU5Fd0R3"
+    "WURWUjBUQVFIL0JBVXdBd0VCL3pBS0JnZ3Foa2pPUFFRREFnTkpBREJHQWlFQXMyemcKaTVL"
+    "clZxbHA3eElNc0ZtcmVDQS8waHlLZVp1RUNlY1lyWk41VmtZQ0lRQ2J5b2NKNFdXQitjeEFB"
+    "amtrV2RCcQpWR1I1eW9kaW91dWUxU1hETVUxZWlRPT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUt"
+    "LS0tLQo="
+)
+
+
+def _acme_doc_with_certs(*cert_b64: str) -> str:
+    import json as _json
+
+    certs = [
+        {
+            "domain": {"main": "host%d.example.test" % n, "sans": []},
+            "certificate": blob,
+        }
+        for n, blob in enumerate(cert_b64)
+    ]
+    return _json.dumps({"letsencrypt": {"Certificates": certs}})
+
+
+def test_security_cert_lines_flags_expiry_from_the_leaf_certificate(tmp_path: Path) -> None:
+    """The `security` verb reads real expiries with no notAfter JSON field."""
+    from dokploy_wizard.cli import _security_cert_lines
+
+    store = tmp_path / "acme.json"
+    store.write_text(_acme_doc_with_certs(_SOON_CERT_B64, _FAR_CERT_B64), encoding="utf-8")
+    text = "\n".join(_security_cert_lines(str(store)))
+    assert "host0.example.test" in text
+    assert "renewing?" in text.split("host1")[0]  # soon -> flagged
+    assert "renewing?" not in text.split("host1")[1]  # far -> clear
+
+
+def test_security_cert_lines_still_honors_a_json_notafter(tmp_path: Path) -> None:
+    """A build that DOES carry the JSON field is read without a cert decode."""
+    import json as _json
+
+    from dokploy_wizard.cli import _security_cert_lines
+
+    store = tmp_path / "acme.json"
+    store.write_text(
+        _json.dumps(
+            {
+                "letsencrypt": {
+                    "Certificates": [
+                        {
+                            "domain": {"main": "a.example.test"},
+                            "notAfter": "2020-01-01T00:00:00Z",
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert "a.example.test" in "\n".join(_security_cert_lines(str(store)))
+
+
+def test_security_cert_lines_reports_empty_and_unreadable(tmp_path: Path) -> None:
+    from dokploy_wizard.cli import _security_cert_lines
+
+    assert _security_cert_lines(str(tmp_path / "nope.json")) == [
+        "  acme store unreadable (no certs yet?)"
+    ]
+    empty = tmp_path / "empty.json"
+    empty.write_text('{"letsencrypt": {"Certificates": []}}', encoding="utf-8")
+    assert _security_cert_lines(str(empty)) == ["  (no certificates in the store yet)"]
+
+
+def test_alert_script_probes_the_dynamic_acme_path_first() -> None:
+    """The rendered script tries the dynamic path, then the legacy one."""
+    from dokploy_wizard.host_cage import (
+        ALERT_ACME_JSON_CANDIDATES,
+        AlertConfig,
+        render_alert_script,
+    )
+
+    assert ALERT_ACME_JSON_CANDIDATES[0].endswith("/dynamic/acme.json")
+    rendered = render_alert_script(
+        AlertConfig(email="ops@example.invalid", sender="relay@example.invalid")
+    )
+    dynamic_pos = rendered.find("/etc/dokploy/traefik/dynamic/acme.json")
+    legacy_pos = rendered.find('"/etc/dokploy/traefik/acme.json"')
+    assert -1 < dynamic_pos < legacy_pos  # dynamic candidate comes first
