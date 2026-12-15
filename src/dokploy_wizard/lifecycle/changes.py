@@ -14,6 +14,7 @@ from dokploy_wizard.packs.catalog import (
     iter_pack_catalog,
 )
 from dokploy_wizard.preflight import REQUIRED_PORTS
+from dokploy_wizard.snapshots.base import CONTABO_ENV_KEYS, SNAPSHOT_PROVIDER_ENV_KEY
 from dokploy_wizard.state.models import (
     LIFECYCLE_CHECKPOINT_CONTRACT_VERSION,
     AppliedStateCheckpoint,
@@ -120,6 +121,39 @@ _HOST_SWAP_ENV_KEYS = {
     "HOST_SWAP_PERCENT",
     "HOST_SWAP_MAX_GB",
 }
+# ADR 0032/0033/0034: the quiet-machinery opt-ins — alert recipients, the
+# pin auto-adoption brake, provider snapshots. Each is read fresh every pass
+# by a lane that converges unconditionally (cage apply, timer-pair install),
+# so a delta is never a change a phase must model: flipping one just changes
+# what the next pass converges toward, like the swap and probe lanes above.
+_OPS_LANE_ENV_KEYS = {
+    "WIZARD_ALERT_EMAIL",
+    "WIZARD_ALERT_FROM",
+    "WIZARD_ALERT_HEARTBEAT",
+    "IMAGE_PIN_AUTO_ADOPT",
+    SNAPSHOT_PROVIDER_ENV_KEY,
+    *CONTABO_ENV_KEYS,
+}
+# The HOST_PREREQ_* family asserts MACHINE facts (declared readiness that
+# skips a probe) — structurally plan-neutral, same reason as the preflight
+# overrides. Toggling one mid-life (e.g. teaching an old env file about the
+# report packages) must not fail the modify plan.
+_HOST_PREREQ_ASSERTION_KEYS = {
+    "HOST_PREREQ_GIT_INSTALLED",
+    "HOST_PREREQ_CURL_INSTALLED",
+    "HOST_PREREQ_CA_CERTIFICATES_INSTALLED",
+    "HOST_PREREQ_FAIL2BAN_INSTALLED",
+    "HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED",
+    "HOST_PREREQ_GOACCESS_INSTALLED",
+    "HOST_PREREQ_BUSYBOX_STATIC_INSTALLED",
+    "HOST_PREREQ_DOCKER_INSTALLED",
+    "HOST_PREREQ_DOCKER_IO_INSTALLED",
+    "HOST_PREREQ_DOCKER_DAEMON_REACHABLE",
+    "HOST_PREREQ_DOKPLOY_CLI_READY",
+    "HOST_PREREQ_CF_CLI_READY",
+    "HOST_PREREQ_HOST_CAGE_READY",
+    "HOST_PREREQ_HOST_SSH_READY",
+}
 _IGNORED_INSTALL_RAW_ENV_KEYS = {
     "CLOUDFLARE_API_TOKEN",
     # ADR 0029 B6: the tunnel era's env pair is retired. Carrying the keys
@@ -146,7 +180,7 @@ _IGNORED_INSTALL_RAW_ENV_KEYS = {
     # had them). The modify ignore list has always carried these two.
     "DOCKER_USERNAME",
     "DOCKER_PAT",
-} | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS
+} | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS | _OPS_LANE_ENV_KEYS | _HOST_PREREQ_ASSERTION_KEYS
 _IGNORED_MODIFY_RAW_ENV_KEYS = {
     # ADR 0029 B6: retired tunnel-era pair, ignored on both sides of the diff
     # (see the install-ignore comment for the doctrine).
@@ -166,7 +200,7 @@ _IGNORED_MODIFY_RAW_ENV_KEYS = {
     # ZONE_ID are NOT ignored here: an env-token change is a real auth change
     # that folds networking.
     "CLOUDFLARE_BOOTSTRAP",
-} | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS
+} | _REMOTE_HELPER_RAW_ENV_KEYS | _PREFLIGHT_PROBE_ENV_KEYS | _HOST_SWAP_ENV_KEYS | _OPS_LANE_ENV_KEYS | _HOST_PREREQ_ASSERTION_KEYS
 _SUPPORTED_MODIFY_KEYS = (
     _SUPPORTED_AUTH_KEYS
     | _SUPPORTED_DOKPLOY_ADMIN_KEYS

@@ -2043,3 +2043,56 @@ def test_modify_casdoor_seed_change_leaves_surfaces_without_a_pack_alone() -> No
     )
 
     assert plan.phases_to_run == ("shared_core",)
+
+
+def test_modify_ops_lane_opt_ins_are_plan_neutral() -> None:
+    """ADR 0032-0034 keys land on an installed box without a phase fold.
+
+    The alert/pins/snapshot opt-ins and the HOST_PREREQ_* assertions are read
+    fresh by lanes that converge EVERY pass; a modify that only flips them
+    must stay noop (box-measured: adding WIZARD_ALERT_EMAIL to a live env
+    died on the mutable-key guard).
+    """
+    base = {
+        "STACK_NAME": "wizard-stack",
+        "ROOT_DOMAIN": "example.com",
+    }
+    existing_raw = _raw(dict(base))
+    requested_raw = _raw(
+        {
+            **base,
+            "WIZARD_ALERT_EMAIL": "ops@example.com",
+            "WIZARD_ALERT_HEARTBEAT": "true",
+            "IMAGE_PIN_AUTO_ADOPT": "false",
+            "SNAPSHOT_PROVIDER": "contabo",
+            "CONTABO_API_CLIENT_ID": "cid",
+            "CONTABO_API_CLIENT_SECRET": "csecret",
+            "CONTABO_API_USERNAME": "user",
+            "CONTABO_API_PASSWORD": "pw",
+            "CONTABO_INSTANCE_ID": "42",
+            "HOST_PREREQ_GOACCESS_INSTALLED": "true",
+            "HOST_PREREQ_BUSYBOX_STATIC_INSTALLED": "true",
+        }
+    )
+    existing_desired = resolve_desired_state(existing_raw)
+
+    plan = classify_modify_request(
+        existing_raw=existing_raw,
+        existing_desired=existing_desired,
+        existing_applied=AppliedStateCheckpoint(
+            format_version=1,
+            desired_state_fingerprint=existing_desired.fingerprint(),
+            completed_steps=(
+                "preflight",
+                "dokploy_bootstrap",
+                "networking",
+                "shared_core",
+                "cloudflare_access",
+            ),
+        ),
+        existing_ledger=OwnershipLedger(format_version=1, resources=()),
+        requested_raw=requested_raw,
+        requested_desired=resolve_desired_state(requested_raw),
+    )
+    assert plan.mode == "noop"
+    assert plan.raw_equivalent is True
