@@ -17,6 +17,7 @@ from dokploy_wizard.networking.edge_https import (
     TRAEFIK_STATIC_FILENAME,
     apply_direct_edge_config,
     ensure_direct_edge_config,
+    render_headers_middleware_file,
 )
 
 # Box-measured (reference box, 2026-12-13): Dokploy's shipped static file after
@@ -134,18 +135,41 @@ def test_tls_floor_and_access_log_lanes() -> None:
     # response (jail narrowing lives in the failregex; size in logrotate).
     assert "statusCodes" not in patched
     assert "filters:" not in patched
-    # ADR 0033 security-header + API lanes.
-    assert "headers:" in patched
-    assert "  stsSeconds: 63072000" in patched
-    assert "  stsIncludeSubdomains: true" in patched
-    assert "  stsPreload: true" in patched
-    assert "  contentTypeNosniff: true" in patched
-    assert "  referrerPolicy: strict-origin-when-cross-origin" in patched
+    # ADR 0033 security-header lane (box-probed on Traefik 3.8): the static
+    # top-level `headers` system-default section injects NOTHING on proxied
+    # responses; the middleware ships as a file-provider payload attached at
+    # the websecure entrypoint.
+    assert "- wizard-headers@file" in patched
+    assert "      middlewares:" in patched
+    middleware = render_headers_middleware_file()
+    assert "stsSeconds: 63072000" in middleware
+    assert "stsIncludeSubdomains: true" in middleware
+    assert "stsPreload: true" in middleware
+    assert "contentTypeNosniff: true" in middleware
+    assert "referrerPolicy: strict-origin-when-cross-origin" in middleware
     # Deliberately unset: the ONLYOFFICE editor iframe crosses subdomains.
-    assert "frameDeny" not in patched
-    assert "  stsSeconds" in patched
+    assert "frameDeny" not in middleware
     assert "api:" in patched
     assert "  insecure: false" in patched
+
+
+def test_legacy_static_headers_section_is_dropped() -> None:
+    dead = VIRGIN_DOKPLOY + (
+        "headers:\n"
+        "  stsSeconds: 63072000\n"
+        "  stsIncludeSubdomains: true\n"
+        "  stsPreload: true\n"
+        "  contentTypeNosniff: true\n"
+        "  referrerPolicy: strict-origin-when-cross-origin\n"
+    )
+    patched, changes = ensure_direct_edge_config(dead, acme_email="ops@example.com")
+    assert not any(line.startswith("headers:") for line in patched.splitlines())
+    assert any("dead static headers" in change for change in changes)
+    # A foreign headers section (not the wizard posture) rides through.
+    foreign = VIRGIN_DOKPLOY + "headers:\n  frameDeny: true\n"
+    kept, changes = ensure_direct_edge_config(foreign, acme_email="ops@example.com")
+    assert "  frameDeny: true" in kept
+    assert not any("dead static headers" in change for change in changes)
 
 
 def test_staging_ca_flag_adds_then_convergence_removes_it() -> None:

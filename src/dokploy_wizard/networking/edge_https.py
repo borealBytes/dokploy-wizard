@@ -37,8 +37,11 @@ Traefik-NATIVE shape:
   bounded by logrotate maxsize instead (host_cage). Dokploy's own Requests
   toggle shares this section key and the wizard's render wins on every
   pass; an operator toggle is converged back by the next run.
-* ADR 0033 security headers: the top-level ``headers`` section (Traefik's
-  SYSTEM DEFAULT headers, so every router inherits — the same section-lane
+* ADR 0033 security headers: a ``wizard-headers@file`` middleware attached
+  at ``entryPoints.websecure.http.middlewares`` (box-probed on Traefik 3.8:
+  the static top-level ``headers`` system-default section injects NOTHING on
+  proxied responses, so the entrypoint middleware IS the lane; STS arrives
+  only on TLS-served requests, the web→websecure redirect carries the rest)
   Dokploy's UI does not surface) sets HSTS two years + includeSubDomains +
   preload, nosniff, and a referrer policy. Frame options are deliberately
   unset: ONLYOFFICE's editor iframe crosses subdomains and DENY/SAMEORIGIN
@@ -88,6 +91,8 @@ ACME_STAGING_CA_URL = "https://acme-staging-v02.api.letsencrypt.org/directory"
 DNS01_RESOLVER_NAME = "letsencrypt-dns"
 DNS01_TOKEN_ENV_KEY = "CF_DNS_API_TOKEN"
 ACME_STORAGE_PATH = "/etc/dokploy/traefik/dynamic/acme.json"
+HEADERS_MIDDLEWARE_FILENAME = "wizard-headers.yml"
+HEADERS_MIDDLEWARE_NAME = "wizard-headers"
 TLS_OPTIONS_NAME = "wizard-tls"
 
 # ADR 0029 cutover trust: the staging CA's chain exists in no system store, so
@@ -274,17 +279,52 @@ def _render_access_log_block() -> list[str]:
     ]
 
 
-def _render_headers_block() -> list[str]:
-    """Traefik system-default headers (ADR 0033): inherited by every router
-    on every entrypoint, dynamic or not — one block for the whole edge."""
-    return [
-        "headers:",
-        "  stsSeconds: 63072000",
-        "  stsIncludeSubdomains: true",
-        "  stsPreload: true",
-        "  contentTypeNosniff: true",
-        "  referrerPolicy: strict-origin-when-cross-origin",
-    ]
+def render_headers_middleware_file() -> str:
+    """Edge security headers as a file-provider middleware (ADR 0033).
+
+    Box-probed on Traefik 3.8 (reference box, throwaway instance): the static
+    top-level ``headers`` system-default section injects nothing on proxied
+    responses, while an entrypoint-attached middleware (referenced from static
+    ``entryPoints.websecure.http.middlewares``) lands on every websecure
+    response. Frame options stay deliberately unset — ONLYOFFICE embeds
+    through an iframe — and HSTS is only carried when TLS arrived, which the
+    websecure entrypoint guarantees.
+    """
+    return (
+        "# dokploy-wizard (ADR 0033): edge security headers, entrypoint-attached.\n"
+        "# Referenced as wizard-headers@file from entryPoints.websecure.http in\n"
+        "# traefik.yml (the recut owns that line); Traefik's file provider\n"
+        "# watches this directory, so a content change needs no restart except\n"
+        "# for the static attach itself.\n"
+        "http:\n"
+        "  middlewares:\n"
+        f"    {HEADERS_MIDDLEWARE_NAME}:\n"
+        "      headers:\n"
+        "        stsSeconds: 63072000\n"
+        "        stsIncludeSubdomains: true\n"
+        "        stsPreload: true\n"
+        "        contentTypeNosniff: true\n"
+        "        referrerPolicy: strict-origin-when-cross-origin\n"
+    )
+
+
+def _drop_legacy_static_headers(lines: list[str], changes: list[str]) -> list[str]:
+    """Remove the wizard-era dead system-default section (3.8 injects nothing).
+
+    Only our own block is removed (the STS 2-year signature); a foreign
+    ``headers:`` section is Dokploy's or the operator's and rides through.
+    """
+    bounds = _section_bounds(lines, "headers")
+    if bounds is None:
+        return lines
+    start, end = bounds
+    if "stsSeconds: 63072000" in "\n".join(lines[start:end]):
+        changes.append(
+            "removed the dead static headers section (Traefik 3.8 ignores it; "
+            "the entrypoint middleware now carries the posture)"
+        )
+        return _replace_block(lines, start, end, [])
+    return lines
 
 
 def _render_api_block() -> list[str]:
@@ -366,26 +406,45 @@ def _patch_entrypoints(lines: list[str]) -> tuple[list[str], list[str]]:
         ws_http = _sub_bounds(lines, ws_start + 1, ws_end, 4, "http")
         desired_ws_http = [
             "    http:",
+            "      middlewares:",
+            f"        - {HEADERS_MIDDLEWARE_NAME}@file",
             "      tls:",
             "        certResolver: letsencrypt",
             f"        options: {TLS_OPTIONS_NAME}",
         ]
+        desired_tls = [
+            "      tls:",
+            "        certResolver: letsencrypt",
+            f"        options: {TLS_OPTIONS_NAME}",
+        ]
+        desired_mw = ["      middlewares:", f"        - {HEADERS_MIDDLEWARE_NAME}@file"]
         if ws_http is None:
             lines = lines[:ws_end] + desired_ws_http + lines[ws_end:]
-            changes.append("set the websecure TLS default with the wizard options floor")
+            changes.append("set the websecure TLS default and headers middleware attach")
         else:
             h_start, h_end = ws_http
             tls = _sub_bounds(lines, h_start + 1, h_end, 6, "tls")
             if tls is None:
-                lines = lines[:h_end] + ["      tls:", "        certResolver: letsencrypt", f"        options: {TLS_OPTIONS_NAME}"] + lines[h_end:]
+                lines = lines[:h_end] + desired_tls + lines[h_end:]
                 changes.append("set the websecure TLS default with the wizard options floor")
-            else:
-                tls_start, tls_end = tls
-                rendered = lines[tls_start:tls_end]
-                desired_tls = ["      tls:", "        certResolver: letsencrypt", f"        options: {TLS_OPTIONS_NAME}"]
-                if rendered != desired_tls:
-                    lines = _replace_block(lines, tls_start, tls_end, desired_tls)
-                    changes.append("set the websecure TLS default with the wizard options floor")
+            elif lines[tls[0] : tls[1]] != desired_tls:
+                lines = _replace_block(lines, tls[0], tls[1], desired_tls)
+                changes.append("set the websecure TLS default with the wizard options floor")
+            # The middleware attach rides beside tls; re-locate the http block
+            # because the tls step may have shifted the line grid.
+            ep = _section_bounds(lines, "entryPoints")
+            assert ep is not None
+            ws2 = _sub_bounds(lines, ep[0] + 1, ep[1], 2, "websecure")
+            assert ws2 is not None
+            h2 = _sub_bounds(lines, ws2[0] + 1, ws2[1], 4, "http")
+            assert h2 is not None
+            mw = _sub_bounds(lines, h2[0] + 1, h2[1], 6, "middlewares")
+            if mw is None:
+                lines = lines[: h2[0] + 1] + desired_mw + lines[h2[0] + 1 :]
+                changes.append("attached the wizard headers middleware to the websecure entrypoint")
+            elif lines[mw[0] : mw[1]] != desired_mw:
+                lines = _replace_block(lines, mw[0], mw[1], desired_mw)
+                changes.append("attached the wizard headers middleware to the websecure entrypoint")
     return lines, changes
 
 
@@ -486,13 +545,7 @@ def ensure_direct_edge_config(
         change="added the full-traffic JSON accessLog (jail + GoAccess report lane)",
         changes=changes,
     )
-    lines = _ensure_top_level(
-        lines,
-        "headers",
-        _render_headers_block(),
-        change="added the system-default security headers (HSTS 2y + nosniff + referrer policy)",
-        changes=changes,
-    )
+    lines = _drop_legacy_static_headers(lines, changes)
     lines = _ensure_top_level(
         lines,
         "api",
@@ -507,6 +560,11 @@ def ensure_direct_edge_config(
 
 
 # -- apply lane ---------------------------------------------------------------
+
+
+def _attach_line_missing(static_text: str) -> bool:
+    """True when the static config has no wizard-headers attach yet."""
+    return f"- {HEADERS_MIDDLEWARE_NAME}@file" not in static_text
 
 
 def _default_docker_restart(service: str) -> bool:
@@ -661,7 +719,21 @@ def apply_direct_edge_config(
                 f"WARNING: could not compute the direct-edge patch for {static_file}: {exc}. "
                 "Plain HTTP keeps reaching wizard logins until this is fixed."
             )
-        if changes:
+        # ADR 0033 headers lane: the middleware file must stand BEFORE the
+        # restart that ships the static attach, or Traefik starts with an
+        # undefined `wizard-headers@file` reference.
+        headers_file = traefik_dir / HEADERS_MIDDLEWARE_FILENAME
+        desired_middleware = render_headers_middleware_file()
+        middleware_missing = (
+            not headers_file.is_file()
+            or headers_file.read_text(encoding="utf-8") != desired_middleware
+        )
+        if middleware_missing and not dry_run:
+            headers_file.write_text(desired_middleware, encoding="utf-8")
+            notes.append(f"Installed the edge headers middleware file {headers_file}.")
+        elif middleware_missing and dry_run:
+            notes.append(f"Would install the edge headers middleware file {headers_file}.")
+        if changes or (middleware_missing and not dry_run and _attach_line_missing(current)):
             if dry_run:
                 notes.append(
                     f"Would patch {static_file} for the direct edge ({'; '.join(changes)}) "

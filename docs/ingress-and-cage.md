@@ -32,10 +32,14 @@ Traefik-native direct shape:
   reader is root; the Traefik jail narrows in its failregex what it
   *punishes*, and logrotate bounds the size (hourly, `maxsize 64M`,
   `rotate 6`, compress), so unbounded traffic never means unbounded disk;
-- a system-default `headers:` block covering every router: HSTS for two
-  years with `includeSubDomains` + `preload`, `nosniff`, and a
+- a headers **middleware attached at the websecure entrypoint**
+  (`wizard-headers@file`, file-provider payload `wizard-headers.yml`): HSTS
+  for two years with `includeSubDomains` + `preload`, `nosniff`, and a
   referrer-policy. `frameOptions` is deliberately **unset** — ONLYOFFICE's
   editor iframes across subdomains; a documented non-choice (ADR 0033);
+  (probed: the static top-level `headers` system-default section injects
+  nothing on Traefik 3.8 proxied responses — see the ADR's header-lane
+  addendum; HSTS rides only TLS-served responses, which websecure is);
 - `api.insecure: false` — Dokploy ships it true, harmless today only by
   the absence of a publish; this makes it harmless by config (ADR 0033);
 - forwarded-header trust **removed** wherever an older pass wrote it: on grey

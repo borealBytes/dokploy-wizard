@@ -135,3 +135,26 @@ Three claims died on the first live pass; the ADR stands, the recipes moved:
 - The live ban proof itself carried a one-line defect (`subprocess.run`
   star-expanded argv; the second positional is `bufsize`) — fixed and the
   unit fake now receives argv the same way production does.
+
+## Addendum — the header lane moves (2026-12-15, Traefik 3.8 probe)
+
+Decision 2 said "system-default headers, one static block, every router
+inherits." A throwaway Traefik v3.8 probe on the reference box (same
+container image family as the edge, file provider, live HTML origin)
+measured that the static top-level `headers` section injects **nothing**
+into proxied responses — nosniff/STS/referrer all absent on a TLS-served
+200, present nowhere a backend response was involved. The section parses
+(Traefik 3.8 would hard-fail an unknown static key), so it is accepted and
+inert: system defaults turned out to be a v2-era behavior this major does
+not ship on the routed path.
+
+The lane therefore ships as `wizard-headers.yml` (file-provider dynamic,
+wizard-owned payload beside the access log) attached via
+`entryPoints.websecure.http.middlewares: [wizard-headers@file]` — probed
+live: referrer-policy and nosniff land on plain requests to the entry, and
+STS appears exactly on TLS-arrived responses, which the websecure entry is
+by definition. Frame options remain deliberately untouched (ONLYOFFICE).
+The recut now *deletes* its own dead static block (signature-matched; a
+foreign `headers:` section rides through). Costs: one more wizard-owned
+file in Dokploy's dynamic directory; the web→websecure 301 carries no STS
+(preload list covers the apex; measured acceptable).
