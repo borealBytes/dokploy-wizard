@@ -1618,3 +1618,21 @@ Same-day box receipts for the batch landed above:
   nomatch`) — the test BUTTON is built-in-org-scoped, while the real lanes
   (invites, resets) read the same provider row; the relay itself is
   separately proven end-to-end (postfix `status=sent`, operator inbox).
+
+## Addendum (2026-12-14) — casdoor's login throttle is a product default; the ask retracted
+
+The ADR-0030 security review initially flagged "no login rate limit at the
+casdoor form" as a finding. Retracted same-day with receipts: Casdoor v4
+ships its own sign-in lockout, measured live on the reference box. Three
+wrong passwords produce escalating `you have N remaining chances` messages;
+the fourth and fifth answer `wrong password or code too many times, please
+wait` and the freeze ran ~15 minutes before a correct login cleared. The
+lockout is **IP-scoped** (the freeze caught the provisioner login from the
+same source IP while it was counting for the operator user), it applies per
+application row but fires for every app that shares the source, and it is
+active **even with the app fields at their defaults** (`failedSigninLimit:
+-1`, `failedSigninFrozenTime: -1` on both the built-in and our app rows).
+Probe caution for future measurements: the counter survives correct logins
+during the window, and a stale "too many times" answer is the product
+behaving, not a breakage. No installer throttle lane is warranted; the
+Traefik jail (0029) and casdoor's own counter are the two layers.
