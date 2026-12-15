@@ -54,6 +54,7 @@ def _hermetic_host_prereqs(monkeypatch: pytest.MonkeyPatch) -> None:
         "HOST_PREREQ_DOKPLOY_CLI_READY",
         "HOST_PREREQ_CF_CLI_READY",
         "HOST_PREREQ_HOST_CAGE_READY",
+        "HOST_PREREQ_HOST_SSH_READY",
     )
 
     def _hermetic_backend(raw_env: RawEnvInput) -> UbuntuAptHostPrerequisiteBackend:

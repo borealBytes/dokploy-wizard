@@ -64,6 +64,8 @@ FILEX_PROVISIONER_FILE = "filex-provisioner.json"
 FILEX_OFFICE_JWT_FILE = "filex-office-jwt.json"
 GITEA_PROVISIONER_FILE = "gitea-provisioner.json"
 GITEA_IDENTITIES_FILE = "gitea-identities.json"
+HOST_SSH_STATE_FILE = "host-ssh.json"
+HOST_SSH_KEY_DIRNAME = "ssh"
 # Redacted inspection report kept beside (never inside) the lifecycle docs:
 # inspect-state must not mutate the canonical raw-input/desired-state pair the
 # uninstall fingerprint gate compares against.
@@ -96,6 +98,7 @@ PACK_STATE_DOCUMENT_FILES = (
     FILEX_OFFICE_JWT_FILE,
     GITEA_PROVISIONER_FILE,
     GITEA_IDENTITIES_FILE,
+    HOST_SSH_STATE_FILE,
 )
 
 _DocumentT = TypeVar("_DocumentT")
@@ -951,6 +954,11 @@ def clear_state_documents(state_dir: Path) -> None:
     cloudflare_dir = state_dir / CLOUDFLARE_STATE_DIRNAME
     if cloudflare_dir.is_dir():
         shutil.rmtree(cloudflare_dir)
+    ssh_dir = state_dir / HOST_SSH_KEY_DIRNAME
+    if ssh_dir.is_dir():
+        # ADR 0030: the uninstall lane parks a copy OUTSIDE the state dir
+        # before the clear; a bare clear still erases the private key.
+        shutil.rmtree(ssh_dir)
 
 
 def _load_optional_document(

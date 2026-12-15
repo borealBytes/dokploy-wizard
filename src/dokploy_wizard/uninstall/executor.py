@@ -600,6 +600,34 @@ def execute_uninstall_plan(
 
     state_cleared = not current_ledger.resources
     if state_cleared:
+        # ADR 0030: the deploy key is the operator's, the state dir is the
+        # wizard's. Only a box that actually disabled root password login
+        # can lock anyone out, so that is the single condition that parks a
+        # copy beside the state dir before the clear erases it.
+        from dokploy_wizard.host_ssh import (
+            HostSshError,
+            preserve_host_ssh_key_on_teardown,
+        )
+        from dokploy_wizard.host_ssh import load_host_ssh_state as _load_ssh
+
+        try:
+            ssh_state = _load_ssh(state_dir)
+            if ssh_state is not None and ssh_state.password_login_disabled_at is not None:
+                parked = preserve_host_ssh_key_on_teardown(state_dir)
+                if parked is not None:
+                    backend_notes = getattr(backend, "teardown_notes", None)
+                    note = (
+                        f"Host SSH deploy key parked at {parked} before state clearing: root "
+                        "password login is disabled on this box (ADR 0030), so move the key "
+                        "somewhere you trust. Delete /etc/ssh/sshd_config.d/"
+                        "01-dokploy-wizard.conf and reload ssh to restore passwords."
+                    )
+                    if isinstance(backend_notes, list):
+                        backend_notes.append(note)
+        except (HostSshError, OSError) as exc:
+            backend_notes = getattr(backend, "teardown_notes", None)
+            if isinstance(backend_notes, list):
+                backend_notes.append(f"Host SSH preserve lane failed: {exc}")
         clear_state_documents(state_dir)
     if deletion_failures:
         notes = tuple(getattr(backend, "teardown_notes", ()) or ()) + tuple(quiescence_notes)

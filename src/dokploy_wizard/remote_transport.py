@@ -79,6 +79,8 @@ class RemoteTransport(Protocol):
 
     def upload(self, local_path: Path, remote_path: str) -> None: ...
 
+    def download_text(self, remote_path: str) -> str | None: ...
+
     def chmod(self, remote_path: str, mode: int) -> None: ...
 
     def run(self, subcommand: str, command: str, *, pty: bool = False) -> None: ...
@@ -99,6 +101,13 @@ class RemoteTransportSession:
         self.remote_state_dir = posixpath.join(self.remote_root, "state")
         self.progress_callback = progress_callback
         self.local_install_env_path: Path | None = None
+
+    def download_text(self, remote_path: str) -> str | None:
+        downloader = getattr(self.transport, "download_text", None)
+        if downloader is None:
+            return None
+        result = downloader(remote_path)
+        return result if isinstance(result, str) else None
 
     def upload_bundle(self, repo_archive: Path, install_env_file: Path) -> None:
         self.transport.ensure_dir(self.remote_root)
@@ -281,6 +290,8 @@ class ParamikoRemoteTransport:
         self.output_callback = output_callback
         self.password = password
         self.heartbeat_interval = heartbeat_interval
+        # "key" | "password" — set by connect(); tests default to password.
+        self.auth_method = "password"
 
     @classmethod
     def connect(
@@ -288,45 +299,77 @@ class ParamikoRemoteTransport:
         *,
         hostname: str,
         username: str,
-        password: str,
+        password: str | None,
         remote_root: str,
         verbose: bool = False,
         output_callback: RemoteOutputCallback | None = None,
         port: int = 22,
         timeout: float = 10,
+        key_path: Path | None = None,
     ) -> "ParamikoRemoteTransport":
+        """Connect with the ADR 0030 auth ladder: deploy key first, password last.
+
+        A readable ``key_path`` is tried before the password so a converged
+        box needs no password at all; with a password still supplied the
+        fallback keeps half-converged boxes (and pre-cutover inventories)
+        working. The agent env is never consulted (allow_agent/look_for_keys
+        stay off — the helper authenticates with EXACTLY what the operator
+        passed, measured behavior since the PTY lane landed).
+        """
+
         try:
             import paramiko
         except ModuleNotFoundError as error:  # pragma: no cover - depends on env setup
             raise RuntimeError("paramiko is required for remote transport") from error
 
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        try:
-            client.connect(
-                hostname=hostname,
-                port=port,
-                username=username,
-                password=password,
-                allow_agent=False,
-                look_for_keys=False,
-                timeout=timeout,
+        pkey = None
+        if key_path is not None and key_path.is_file():
+            pkey = _load_deploy_key(paramiko, key_path)
+        attempts: list[tuple[str, dict[str, object]]] = []
+        if pkey is not None:
+            attempts.append(("key", {"pkey": pkey}))
+        if password is not None:
+            attempts.append(("password", {"password": password}))
+        if not attempts:
+            msg = (
+                "no SSH credential: no password and no deploy key at "
+                f"{key_path if key_path is not None else '(none given)'}"
             )
-        except paramiko.SSHException as error:
-            client.close()
-            details = _redact_secret(str(error), password)
-            raise RuntimeError(
-                f"SSH connection failed for {username}@{hostname}:{port}: {details}"
-            ) from error
-        except Exception:
-            client.close()
-            raise
-        return cls(
-            client=client,
-            remote_root=remote_root,
-            verbose=verbose,
-            output_callback=output_callback,
-            password=password,
+            raise RuntimeError(msg)
+
+        last_error: Exception | None = None
+        for method, secret_kwargs in attempts:
+            client = paramiko.SSHClient()
+            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            try:
+                client.connect(
+                    hostname=hostname,
+                    port=port,
+                    username=username,
+                    allow_agent=False,
+                    look_for_keys=False,
+                    timeout=timeout,
+                    **secret_kwargs,
+                )
+            except paramiko.SSHException as error:
+                client.close()
+                last_error = error
+                continue
+            except Exception:
+                client.close()
+                raise
+            transport = cls(
+                client=client,
+                remote_root=remote_root,
+                verbose=verbose,
+                output_callback=output_callback,
+                password=password,
+            )
+            transport.auth_method = method
+            return transport
+        details = _redact_secret(str(last_error), password) if last_error else "no attempts"
+        raise RuntimeError(
+            f"SSH connection failed for {username}@{hostname}:{port}: {details}"
         )
 
     def ensure_dir(self, remote_path: str) -> None:
@@ -336,6 +379,21 @@ class ParamikoRemoteTransport:
         sftp = self.client.open_sftp()
         try:
             sftp.put(str(local_path), remote_path)
+        finally:
+            sftp.close()
+
+    def download_text(self, remote_path: str) -> str | None:
+        try:
+            sftp = self.client.open_sftp()
+        except OSError:
+            return None
+        try:
+            with sftp.open(remote_path, "r") as handle:
+                raw = handle.read()
+            text: str = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            return text
+        except (FileNotFoundError, IOError, OSError):
+            return None
         finally:
             sftp.close()
 
@@ -521,3 +579,20 @@ class _StreamLineBuffer:
 def _looks_like_env_assignment(line: str) -> bool:
     key, separator, _value = line.partition("=")
     return bool(separator and key and key.replace("_", "").isalnum())
+
+
+def _load_deploy_key(paramiko: Any, key_path: Path) -> Any:
+    """Load the deploy key with whatever type it is (the lane emits ed25519)."""
+
+    last: Exception | None = None
+    for load in (
+        paramiko.Ed25519Key.from_private_key_file,
+        paramiko.RSAKey.from_private_key_file,
+        paramiko.ECDSAKey.from_private_key_file,
+    ):
+        try:
+            return load(str(key_path))
+        except Exception as exc:  # noqa: BLE001 - paramiko raises per-type noise
+            last = exc
+    msg = f"could not load SSH deploy key {key_path}: {last}"
+    raise RuntimeError(msg)

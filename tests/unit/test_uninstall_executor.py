@@ -879,3 +879,87 @@ def test_quiescence_force_receipts_reach_the_result(
     assert result.reclaimed_docker_state is not None
     assert result.reclaimed_docker_state["containers"] == ["s-cloudflared-a-1"]
     assert any("Force-removed stack containers" in note for note in result.teardown_notes)
+
+
+def test_uninstall_parks_the_deploy_key_when_password_login_was_disabled(
+    tmp_path: Path,
+) -> None:
+    """ADR 0030: the deploy key is the operator's; teardown must not bury it."""
+
+    from dokploy_wizard.host_ssh import HostSshState, write_host_ssh_state
+
+    state_dir = tmp_path / "state"
+    key_dir = state_dir / "ssh"
+    key_dir.mkdir(parents=True)
+    (key_dir / "id_ed25519").write_text("PRIVATE\n", encoding="utf-8")
+    (key_dir / "id_ed25519.pub").write_text("ssh-ed25519 AAAA pub\n", encoding="utf-8")
+    write_host_ssh_state(
+        state_dir,
+        HostSshState(
+            format_version=1,
+            source="generated",
+            fingerprint="MD5:00:11",
+            public_key_line="ssh-ed25519 AAAA pub",
+            installed_at="T0",
+            verified_at="T0",
+            password_login_disabled_at="T0",
+        ),
+    )
+
+    class NotingBackend(RecordingBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.teardown_notes: list[str] = []
+
+    desired_state = resolve_desired_state(
+        RawEnvInput(format_version=1, values={"STACK_NAME": "s", "ROOT_DOMAIN": "example.com"})
+    )
+    plan = UninstallPlan(
+        mode="destroy-data",
+        environment="local",
+        deletions=(),
+        retained_resources=(),
+        warnings=(),
+    )
+    result = execute_uninstall_plan(
+        state_dir=state_dir,
+        raw_input=RawEnvInput(format_version=1, values={"STACK_NAME": "s"}),
+        desired_state=desired_state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        plan=plan,
+        backend=NotingBackend(),
+        dry_run=False,
+    )
+
+    assert result.state_cleared
+    parked = tmp_path / "host-ssh" / "id_ed25519"
+    assert parked.is_file()
+    assert parked.read_text(encoding="utf-8") == "PRIVATE\n"
+    assert not (key_dir / "id_ed25519").exists()
+    assert any("deploy key parked" in note for note in result.teardown_notes)
+
+
+def test_uninstall_without_a_converged_lane_parks_nothing(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    desired_state = resolve_desired_state(
+        RawEnvInput(format_version=1, values={"STACK_NAME": "s", "ROOT_DOMAIN": "example.com"})
+    )
+    plan = UninstallPlan(
+        mode="destroy-data",
+        environment="local",
+        deletions=(),
+        retained_resources=(),
+        warnings=(),
+    )
+    result = execute_uninstall_plan(
+        state_dir=state_dir,
+        raw_input=RawEnvInput(format_version=1, values={"STACK_NAME": "s"}),
+        desired_state=desired_state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        plan=plan,
+        backend=RecordingBackend(),
+        dry_run=False,
+    )
+    assert result.state_cleared
+    assert not (tmp_path / "host-ssh").exists()

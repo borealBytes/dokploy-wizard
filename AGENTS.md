@@ -147,7 +147,13 @@ What the helper does:
 5. Runs `inspect-state`.
 6. Collects remote state and logs locally.
 
-The helper targets a single fresh host. It uses password authentication over SSH. It does not support authentication via stored private keys or unattended login, and it is not designed for orchestrating more than one host at a time.
+The helper targets a single fresh host. It authenticates over SSH with the
+ADR 0030 ladder: the deploy key saved beside the env file (`.install.env` ⇒
+`.install.ssh_ed25519`) first, the root password as fallback while the box
+still accepts it. Until the first install converges the lane you must pass
+`--password` (or `VPS_ROOT_PASSWORD` in the env file); after that the
+password becomes optional and stored-key/unattended runs work. It is not
+designed for orchestrating more than one host at a time.
 
 ### Proof command (verification-first)
 

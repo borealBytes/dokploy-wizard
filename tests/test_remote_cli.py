@@ -794,3 +794,31 @@ def test_remote_upgrade_litellm_requires_confirm_file(
 
     assert exit_info.value.code == 2
     assert "--confirm-file" in capsys.readouterr().err
+
+
+def test_deploy_key_path_derives_from_the_env_file() -> None:
+    """ADR 0030 convention: the key lives beside the env file it unlocks."""
+
+    remote_cli = import_remote_cli_module()
+    from pathlib import Path as _Path
+
+    assert remote_cli._deploy_key_path(_Path("/x/.install.env")) == _Path(
+        "/x/.install.ssh_ed25519"
+    )
+    assert remote_cli._deploy_key_path(_Path("/opt/y.proof.env")) == _Path(
+        "/opt/y.proof.ssh_ed25519"
+    )
+
+
+def test_build_host_ssh_rollback_command_targets_remote_state() -> None:
+    remote_cli = import_remote_cli_module()
+    session = remote_cli.RemoteTransportSession(
+        transport=object(),
+        remote_root="/root/dokploy-wizard",
+    )
+
+    command = remote_cli._build_host_ssh_rollback_command(session)
+
+    assert "host-ssh" in command
+    assert "--rollback" in command
+    assert "--state-dir /root/dokploy-wizard/state" in command

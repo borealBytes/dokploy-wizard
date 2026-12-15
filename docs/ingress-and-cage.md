@@ -137,6 +137,41 @@ that leaves firewall, fail2ban, and Docker daemon posture untouched.
 - **unattended-upgrades** enabled for security patches, and the Docker daemon
   JSON converged.
 
+## The SSH lane: key-only root (ADR 0030)
+
+The cage narrows who can reach :22; this lane narrows what counts as an
+answer there. On every real pass (plan-neutral, same gate and brakes as the
+cage) the wizard converges root SSH to key-only login:
+
+- first pass on a fresh box generates an ed25519 deploy keypair on the box
+  (`<state-dir>/ssh/id_ed25519`, 0600), installs the public half as one
+  managed `dokploy-wizard`-commented line in `/root/.ssh/authorized_keys`,
+  and verifies key auth from the box's own loopback (`BatchMode=yes` — a
+  success can only mean sshd accepted the key; fail2ban's ignoredefault
+  keeps the self-test from self-banning);
+- only after that proof the drop-in
+  `/etc/ssh/sshd_config.d/01-dokploy-wizard.conf`
+  (`PermitRootLogin prohibit-password`, `PasswordAuthentication no`) is
+  written — gated by `sshd -t`, removed again on rejection — and sshd is
+  gracefully reloaded under the live session;
+- the remote helper fetches the private half once and saves it beside the
+  env file it authenticates with: `.install.env` ⇒ `.install.ssh_ed25519`
+  (0600) + `.pub`. It then re-verifies the WAN path from the operator
+  machine; a failure over a password session runs
+  `dokploy-wizard host-ssh --rollback` and the next pass retries the cutover.
+  Later connects try the key first; `--password` stops being required exactly
+  where the key file exists;
+- drift is convergence, not ceremony: a deleted managed line re-anchors, a
+  stale drop-in rewrites, an unmanaged file on the drop-in path is left
+  alone with a note;
+- `SSH_KEY_DISABLE=true` stops this lane only; `HOST_CAGE_DISABLE=true`
+  stops cage and lane together; `HOST_PREREQ_HOST_SSH_READY=true` is the
+  declared-posture seal (the test/overlay class of `HOST_PREREQ_HOST_CAGE_READY`
+  — production boxes never set either). Uninstall leaves the lane standing
+  (cage doctrine) but parks the key at `<state-parent>/host-ssh/` before
+  clearing state. Lost the key with passwords disabled? VPS provider console,
+  delete the drop-in, `systemctl reload ssh`.
+
 ## The credential lane: the cf-CLI device-flow bootstrap (B5)
 
 `CLOUDFLARE_API_TOKEN` is optional. On an interactive install with

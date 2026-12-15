@@ -25,6 +25,13 @@ from dokploy_wizard.host_cage import (
     ufw_edge_commands,
     ufw_pre_enable_commands,
 )
+from dokploy_wizard.host_ssh import (
+    LEGACY_SSHD_DROPIN_PATH,
+    MANAGED_KEY_COMMENT,
+    ROOT_AUTHORIZED_KEYS_PATH,
+    ROOT_SSH_DIR,
+    SSHD_DROPIN_PATH,
+)
 from dokploy_wizard.preflight import (
     SUPPORTED_OS_ID,
     SUPPORTED_OS_VERSION,
@@ -143,6 +150,34 @@ class HostPrerequisiteBackend(Protocol):
 
     def apply_cage(self) -> None: ...
 
+    # ADR 0030 host SSH lane (see dokploy_wizard.host_ssh.SshLaneBackend —
+    # mirrored here so the SAME backend instance drives cage and ssh lanes).
+    def ssh_lane_disabled(self) -> bool: ...
+
+    def read_authorized_keys(self) -> str | None: ...
+
+    def write_authorized_keys(self, content: str) -> None: ...
+
+    def read_dropin(self) -> str | None: ...
+
+    def write_dropin(self, content: str) -> None: ...
+
+    def remove_dropin(self) -> None: ...
+
+    def read_legacy_dropin(self) -> str | None: ...
+
+    def remove_legacy_dropin(self) -> None: ...
+
+    def sshd_config_valid(self) -> bool: ...
+
+    def reload_ssh(self) -> None: ...
+
+    def generate_deploy_key(self, private_key_path: pathlib.Path) -> str: ...
+
+    def public_from_private(self, private_key_path: pathlib.Path) -> str: ...
+
+    def key_login_selftest(self, private_key_path: pathlib.Path) -> bool: ...
+
 
 class UbuntuAptHostPrerequisiteBackend:
     """Default subprocess-backed prerequisite detector for Ubuntu 24.04 hosts."""
@@ -169,6 +204,9 @@ class UbuntuAptHostPrerequisiteBackend:
         self._forced_cf_cli = _optional_bool(values, "HOST_PREREQ_CF_CLI_READY")
         self._forced_cage = _optional_bool(values, "HOST_PREREQ_HOST_CAGE_READY")
         self._cage_disabled = bool(_optional_bool(values, "HOST_CAGE_DISABLE"))
+        self._ssh_lane_disabled = bool(_optional_bool(values, "SSH_KEY_DISABLE")) or bool(
+            _optional_bool(values, "HOST_PREREQ_HOST_SSH_READY")
+        )
         self._tailscale_enabled = (values.get("ENABLE_TAILSCALE", "false").lower()
                                    in {"1", "true", "yes", "on"})
         self._forced_docker_daemon = _optional_bool(values, "HOST_PREREQ_DOCKER_DAEMON_REACHABLE")
@@ -342,6 +380,144 @@ class UbuntuAptHostPrerequisiteBackend:
 
     def cage_disabled(self) -> bool:
         return self._cage_disabled
+
+    # -- ADR 0030 host SSH lane ------------------------------------------------
+
+    def ssh_lane_disabled(self) -> bool:
+        return self._ssh_lane_disabled
+
+    def read_authorized_keys(self) -> str | None:
+        # A non-root wizard pass (dev-box test suites) cannot even read
+        # /root/.ssh — treat unreadable as absent; the WRITES are the
+        # privileged surface and they raise loudly through
+        # _run_privileged_command, same posture as the cage files.
+        try:
+            text = pathlib.Path(ROOT_AUTHORIZED_KEYS_PATH).read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return text
+
+    def write_authorized_keys(self, content: str) -> None:
+        self._run_privileged_command(
+            ("install", "-m", "0700", "-d", ROOT_SSH_DIR),
+            failure_detail="ensuring /root/.ssh exists (0700)",
+        )
+        self._run_privileged_command(
+            ("tee", ROOT_AUTHORIZED_KEYS_PATH),
+            failure_detail="writing /root/.ssh/authorized_keys",
+            input_text=content,
+        )
+        self._run_privileged_command(
+            ("chmod", "0600", ROOT_AUTHORIZED_KEYS_PATH),
+            failure_detail="setting authorized_keys mode 0600",
+        )
+
+    def read_dropin(self) -> str | None:
+        try:
+            text = pathlib.Path(SSHD_DROPIN_PATH).read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return text
+
+    def write_dropin(self, content: str) -> None:
+        self._run_privileged_command(
+            ("install", "-m", "0755", "-d", "/etc/ssh/sshd_config.d"),
+            failure_detail="ensuring sshd_config.d exists",
+        )
+        self._write_cage_file(SSHD_DROPIN_PATH, "0644", content)
+
+    def remove_dropin(self) -> None:
+        self._run_privileged_command(
+            ("rm", "-f", SSHD_DROPIN_PATH),
+            failure_detail=f"removing {SSHD_DROPIN_PATH}",
+        )
+
+    def read_legacy_dropin(self) -> str | None:
+        try:
+            text = pathlib.Path(LEGACY_SSHD_DROPIN_PATH).read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return text
+
+    def remove_legacy_dropin(self) -> None:
+        # One-shot migration from the pre-measurement 99- sort name (the
+        # provider 50-cloud-init.conf first-match trap, ADR 0030).
+        if self.read_legacy_dropin() is None:
+            return
+        self._run_privileged_command(
+            ("rm", "-f", LEGACY_SSHD_DROPIN_PATH),
+            failure_detail=f"removing {LEGACY_SSHD_DROPIN_PATH}",
+        )
+
+    def sshd_config_valid(self) -> bool:
+        executable = (
+            "/usr/sbin/sshd" if pathlib.Path("/usr/sbin/sshd").exists() else "sshd"
+        )
+        probe = subprocess.run((executable, "-t"), check=False, capture_output=True)
+        return probe.returncode == 0
+
+    def reload_ssh(self) -> None:
+        self._run_privileged_command(
+            ("systemctl", "reload", "ssh"),
+            failure_detail="reloading sshd after the drop-in change",
+        )
+
+    def generate_deploy_key(self, private_key_path: pathlib.Path) -> str:
+        private_key_path.parent.mkdir(parents=True, exist_ok=True)
+        private_key_path.parent.chmod(0o700)
+        if not private_key_path.exists():
+            subprocess.run(
+                (
+                    "ssh-keygen",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-C",
+                    MANAGED_KEY_COMMENT,
+                    "-f",
+                    str(private_key_path),
+                ),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        private_key_path.chmod(0o600)
+        return self.public_from_private(private_key_path)
+
+    def public_from_private(self, private_key_path: pathlib.Path) -> str:
+        probe = subprocess.run(
+            ("ssh-keygen", "-y", "-f", str(private_key_path)),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        text: str = probe.stdout.strip()
+        return text
+
+    def key_login_selftest(self, private_key_path: pathlib.Path) -> bool:
+        # BatchMode forbids every interactive fallback: success can ONLY come
+        # from key auth. fail2ban's ignoredefault covers 127.0.0.0/8, so the
+        # self-test can never ban the box itself.
+        probe = subprocess.run(
+            (
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-i",
+                str(private_key_path),
+                "root@127.0.0.1",
+                "true",
+            ),
+            check=False,
+            capture_output=True,
+            timeout=20,
+        )
+        return probe.returncode == 0
 
     def cage_drift(self) -> tuple[str, ...]:
         if self._cage_disabled:

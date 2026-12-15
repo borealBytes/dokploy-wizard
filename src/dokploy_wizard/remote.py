@@ -15,11 +15,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
+from dokploy_wizard.host_ssh import HostSshError, public_key_fingerprint
 from dokploy_wizard.packs.catalog import iter_pack_catalog
 from dokploy_wizard.remote_transport import (
     ParamikoRemoteTransport,
     RemoteCommandFailure,
     RemoteTransportSession,
+    _load_deploy_key,
 )
 from dokploy_wizard.state import StateValidationError, parse_env_file, resolve_desired_state
 from dokploy_wizard.verification import redact_text
@@ -225,6 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"connecting to {args.user}@{args.host}:22 path={args.remote_path}"
         )
         connect_started = time.monotonic()
+        deploy_key = _deploy_key_path(args.env_file)
         transport = ParamikoRemoteTransport.connect(
             hostname=args.host,
             username=args.user,
@@ -232,6 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             remote_root=str(args.remote_path),
             verbose=args.verbose,
             output_callback=reporter.remote_output,
+            key_path=deploy_key if deploy_key.is_file() else None,
         )
         connect_elapsed = time.monotonic() - connect_started
         reporter.progress(f"connected over SSH ({connect_elapsed:.1f}s)")
@@ -285,6 +289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 command=_build_install_command(session),
                 password=args.password,
             )
+            _host_ssh_first_login(args=args, session=session, reporter=reporter)
             exit_code = 0
             return exit_code
         if args.command == "modify":
@@ -314,6 +319,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 command=_build_modify_command(session, force_phase=args.force_phase),
                 password=args.password,
             )
+            _host_ssh_first_login(args=args, session=session, reporter=reporter)
             exit_code = 0
             return exit_code
         if args.command == "sync-identities":
@@ -374,6 +380,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
                 password=args.password,
             )
+            _host_ssh_first_login(args=args, session=session, reporter=reporter)
             exit_code = 0
             return exit_code
 
@@ -394,6 +401,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             confirm_file=args.confirm_file,
             strict_idempotency=args.strict_idempotency,
         )
+        _host_ssh_first_login(args=args, session=session, reporter=reporter)
         exit_code = 0
         return exit_code
     except (OSError, RemoteCommandFailure, RuntimeError, StateValidationError, ValueError) as error:
@@ -403,6 +411,134 @@ def main(argv: Sequence[str] | None = None) -> int:
         transport.close()
         reporter.progress("closed SSH connection")
         reporter.finish(args.command, exit_code=exit_code, started=started)
+
+
+
+def _deploy_key_path(env_file: Path) -> Path:
+    """ADR 0030 convention: `.install.env` ⇒ `.install.ssh_ed25519` beside it."""
+
+    stem = env_file.name.removesuffix(".env")
+    return env_file.parent / f"{stem}.ssh_ed25519"
+
+
+def _host_ssh_first_login(
+    *,
+    args: argparse.Namespace,
+    session: RemoteTransportSession,
+    reporter: "_RemoteProgressReporter",
+) -> None:
+    """Fetch the box-generated deploy key once and verify it from the WAN.
+
+    The wizard pass already installed, loopback-verified, and (on success)
+    disabled password login. This lane owns the two things only the operator
+    side can do: hold the private half and prove the WAN path authenticates
+    with it. A failed WAN verification rolls the drop-in back over the live
+    password session — no pass can lock out the credential it arrived with.
+    """
+
+    key_path = _deploy_key_path(args.env_file)
+    if key_path.is_file():
+        return
+    remote_key = posixpath.join(session.remote_state_dir, "ssh", "id_ed25519")
+    private = session.download_text(remote_key)
+    if private is None:
+        return
+    public = session.download_text(remote_key + ".pub")
+    try:
+        fingerprint = public_key_fingerprint((public or "").strip())
+    except HostSshError as exc:
+        reporter.progress(f"host SSH deploy key fetch skipped: {exc}")
+        return
+    reporter.progress(
+        f"fetched the host SSH deploy key (fingerprint {fingerprint}); verifying from this machine"
+    )
+    if _wan_key_login_works(host=args.host, user=args.user, key_path=key_path, private=private):
+        _write_deploy_key_pair(key_path=key_path, private=private, public=public)
+        reporter.progress(
+            f"root password login is OFF; deploy key saved at {key_path} (0600). "
+            "From here on this helper authenticates by key."
+        )
+        return
+    arrived_by = getattr(getattr(session, "transport", None), "auth_method", None) or getattr(
+        session, "auth_method", "password"
+    )
+    if arrived_by != "key":
+        _run_remote_command(
+            session=session,
+            subcommand="host-ssh-rollback",
+            command=_build_host_ssh_rollback_command(session),
+            password=args.password,
+        )
+        reporter.progress(
+            "WAN key verification FAILED: password login restored via host-ssh --rollback; "
+            "the lane will retry the cutover on the next pass."
+        )
+    else:
+        reporter.progress(
+            "WAN key verification FAILED on a key-authenticated session (unexpected); "
+            "the drop-in stays and password login stays off — recover via the VPS console."
+        )
+
+
+def _wan_key_login_works(*, host: str, user: str, key_path: Path, private: str) -> bool:
+    import paramiko  # type: ignore[import-untyped]
+
+    key_file = key_path
+    tmp: Path | None = None
+    if not key_file.is_file():
+        import tempfile
+
+        handle, name = tempfile.mkstemp(prefix="dw-deploy-")
+        import os
+
+        with os.fdopen(handle, "w") as fh:
+            fh.write(private)
+        os.chmod(name, 0o600)
+        tmp = Path(name)
+        key_file = tmp
+    try:
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.connect(
+            hostname=host,
+            port=22,
+            username=user,
+            pkey=_load_deploy_key(paramiko, key_file),
+            allow_agent=False,
+            look_for_keys=False,
+            timeout=10,
+        )
+        client.close()
+        return True
+    except Exception:  # noqa: BLE001 - any auth-path failure means "not verified"
+        return False
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def _write_deploy_key_pair(*, key_path: Path, private: str, public: str | None) -> None:
+    key_path.write_text(private if private.endswith("\n") else private + "\n", encoding="utf-8")
+    key_path.chmod(0o600)
+    if public:
+        pub = key_path.with_name(key_path.name + ".pub")
+        text = public if public.endswith("\n") else public + "\n"
+        pub.write_text(text, encoding="utf-8")
+        pub.chmod(0o644)
+
+
+def _build_host_ssh_rollback_command(session: RemoteTransportSession) -> str:
+    return _with_unbuffered_python(
+        _shell_join(
+            [
+                "./bin/dokploy-wizard",
+                "host-ssh",
+                "--state-dir",
+                session.remote_state_dir,
+                "--rollback",
+            ]
+        )
+    )
 
 
 def _add_remote_common_arguments(parser: argparse.ArgumentParser) -> None:
@@ -499,10 +635,16 @@ def _validate_runtime_args(parser: argparse.ArgumentParser, args: argparse.Names
     if not getattr(args, "host", None):
         parser.error("--host is required or VPS_HOST must be set in the selected env file.")
     if not getattr(args, "password", None):
-        parser.error(
-            "--password is required for remote SSH authentication or VPS_ROOT_PASSWORD "
-            "must be set in the selected env file."
-        )
+        # ADR 0030: a converged box needs only the deploy key. The password
+        # stops being mandatory exactly where the key starts existing.
+        env_file = Path(getattr(args, "env_file", Path(".install.env")))
+        key_path = _deploy_key_path(env_file)
+        if not key_path.is_file():
+            parser.error(
+                "--password is required for remote SSH authentication (or "
+                "VPS_ROOT_PASSWORD in the env file) until the ADR 0030 deploy "
+                f"key lands at {key_path}"
+            )
 
 
 class _EnvFileAction(argparse.Action):

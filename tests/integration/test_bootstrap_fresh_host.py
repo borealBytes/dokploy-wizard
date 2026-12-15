@@ -75,6 +75,9 @@ def test_fresh_ubuntu_install_bootstraps_docker_before_dokploy_bootstrap(
         def apply_cage(self) -> None:
             return None
 
+        def ssh_lane_disabled(self) -> bool:
+            return True
+
         def ensure_docker_daemon(self) -> None:
             return None
 
@@ -164,6 +167,9 @@ def test_fresh_ubuntu_install_reports_actionable_privilege_failure_during_bootst
 
         def apply_cage(self) -> None:
             return None
+
+        def ssh_lane_disabled(self) -> bool:
+            return True
 
         def ensure_docker_daemon(self) -> None:
             return None

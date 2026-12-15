@@ -2032,6 +2032,9 @@ def test_install_persists_post_auth_target_before_later_failure(
         def apply_cage(self) -> None:
             return None
 
+        def ssh_lane_disabled(self) -> bool:
+            return True
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -4682,6 +4685,9 @@ def test_install_bootstraps_missing_docker_before_strict_preflight_rerun(
         def apply_cage(self) -> None:
             return None
 
+        def ssh_lane_disabled(self) -> bool:
+            return True
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 
@@ -4810,6 +4816,9 @@ def test_install_bootstraps_missing_docker_on_supported_ubuntu_patch_release(
         def apply_cage(self) -> None:
             return None
 
+        def ssh_lane_disabled(self) -> bool:
+            return True
+
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
 
@@ -4890,6 +4899,9 @@ def test_install_waits_for_docker_readiness_after_remediation(
 
         def apply_cage(self) -> None:
             return None
+
+        def ssh_lane_disabled(self) -> bool:
+            return True
 
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"
@@ -4995,6 +5007,9 @@ def test_install_attempts_docker_service_readiness_before_strict_preflight_rerun
         def apply_cage(self) -> None:
             return None
 
+        def ssh_lane_disabled(self) -> bool:
+            return True
+
         def package_installed(self, package_name: str) -> bool:
             del package_name
             return True
@@ -5084,6 +5099,9 @@ def test_install_leaves_supported_host_prerequisites_as_idempotent_noop(
 
         def apply_cage(self) -> None:
             return None
+
+        def ssh_lane_disabled(self) -> bool:
+            return True
 
         def package_installed(self, package_name: str) -> bool:
             del package_name
@@ -5478,6 +5496,9 @@ def test_install_reports_explicit_rerun_with_sudo_guidance_on_apt_privilege_fail
 
         def apply_cage(self) -> None:
             return None
+
+        def ssh_lane_disabled(self) -> bool:
+            return True
 
         def package_installed(self, package_name: str) -> bool:
             return package_name != "docker.io"

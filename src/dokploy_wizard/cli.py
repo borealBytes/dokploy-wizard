@@ -61,6 +61,11 @@ from dokploy_wizard.host_prereqs import (
     converge_host_cage,
     remediate_host_prerequisites,
 )
+from dokploy_wizard.host_ssh import (
+    converge_host_ssh,
+    host_ssh_inspection_section,
+    rollback_password_login,
+)
 from dokploy_wizard.host_swap import converge_host_swap
 from dokploy_wizard.lifecycle import (
     LifecycleBackends,
@@ -319,6 +324,27 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     modify_parser.set_defaults(handler=_handle_modify)
+
+    host_ssh_parser = subparsers.add_parser(
+        "host-ssh",
+        help=(
+            "root-SSH lane ops (ADR 0030): --rollback restores root password login by "
+            "removing the managed sshd drop-in; the remote helper calls it when the "
+            "post-install WAN key verification fails"
+        ),
+    )
+    host_ssh_parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path("/root/dokploy-wizard/state"),
+        help="directory containing wizard state documents",
+    )
+    host_ssh_parser.add_argument(
+        "--rollback",
+        action="store_true",
+        help="remove the drop-in, reload ssh, and re-enable password login",
+    )
+    host_ssh_parser.set_defaults(handler=_handle_host_ssh)
 
     sync_identities_parser = subparsers.add_parser(
         "sync-identities",
@@ -724,6 +750,19 @@ def _handle_modify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_host_ssh(args: argparse.Namespace) -> int:
+    from dokploy_wizard.host_prereqs import UbuntuAptHostPrerequisiteBackend
+    from dokploy_wizard.state import RawEnvInput
+
+    if not args.rollback:
+        print(json.dumps({"outcome": "noop", "notes": ["pass --rollback to restore password login"]}, indent=2))
+        return 0
+    backend = UbuntuAptHostPrerequisiteBackend(RawEnvInput(format_version=1, values={}))
+    result = rollback_password_login(state_dir=args.state_dir, backend=backend)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
 def _handle_sync_identities(args: argparse.Namespace) -> int:
     try:
         raw_env = _load_install_raw_env(
@@ -900,6 +939,10 @@ def _handle_inspect_state(args: argparse.Namespace) -> int:
             desired_state=desired_state,
             state_dir=args.state_dir,
         )
+        # ADR 0030: the deploy-key posture from the state document (live
+        # sshd truths belong to the pass summaries; inspect-state stays
+        # read-only-document-only so it stays honest off-box).
+        snapshot["host_ssh"] = host_ssh_inspection_section(args.state_dir)
         snapshot = cast(dict[str, Any], redact_data(snapshot))
         if not args.dry_run:
             write_inspection_snapshot(args.state_dir, _redacted_raw_env_input(raw_env), snapshot)
@@ -1851,6 +1894,16 @@ def _run_lifecycle_flow(
             dry_run=dry_run,
             backend_factory=UbuntuAptHostPrerequisiteBackend,
         )
+    # ADR 0030: the root-SSH lane converges on every real pass, same gate
+    # and same brakes as the cage (HOST_CAGE_DISABLE stops both; the narrower
+    # SSH_KEY_DISABLE stops only this lane).
+    host_ssh_summary: dict[str, Any] | None = None
+    if _host_supports_prerequisite_remediation(host_facts):
+        host_ssh_summary = converge_host_ssh(
+            state_dir=state_dir,
+            backend=UbuntuAptHostPrerequisiteBackend(raw_env),
+            dry_run=dry_run,
+        )
     preflight_report = _run_preflight_report(
         desired_state=desired_state,
         host_facts=host_facts,
@@ -2127,6 +2180,8 @@ def _run_lifecycle_flow(
         summary["host_prerequisites"] = host_prerequisite_summary
     if host_cage_summary is not None:
         summary["host_cage"] = host_cage_summary
+    if host_ssh_summary is not None:
+        summary["host_ssh"] = host_ssh_summary
     if cloudflare_bootstrap is not None:
         summary["cloudflare_bootstrap"] = cloudflare_bootstrap
     summary["host_swap"] = host_swap_summary

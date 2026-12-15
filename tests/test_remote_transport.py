@@ -4,7 +4,7 @@ import importlib
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -587,3 +587,61 @@ def test_paramiko_transport_passes_get_pty_flag(remote_transport_subject: Module
         ("cd /root/dokploy-wizard && true", True),
         ("cd /root/dokploy-wizard && true", False),
     ]
+
+
+def test_session_download_text_passes_through(tmp_path: Path) -> None:
+    from dokploy_wizard.remote_transport import RemoteTransportSession
+
+    class Downloader(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.downloaded: list[str] = []
+
+        def download_text(self, remote_path: str) -> str | None:
+            self.downloaded.append(remote_path)
+            return "PRIVATE" if remote_path.endswith("id_ed25519") else None
+
+    downloader = Downloader()
+    session = RemoteTransportSession(transport=cast(Any, downloader), remote_root="/r")
+    assert session.download_text("/r/state/ssh/id_ed25519") == "PRIVATE"
+    assert session.download_text("/r/state/ssh/id_ed25519.pub") is None
+    bare = RemoteTransportSession(transport=cast(Any, FakeTransport()), remote_root="/r")
+    assert bare.download_text("/anything") is None
+
+
+def test_load_deploy_key_reads_ed25519_openssh_pem(tmp_path: Path) -> None:
+    import paramiko  # type: ignore[import-untyped]
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+
+    from dokploy_wizard.remote_transport import _load_deploy_key
+
+    priv = Ed25519PrivateKey.generate()
+    pem = priv.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
+    key_path = tmp_path / "box.ssh_ed25519"
+    key_path.write_bytes(pem)
+    key_path.chmod(0o600)
+
+    loaded = _load_deploy_key(paramiko, key_path)
+
+    assert isinstance(loaded, paramiko.Ed25519Key)
+    # cryptography's OpenSSH public form is the `ssh-ed25519 <b64>` text
+    # line; paramiko carries the same base64 blob on get_base64().
+    openssh_line = priv.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
+    assert loaded.get_base64() == openssh_line.split(b" ")[1].decode()
+
+
+def test_load_deploy_key_rejects_garbage(tmp_path: Path) -> None:
+    import paramiko
+
+    from dokploy_wizard.remote_transport import _load_deploy_key
+
+    junk = tmp_path / "box.ssh_ed25519"
+    junk.write_text("not a key\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="could not load SSH deploy key"):
+        _load_deploy_key(paramiko, junk)

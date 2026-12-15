@@ -40,6 +40,24 @@ def test_clear_state_documents_removes_pack_documents_too(tmp_path: Path) -> Non
     assert unrelated.exists()
 
 
+def test_clear_state_documents_removes_the_deploy_key_dir(tmp_path: Path) -> None:
+    """ADR 0030: the state dir's ssh/ sibling document set dies with the state.
+
+    The uninstall lane parks a copy OUTSIDE the state dir BEFORE the clear;
+    a bare clear (no park) must still erase the private key.
+    """
+
+    key_dir = tmp_path / "ssh"
+    key_dir.mkdir()
+    (key_dir / "id_ed25519").write_text("PRIVATE\n", encoding="utf-8")
+    (tmp_path / "host-ssh.json").write_text("{}", encoding="utf-8")
+
+    clear_state_documents(tmp_path)
+
+    assert not key_dir.exists()
+    assert not (tmp_path / "host-ssh.json").exists()
+
+
 def test_desired_state_resolution_is_deterministic(tmp_path: Path) -> None:
     env_a = tmp_path / "a.env"
     env_b = tmp_path / "b.env"
