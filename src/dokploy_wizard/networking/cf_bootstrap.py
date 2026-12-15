@@ -684,6 +684,9 @@ def persist_cloudflare_state(state_dir: Path, minted: MintedToken) -> None:
     """cloudflare/token (0600) + cloudflare/config.json (0600) in the state dir."""
     directory = cloudflare_state_dir(state_dir)
     directory.mkdir(parents=True, exist_ok=True)
+    # ADR 0029 posture nit (2026-12-14 review): the dir shipped 0755 while its
+    # files are 0600 — directory listings leaked the credential filenames.
+    directory.chmod(0o700)
     token_path = directory / TOKEN_FILE_NAME
     token_path.write_text(f"{minted.token}\n", encoding="utf-8")
     token_path.chmod(0o600)

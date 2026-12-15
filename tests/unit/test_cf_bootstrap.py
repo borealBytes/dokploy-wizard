@@ -204,6 +204,33 @@ def _ensure(
 # -- parsing ---------------------------------------------------------------------
 
 
+def test_persist_cloudflare_state_seals_the_directory(tmp_path: Path) -> None:
+    """Review nit (2026-12-14): the dir shipped 0755 while files are 0600."""
+
+    from dokploy_wizard.networking.cf_bootstrap import (
+        MintedToken,
+        persist_cloudflare_state,
+    )
+
+    minted = MintedToken(
+        token="tok-secret",
+        token_id="tok-1",
+        name="stack-wizard",
+        account_id="acct-1",
+        zone_id="zone-1",
+    )
+    persist_cloudflare_state(tmp_path, minted)
+    directory = tmp_path / "cloudflare"
+    assert directory.is_dir()
+    assert directory.stat().st_mode & 0o777 == 0o700
+    assert (directory / "token").stat().st_mode & 0o777 == 0o600
+
+    # An existing 0755 dir (a box mid-upgrade) is re-sealed on the next write.
+    directory.chmod(0o755)
+    persist_cloudflare_state(tmp_path, minted)
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
 def test_result_info_line_is_stripped_before_parsing() -> None:
     cli, run, _device = _cli({"zones list": RESULT_INFO + json.dumps([ZONE_ROW])})
     zones = cli.zones_list(ROOT)
