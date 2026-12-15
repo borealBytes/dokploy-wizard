@@ -152,7 +152,7 @@ class CfBootstrapError(CloudflareError):
 MISSING_CREDENTIAL_MESSAGE = (
     "The networking phase has no Cloudflare credential: no CLOUDFLARE_API_TOKEN in the "
     "env file and no state-dir cloudflare/token to verify. Either set CLOUDFLARE_API_TOKEN "
-    "(with CLOUDFLARE_ACCOUNT_ID) in the env file, or run install from an interactive "
+    "in the env file, or run install from an interactive "
     "terminal with CLOUDFLARE_BOOTSTRAP=1 so the wizard mints its own zone-scoped token "
     "through the official cf CLI device flow (ADR 0029 B5)."
 )

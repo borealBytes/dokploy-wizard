@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from dokploy_wizard.core.models import SharedCorePlan
+from dokploy_wizard.core.models import COLLABORATOR_PASSWORD_PREFIX, SharedCorePlan
 from dokploy_wizard.packs.catalog import (
     get_mutable_pack_env_keys,
     get_mutable_pack_resource_keys,
@@ -581,7 +581,14 @@ def classify_modify_request(
     if desired_equivalent:
         effective_changed_keys -= _SUPPORTED_ENABLEMENT_KEYS
     removed_packs = set(existing_desired.enabled_packs) - set(requested_desired.enabled_packs)
-    unsupported_keys = sorted(effective_changed_keys - _SUPPORTED_MODIFY_KEYS - {"STACK_NAME"})
+    unsupported_keys = sorted(
+        key
+        for key in effective_changed_keys - _SUPPORTED_MODIFY_KEYS - {"STACK_NAME"}
+        # ADR 0019: the collaborator roster is dynamic (one key per person),
+        # so the guard matches the prefix; the coder identity lane — and the
+        # standalone sync-identities verb — converge declared passwords.
+        if not key.startswith(COLLABORATOR_PASSWORD_PREFIX)
+    )
     if existing_desired.stack_name != requested_desired.stack_name:
         reasons.append("STACK_NAME changes are unsupported in Task 11.")
     if unsupported_keys:
@@ -647,7 +654,12 @@ def classify_modify_request(
     if effective_changed_keys & (_SUPPORTED_AUTH_KEYS | _SUPPORTED_ACCESS_KEYS):
         phases_to_run.add("cloudflare_access")
     if (
-        effective_changed_keys & _CODER_RUNTIME_ENV_KEYS
+        (
+            effective_changed_keys & _CODER_RUNTIME_ENV_KEYS
+            or any(
+                key.startswith(COLLABORATOR_PASSWORD_PREFIX) for key in effective_changed_keys
+            )
+        )
         and "coder" in requested_desired.enabled_packs
     ):
         phases_to_run.add("coder")

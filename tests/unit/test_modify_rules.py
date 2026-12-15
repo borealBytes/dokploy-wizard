@@ -2098,3 +2098,51 @@ def test_modify_ops_lane_opt_ins_are_plan_neutral() -> None:
     )
     assert plan.mode == "noop"
     assert plan.raw_equivalent is True
+
+
+def test_modify_collaborator_password_change_reruns_coder_phase() -> None:
+    """ADR 0019: the roster keys are dynamic (CODER_COLLABORATOR_PASSWORD_<LOGIN>),
+    so the modify guard matches the prefix — rotation and new declarations are
+    supported changes, converged by the coder identity lane."""
+    existing_raw = _raw(
+        {
+            "STACK_NAME": "wizard-stack",
+            "ROOT_DOMAIN": "example.com",
+            "PACKS": "gitea,coder",
+            "CODER_COLLABORATOR_PASSWORD_NINA": "dw-oldsecret",
+        }
+    )
+    requested_raw = _raw(
+        {
+            "STACK_NAME": "wizard-stack",
+            "ROOT_DOMAIN": "example.com",
+            "PACKS": "gitea,coder",
+            "CODER_COLLABORATOR_PASSWORD_NINA": "dw-rotated",
+            "CODER_COLLABORATOR_PASSWORD_OMAR": "dw-fresh",
+        }
+    )
+    existing_desired = resolve_desired_state(existing_raw)
+    requested_desired = resolve_desired_state(requested_raw)
+
+    plan = classify_modify_request(
+        existing_raw=existing_raw,
+        existing_desired=existing_desired,
+        existing_applied=AppliedStateCheckpoint(
+            format_version=1,
+            desired_state_fingerprint=existing_desired.fingerprint(),
+            completed_steps=(
+                "preflight",
+                "dokploy_bootstrap",
+                "networking",
+                "shared_core",
+                "seaweedfs",
+                "gitea",
+                "coder",
+                "cloudflare_access",
+            ),
+        ),
+        existing_ledger=OwnershipLedger(format_version=1, resources=()),
+        requested_raw=requested_raw,
+        requested_desired=requested_desired,
+    )
+    assert "coder" in plan.phases_to_run

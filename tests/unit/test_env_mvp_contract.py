@@ -370,18 +370,25 @@ def test_missing_cloudflare_api_token_fails_before_live_api_calls() -> None:
         cloudflare_module.CloudflareApiBackend(raw_env)
 
 
-def test_missing_cloudflare_account_id_fails_with_clear_message() -> None:
+def test_missing_cloudflare_account_id_resolves_from_the_zone_payload() -> None:
+    """ADR 0029 hygiene (box-measured 2026-12-15): the account id is no longer
+    a required key — it rides inside the zone payload the planner can fetch
+    with the zone-scoped token alone."""
+
+    class ZoneAccountBackend:
+        def resolve_account_id_for_zone(self, zone_id: str) -> str:
+            assert zone_id == "zone-id"
+            return "account-derived"
+
     raw_env = _minimal_env(CLOUDFLARE_API_TOKEN="cf-token", CLOUDFLARE_ZONE_ID="zone-id")
 
-    with pytest.raises(
-        StateValidationError,
-        match="Missing required env key 'CLOUDFLARE_ACCOUNT_ID'",
-    ):
-        networking_planner._resolve_credentials(
-            raw_env,
-            resolve_desired_state(_minimal_env()),
-            backend=cast(Any, object()),
-        )
+    credentials = networking_planner._resolve_credentials(
+        raw_env,
+        resolve_desired_state(_minimal_env()),
+        backend=cast(Any, ZoneAccountBackend()),
+    )
+    assert credentials.account_id == "account-derived"
+    assert credentials.zone_id == "zone-id"
 
 
 def test_missing_cloudflare_zone_id_requires_resolvable_root_domain() -> None:

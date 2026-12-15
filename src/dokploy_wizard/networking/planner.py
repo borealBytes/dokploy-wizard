@@ -1108,15 +1108,29 @@ def _resolve_credentials(
     raw_env: RawEnvInput, desired_state: DesiredState, backend: CloudflareBackend
 ) -> CloudflareCredentials:
     values = raw_env.values
-    account_id = _require_env_value(values, "CLOUDFLARE_ACCOUNT_ID")
-    zone_id = values.get("CLOUDFLARE_ZONE_ID")
-    if zone_id is None:
-        zone_id = backend.resolve_zone_id(account_id, desired_state.root_domain)
-        if zone_id is None:
-            raise CloudflareError(
-                "Cloudflare could not find a matching zone for the root domain. "
-                "Use the root domain managed in Cloudflare or provide an explicit Zone ID."
-            )
+    account_id = (values.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    zone_id = (values.get("CLOUDFLARE_ZONE_ID") or "").strip()
+    zone_error = CloudflareError(
+        "Cloudflare could not find a matching zone for the root domain. "
+        "Use the root domain managed in Cloudflare or provide an explicit Zone ID."
+    )
+    if not account_id:
+        # ADR 0029 hygiene: the account id rides inside the zone payload, so a
+        # zone-scoped token plus the root domain resolves the whole pair. An
+        # explicit CLOUDFLARE_ACCOUNT_ID stays honored as the cross-account
+        # disambiguator it was ever meant to be.
+        if zone_id:
+            account_id = backend.resolve_account_id_for_zone(zone_id)
+        else:
+            resolved = backend.resolve_zone_with_account(desired_state.root_domain)
+            if resolved is None:
+                raise zone_error
+            zone_id, account_id = resolved
+    elif not zone_id:
+        resolved_zone = backend.resolve_zone_id(account_id, desired_state.root_domain)
+        if resolved_zone is None:
+            raise zone_error
+        zone_id = resolved_zone
     return CloudflareCredentials(account_id=account_id, zone_id=zone_id)
 
 

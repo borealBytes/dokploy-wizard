@@ -39,3 +39,15 @@ A declared key matching no roster login emits a warning note (typo catcher).
   keep working local-passwords while identities federate.
 - Proof: prop with a quote-hostile password, `sync-identities` expect zero
   notes, break one surface deliberately, next pass heals (PENDING-VPS).
+
+## Addendum — the roster keys are modify-mutable (2026-12-15)
+
+The first apply that carried the full operator env file taught the modify
+guard a rule it was missing: because the roster is dynamic (one
+`CODER_COLLABORATOR_PASSWORD_<LOGIN>` key per person), the literal-key
+allowlist saw the pair as unknown mutable keys and refused the plan. The
+guard now matches the prefix (the constant lives in `core.models` next to
+the parser's contract), and any roster change — rotation, a new person's
+key, a deletion — folds the coder phase, where the identity lane converges
+declared passwords the same way `sync-identities` does on its timer.
+Rotation never needed a rerun; the guard just hadn't been told.

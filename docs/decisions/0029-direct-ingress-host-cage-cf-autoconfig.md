@@ -889,3 +889,21 @@ The B5 addendum's "the revoke verb/flag is trusted from the API docs; the B7
 fresh-box proof is the receipt" clause is now fully retired: every verb the
 lane speaks is box-measured, and the trusted-shape residue in the module is
 zero.
+
+## Addendum — the account id deprecation (2026-12-15)
+
+Measured on the reference box while scrubbing the operator env file: a
+zone-scoped wizard token — the exact shape this ADR's B5 lane mints — lists
+zero entries at `GET /accounts` (the call that looked like the natural
+account-id derivation is unavailable to our own credential), yet
+`GET /zones?name=<root domain>` returns the zone with its `account.id`
+already inside the payload, matching the env-supplied value byte for byte.
+The planner therefore no longer hard-requires `CLOUDFLARE_ACCOUNT_ID`:
+with the key absent the credential pair resolves from the root domain
+through the zone payload (or through the explicit zone id when that is
+what the operator supplied). An explicit account id remains honored — it is
+the cross-account disambiguator it always was — and a same-name zone in two
+accounts raises with that advice instead of guessing. Related measurement:
+the legacy tunnel-teardown probe (`/accounts/{id}/cfd_tunnel`) 403s to a
+zone-scoped token, which the ledger-only post-cutover world never notices.
+The hand-made lane's required key set is now the API token alone.

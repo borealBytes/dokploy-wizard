@@ -22,6 +22,7 @@ from dokploy_wizard.networking.edge_https import (
     EDGE_HTTPS_FILENAME,
     TRAEFIK_STATIC_FILENAME,
 )
+from dokploy_wizard.networking.planner import _resolve_credentials
 from dokploy_wizard.state import (
     DesiredState,
     OwnedResource,
@@ -55,8 +56,22 @@ class FakeCloudflareBackend:
         del zone_id
 
     def resolve_zone_id(self, account_id: str, zone_name: str) -> str | None:
-        del account_id
+        self.zone_id_calls.append(account_id)
         return f"resolved-{zone_name}"
+
+    zone_id_calls: list[str] = field(default_factory=list)
+    zone_pair_calls: list[str] = field(default_factory=list)
+    account_by_zone_calls: list[str] = field(default_factory=list)
+    zone_with_account: tuple[str, str] | None = ("zone-derived", "account-derived")
+    account_for_zone: str = "account-derived"
+
+    def resolve_zone_with_account(self, zone_name: str) -> tuple[str, str] | None:
+        self.zone_pair_calls.append(zone_name)
+        return self.zone_with_account
+
+    def resolve_account_id_for_zone(self, zone_id: str) -> str:
+        self.account_by_zone_calls.append(zone_id)
+        return self.account_for_zone
 
     def list_dns_records(
         self,
@@ -1137,3 +1152,91 @@ def test_module_gone_no_cloudflared_lane_remains() -> None:
     )
     assert result.returncode != 0
     assert "No module named" in result.stderr
+
+
+# -- credential resolution without an explicit account id ----------------------
+
+
+def test_resolve_credentials_derives_account_and_zone_from_the_root_domain() -> None:
+    """Box-measured 2026-12-15: the zone payload carries account.id, so the
+    env file needs no CLOUDFLARE_ACCOUNT_ID at all."""
+    backend = FakeCloudflareBackend()
+    creds = _resolve_credentials(
+        _raw_env({"CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_ZONE_ID": ""}),
+        _desired_state(),
+        backend,
+    )
+    assert (creds.account_id, creds.zone_id) == ("account-derived", "zone-derived")
+    assert backend.zone_pair_calls == ["example.com"]
+    assert backend.zone_id_calls == [] and backend.account_by_zone_calls == []
+
+
+def test_resolve_credentials_derives_account_when_zone_is_explicit() -> None:
+    backend = FakeCloudflareBackend()
+    creds = _resolve_credentials(
+        _raw_env({"CLOUDFLARE_ACCOUNT_ID": ""}), _desired_state(), backend
+    )
+    assert (creds.account_id, creds.zone_id) == ("account-derived", "zone-123")
+    assert backend.account_by_zone_calls == ["zone-123"]
+    assert backend.zone_pair_calls == []
+
+
+def test_resolve_credentials_explicit_account_keeps_the_disambiguating_lane() -> None:
+    backend = FakeCloudflareBackend()
+    creds = _resolve_credentials(
+        _raw_env({"CLOUDFLARE_ZONE_ID": ""}), _desired_state(), backend
+    )
+    assert (creds.account_id, creds.zone_id) == ("account-123", "resolved-example.com")
+    assert backend.zone_id_calls == ["account-123"]
+    assert backend.zone_pair_calls == [] and backend.account_by_zone_calls == []
+
+
+def test_resolve_credentials_full_explicit_pair_makes_no_calls() -> None:
+    backend = FakeCloudflareBackend()
+    creds = _resolve_credentials(_raw_env(), _desired_state(), backend)
+    assert (creds.account_id, creds.zone_id) == ("account-123", "zone-123")
+    assert not backend.zone_id_calls and not backend.zone_pair_calls
+
+
+def test_resolve_credentials_no_zone_found_keeps_the_old_words() -> None:
+    backend = FakeCloudflareBackend(zone_with_account=None)
+    with pytest.raises(CloudflareError, match="could not find a matching zone"):
+        _resolve_credentials(
+            _raw_env({"CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_ZONE_ID": ""}),
+            _desired_state(),
+            backend,
+        )
+
+
+def test_resolve_zone_with_account_parses_payload_and_flags_ambiguity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dokploy_wizard.networking.cloudflare import CloudflareApiBackend
+
+    backend = CloudflareApiBackend(_raw_env())
+    payloads: list[dict[str, Any]] = []
+
+    def fake_request(*, method: str, path: str, params: Any = None) -> dict[str, Any]:
+        del method, params
+        assert path == "/zones"
+        return payloads.pop(0)
+
+    monkeypatch.setattr(backend, "_request_json", fake_request)
+
+    payloads.append({"result": [{"name": "example.com", "id": "z1", "account": {"id": "a1"}}]})
+    assert backend.resolve_zone_with_account("example.com") == ("z1", "a1")
+
+    payloads.append(
+        {
+            "result": [
+                {"name": "example.com", "id": "z1", "account": {"id": "a1"}},
+                {"name": "example.com", "id": "z2", "account": {"id": "a2"}},
+            ]
+        }
+    )
+    with pytest.raises(CloudflareError, match="CLOUDFLARE_ACCOUNT_ID"):
+        backend.resolve_zone_with_account("example.com")
+
+    payloads.append({"result": [{"name": "example.com", "id": "z1"}]})
+    with pytest.raises(CloudflareError, match="missing its account id"):
+        backend.resolve_zone_with_account("example.com")

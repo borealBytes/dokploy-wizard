@@ -60,6 +60,10 @@ class CloudflareBackend(Protocol):
 
     def resolve_zone_id(self, account_id: str, zone_name: str) -> str | None: ...
 
+    def resolve_zone_with_account(self, zone_name: str) -> tuple[str, str] | None: ...
+
+    def resolve_account_id_for_zone(self, zone_id: str) -> str: ...
+
     def validate_zone_access(self, zone_id: str) -> None: ...
 
     def delete_tunnel(self, account_id: str, tunnel_id: str) -> None: ...
@@ -105,6 +109,17 @@ class CloudflareBackend(Protocol):
     def delete_access_policy(self, account_id: str, app_id: str, policy_id: str) -> None: ...
 
     def delete_access_identity_provider(self, account_id: str, provider_id: str) -> None: ...
+
+_MOCK_ACCOUNT_ID = "account-123"  # fixture-shaped; matches the suite's account convention
+
+
+def _zone_account_id(zone: dict[str, Any]) -> str:
+    account = zone.get("account")
+    account_id = account.get("id") if isinstance(account, dict) else None
+    if not isinstance(account_id, str) or account_id == "":
+        raise CloudflareError("Cloudflare zone payload is missing its account id.")
+    return account_id
+
 
 class CloudflareApiBackend:
     """Default Cloudflare backend using live API calls or env-driven fixtures."""
@@ -181,6 +196,52 @@ class CloudflareApiBackend:
         if not isinstance(zone_id, str) or zone_id == "":
             raise CloudflareError("Cloudflare zone payload is missing a valid id.")
         return zone_id
+
+    def resolve_zone_with_account(self, zone_name: str) -> tuple[str, str] | None:
+        """(zone_id, account_id) for the exact zone name, no account filter.
+
+        The account id rides inside the zone payload (box-measured 2026-12-15:
+        ``GET /zones?name=`` returns ``account.id`` even for a zone-scoped API
+        token, which cannot list ``/accounts`` at all), so an explicit
+        CLOUDFLARE_ACCOUNT_ID is an optional disambiguator, not a requirement.
+        A name match across several accounts raises instead of guessing.
+        """
+        if self._mock_zone_ok is not None:
+            if not self._mock_zone_ok:
+                return None
+            return _mock_zone_id(zone_name), _MOCK_ACCOUNT_ID
+        payload = self._request_json(
+            method="GET",
+            path="/zones",
+            params={"name": zone_name, "per_page": "100"},
+        )
+        zones = payload.get("result")
+        if not isinstance(zones, list):
+            raise CloudflareError("Cloudflare returned an invalid zone list response.")
+        exact_matches = [
+            item for item in zones if isinstance(item, dict) and item.get("name") == zone_name
+        ]
+        if not exact_matches:
+            return None
+        if len(exact_matches) > 1:
+            raise CloudflareError(
+                "Cloudflare returned multiple zones named the requested root domain across "
+                "accounts; set CLOUDFLARE_ACCOUNT_ID to select one."
+            )
+        zone = exact_matches[0]
+        zone_id = zone.get("id")
+        if not isinstance(zone_id, str) or zone_id == "":
+            raise CloudflareError("Cloudflare zone payload is missing a valid id.")
+        return zone_id, _zone_account_id(zone)
+
+    def resolve_account_id_for_zone(self, zone_id: str) -> str:
+        if self._mock_zone_ok is not None:
+            return _MOCK_ACCOUNT_ID
+        payload = self._request_json(method="GET", path=f"/zones/{zone_id}")
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise CloudflareError("Cloudflare returned an invalid zone payload.")
+        return _zone_account_id(result)
 
     def list_dns_records(
         self,

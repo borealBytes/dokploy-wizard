@@ -29,7 +29,7 @@ chmod 0600 .install.env               # it holds the one operator password
 |---|---|
 | `ROOT_DOMAIN` | Zone apex; every hostname and the default `STACK_NAME` derive from it |
 | `VPS_HOST` | The box's IPv4 — not a hostname (the planner raises): every grey A record resolves to it; the remote helper reads it as the default `--host` |
-| `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | Hand-made lane: Zone Read + DNS Edit suffices; `CLOUDFLARE_ZONE_ID` is API-resolved when unset |
+| `CLOUDFLARE_API_TOKEN` | Hand-made lane: Zone Read + DNS Edit suffices. `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID` are optional overrides — the pair is API-resolved from the root domain when unset (the account id rides inside the zone payload; ADR 0029 addendum) |
 | …or `CLOUDFLARE_BOOTSTRAP=1` | Tokenless lane (ADR 0029 B5): the interactive cf-CLI device flow mints a zone-scoped `{stack}-wizard` token (Zone Read, DNS Read, DNS Write — the account-token mint lane 403s to OAuth sessions, cf#433/#616), consents once in a browser, stores it at state `cloudflare/token` (0600, ledgered). Once minted it OUTRANKS any env value, every pass verifies it (rotate-on-stale), uninstall revokes it by value, and non-interactive runs never prompt |
 | `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD` | The one operator password every surface shares |
 | `PACKS` | Comma list from `moodle,docuseal,seaweedfs,filex,gitea,coder,matrix,headscale`; `filex`/`gitea` imply `seaweedfs`; each pack also honors its `ENABLE_*` flag (with `ENABLE_GITEA` deprecated) |

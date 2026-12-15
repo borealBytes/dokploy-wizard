@@ -6,6 +6,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+# ADR 0019: one CODER_COLLABORATOR_PASSWORD_<LOGIN> key per declared collaborator.
+# Lifecycle classify treats the whole prefix as operator-owned and modify-mutable:
+# the coder identity lane (and the sync-identities verb) converges the roster.
+COLLABORATOR_PASSWORD_PREFIX = "CODER_COLLABORATOR_PASSWORD_"
+
 _FORBIDDEN_POSTGRES_USERS = {"admin", "postgres", "root"}
 _FORBIDDEN_REDIS_IDENTITIES = {"admin", "default", "root"}
 

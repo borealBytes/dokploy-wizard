@@ -27,7 +27,10 @@ from urllib import error as urlerror
 from urllib import parse
 from urllib import request as urlrequest
 
-from dokploy_wizard.core.models import SharedPostgresAllocation
+from dokploy_wizard.core.models import (
+    COLLABORATOR_PASSWORD_PREFIX,
+    SharedPostgresAllocation,
+)
 from dokploy_wizard.dokploy.cli_client import make_token_client
 from dokploy_wizard.dokploy.client import (
     DokployApiError,
@@ -2661,7 +2664,6 @@ def _coder_user_ids(*, coder_hostname: str, session_token: str) -> dict[str, tup
     return ids
 
 
-_COLLABORATOR_PASSWORD_PREFIX = "CODER_COLLABORATOR_PASSWORD_"
 
 
 def parse_collaborator_passwords(values: Mapping[str, str]) -> dict[str, str]:
@@ -2678,9 +2680,9 @@ def parse_collaborator_passwords(values: Mapping[str, str]) -> dict[str, str]:
     """
     passwords: dict[str, str] = {}
     for key, value in values.items():
-        if not key.startswith(_COLLABORATOR_PASSWORD_PREFIX):
+        if not key.startswith(COLLABORATOR_PASSWORD_PREFIX):
             continue
-        login = key[len(_COLLABORATOR_PASSWORD_PREFIX) :].lower().replace("_", "-")
+        login = key[len(COLLABORATOR_PASSWORD_PREFIX) :].lower().replace("_", "-")
         if login == "" or value == "":
             continue
         passwords[login] = value
@@ -2696,7 +2698,7 @@ def _collaborator_warning_notes(
     unmatched declarations instead of dropping them silently.
     """
     return [
-        f"Warning: {_COLLABORATOR_PASSWORD_PREFIX}{login.upper().replace('-', '_')} "
+        f"Warning: {COLLABORATOR_PASSWORD_PREFIX}{login.upper().replace('-', '_')} "
         f"matches no Coder user (typo, or the person was deleted?)."
         for login in sorted(declared)
         if login not in roster
