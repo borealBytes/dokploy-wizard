@@ -650,6 +650,14 @@ class UbuntuAptHostPrerequisiteBackend:
             ("systemctl", "enable", "--now", "dokploy-wizard-cage"),
             failure_detail="enabling the DOCKER-USER cage unit",
         )
+        # A oneshot with RemainAfterExit stays "active" after its first run,
+        # so enable --now alone never re-executes a REWRITTEN script (box
+        # measured: the v6 twin sat unapplied until a restart). The rules are
+        # idempotent; restart every apply is the honest convergence.
+        self._run_privileged_command(
+            ("systemctl", "restart", "dokploy-wizard-cage"),
+            failure_detail="restarting the DOCKER-USER cage unit",
+        )
         # ADR 0033 report lane: the static viewer over the cage's own log.
         # httpd serves loopback + tailnet only (ufw never allows 8124 from
         # public); the timer regenerates the page hourly-ish.

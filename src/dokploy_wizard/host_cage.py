@@ -91,6 +91,7 @@ REPORT_HTTPD_PORT = 8124
 REPORT_SERVICE_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-report.service"
 REPORT_TIMER_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-report.timer"
 REPORT_HTTPD_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-report-httpd.service"
+GOACCESS_CONF_PATH = "/var/lib/dokploy-wizard/goaccess.conf"
 # ADR 0033 alert lane: the script owns edge-trigger state under
 # /var/lib/dokploy-wizard/alerts; cron drives --check every 15 minutes and an
 # optional daily --heartbeat. Mail rides the shared-core Postfix container's
@@ -346,6 +347,37 @@ def render_apt_unattended_local() -> str:
 # -- ADR 0033: report lane (zero-resident static viewer) ----------------------
 
 
+GOACCESS_LOG_FORMAT_TEMPLATE = (
+    '{"ClientAddr":"%^","ClientHost":"%h","ClientPort":"%^","ClientUsername":"%^",'
+    '"DownstreamContentSize":"%b","DownstreamStatus":"%s","Duration":"%T",'
+    '"OriginContentSize":"%^","OriginDuration":"%^","OriginStatus":"%^","Overhead":"%^",'
+    '"RequestAddr":"%^","RequestContentSize":"%^","RequestCount":"%^","RequestHost":"%v",'
+    '"RequestMethod":"%m","RequestPath":"%U","RequestPort":"%^","RequestProtocol":"%H",'
+    '"RequestScheme":"%^","RetryAttempts":"%^","RouterName":"%^","ServiceAddr":"%^",'
+    '"ServiceName":"%^","ServiceURL":"%^","StartLocal":"%^","StartUTC":"%^",'
+    '"TLSCipher":"%^","TLSVersion":"%^","entryPointName":"%^","level":"%^","msg":"%^",'
+    '"time":"%dT%tZ"}'
+)
+
+
+def render_goaccess_conf() -> str:
+    """Traefik JSON -> GoAccess, measured on noble's goaccess 1.8.1 (ADR 0033
+    addendum): auto-`log-format JSON` only understands standard keys
+    (Traefik's ClientHost made it cry "IPv4/6 is required"), and its JSON
+    template parser matches TOKENS POSITIONALLY — so the template mirrors
+    Traefik's full, stable key order verbatim, %^ skipping what the report
+    does not plot. The timestamp splits as %dT%tZ around the RFC3339 parts
+    (%x stubbornly refuses this shape; %d%^%t reads the directives as NULL).
+    """
+    return (
+        "# dokploy-wizard (ADR 0033): Traefik access-log JSON recipe.\n"
+        "# Positional template — regenerate alongside Traefik's schema.\n"
+        "date-format %Y-%m-%d\n"
+        "time-format %H:%M:%S\n"
+        f"log-format {GOACCESS_LOG_FORMAT_TEMPLATE}\n"
+    )
+
+
 def render_report_service_unit() -> str:
     """Oneshot: parse the (now unfiltered) edge access log into one static
     page. GoAccess runs, exits, and costs nothing until the timer next fires
@@ -360,7 +392,7 @@ def render_report_service_unit() -> str:
         f"ExecStartPre=/usr/bin/install -d -m 0755 {REPORT_STATE_DIR}\n"
         f"ExecStartPre=/usr/bin/install -d -m 0700 {REPORT_STATE_DIR}/.goaccess\n"
         "ExecStart=/usr/bin/goaccess "
-        f"{TRAEFIK_ACCESS_LOG_PATH} --log-format=JSON "
+        f"{TRAEFIK_ACCESS_LOG_PATH} --no-global-config --config-file={GOACCESS_CONF_PATH} "
         f"--db-path={REPORT_STATE_DIR}/.goaccess "
         f"--output={REPORT_STATE_DIR}/index.html\n"
         "Nice=10\n"
@@ -404,7 +436,7 @@ def render_report_httpd_unit() -> str:
         "\n"
         "[Service]\n"
         f"ExecStart=/usr/bin/busybox httpd -f -p {REPORT_HTTPD_PORT} "
-        f"-h {REPORT_STATE_DIR} -u nobody -g nogroup\n"
+        f"-h {REPORT_STATE_DIR} -u nobody:nogroup\n"
         "Restart=on-failure\n"
         "RestartSec=5s\n"
         "\n"
@@ -600,7 +632,10 @@ def prove_traefik_jail(
     receipts: list[str] = []
 
     def run(*argv: str) -> Any:
-        return runner(*argv, capture_output=True, text=True, timeout=60, check=False)
+        # argv travels as ONE sequence arg: subprocess.run's second
+        # positional is bufsize, so star-expanding here is a TypeError
+        # (box-measured on the first live proof).
+        return runner(list(argv), capture_output=True, text=True, timeout=60, check=False)
 
     route = run("ip", "route", "get", "1.1.1.1")
     parts = route.stdout.split()
@@ -675,6 +710,7 @@ def cage_files(
         CageFile(REPORT_SERVICE_UNIT_PATH, "0644", render_report_service_unit()),
         CageFile(REPORT_TIMER_UNIT_PATH, "0644", render_report_timer_unit()),
         CageFile(REPORT_HTTPD_UNIT_PATH, "0644", render_report_httpd_unit()),
+        CageFile(GOACCESS_CONF_PATH, "0644", render_goaccess_conf()),
         CageFile(APT_AUTO_UPGRADES_PATH, "0644", render_apt_auto_upgrades()),
         CageFile(APT_UNATTENDED_LOCAL_PATH, "0644", render_apt_unattended_local()),
     ]

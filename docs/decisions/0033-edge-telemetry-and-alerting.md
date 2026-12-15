@@ -110,3 +110,28 @@ confirmed enabled on the reference box, and no box-side follow-up exists.
   the ip6tables twin + both-family drift probe; report timer + oneshot +
   httpd unit; the alert script + cron line; new CLI verbs `security`
   (read-only posture dump) and `verify-jail`; state gains `mail.err`.
+
+## Addendum — first-convergence corrections (2026-12-15, reference box)
+
+Three claims died on the first live pass; the ADR stands, the recipes moved:
+
+- **GoAccess JSON is not one flag.** `--log-format=JSON` (auto mode) only
+  understands standard key names — Traefik's `ClientHost` made it fail
+  "IPv4/6 is required" while the date parsed. The lane ships a positional
+  template (`render_goaccess_conf`) mirroring Traefik's full, stable key
+  order with `%^` skips; the RFC3339 timestamp splits as `%dT%tZ` because
+  `%x` refuses that shape and `%d%^%t` reads its directives as NULL
+  (goaccess 1.8.1, measured). The conf rides the cage payload, so a
+  Traefik schema change lands as ordinary cage drift.
+- **busybox httpd has no `-g`.** The applet takes `-u USER[:GRP]`; passing
+  `-g nogroup` printed the usage block and exit-1 crash-looped the unit.
+  Fixed to `-u nobody:nogroup`; verified 200 on loopback :8124.
+- **`enable --now` never re-runs a oneshot that is already active.** The
+  cage unit's rewritten v6 script sat unapplied because the unit stayed
+  `active (exited)` from install day; the apply lane now restarts the cage
+  unit every convergence (the rules are idempotent — re-assertion is the
+  point). Box evidence: `ExecMainStartTimestamp` still showed install day
+  while the payload file on disk already carried the v6 twin.
+- The live ban proof itself carried a one-line defect (`subprocess.run`
+  star-expanded argv; the second positional is `bufsize`) — fixed and the
+  unit fake now receives argv the same way production does.

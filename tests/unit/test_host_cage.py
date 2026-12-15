@@ -24,6 +24,7 @@ from dokploy_wizard.host_cage import (
     render_fail2ban_defaults,
     render_fail2ban_jails,
     render_fail2ban_traefik_filter,
+    render_goaccess_conf,
     render_logrotate_traefik,
     render_report_httpd_unit,
     render_report_service_unit,
@@ -281,6 +282,9 @@ def test_cage_file_paths_and_modes() -> None:
         "/etc/systemd/system/dokploy-wizard-report.service": "0644",
         "/etc/systemd/system/dokploy-wizard-report.timer": "0644",
         "/etc/systemd/system/dokploy-wizard-report-httpd.service": "0644",
+        # box-measured: goaccess needs the positional Traefik recipe, not
+        # the auto-JSON mode (its key set is Traefik-specific).
+        "/var/lib/dokploy-wizard/goaccess.conf": "0644",
         APT_AUTO_UPGRADES_PATH: "0644",
         "/etc/apt/apt.conf.d/52unattended-upgrades-local": "0644",
         # daemon.json is merged in place, not a rendered CageFile
@@ -453,7 +457,7 @@ def test_report_units_ship_catchup_timer_and_ufw_scoped_bind() -> None:
     service = render_report_service_unit()
     assert "Type=oneshot" in service
     assert "/usr/bin/goaccess" in service
-    assert "--log-format=JSON" in service
+    assert "--no-global-config --config-file=/var/lib/dokploy-wizard/goaccess.conf" in service
     assert "--output=/var/lib/dokploy-wizard/report/index.html" in service
     timer = render_report_timer_unit()
     assert "OnBootSec=2min" in timer
@@ -462,6 +466,11 @@ def test_report_units_ship_catchup_timer_and_ufw_scoped_bind() -> None:
     httpd = render_report_httpd_unit()
     assert "/usr/bin/busybox httpd -f -p 8124" in httpd
     assert "-h /var/lib/dokploy-wizard/report" in httpd
+    # busybox httpd takes -u USER[:GRP]; a -g flag prints usage and dies
+    # (box-measured crash-loop), and the tailnet story depends on the
+    # PUBLIC bind — never narrow it to loopback or the tailnet loses too.
+    assert "-u nobody:nogroup" in httpd
+    assert "-g" not in httpd
     assert "Restart=on-failure" in httpd
     # Public reach is denied by ABSENCE of a ufw allow, not by a bind drop:
     # the tailnet blanket allow still reaches it. Assert the bind stays public.
@@ -520,7 +529,7 @@ class _FakeJailRunner:
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, *argv: str, **kwargs: object) -> _Proc:
-        cmd = tuple(argv)
+        cmd = tuple(argv[0] if len(argv) == 1 and isinstance(argv[0], list) else argv)
         self.calls.append(cmd)
         joined = " ".join(cmd)
         if cmd[:3] == ("ip", "route", "get"):
@@ -584,3 +593,29 @@ def test_prove_jail_cleans_up_even_without_ban() -> None:
     assert proven is False
     assert ("ip", "addr", "del", "198.51.100.10/32", "dev", "eth0") in runner.calls
     assert any(c[:2] == ("fail2ban-client", "set") for c in runner.calls)
+
+
+def test_goaccess_conf_is_the_measured_positional_recipe() -> None:
+    rendered = render_goaccess_conf()
+    assert "date-format %Y-%m-%d" in rendered
+    assert "time-format %H:%M:%S" in rendered
+    # Positional template: every Traefik key in schema order, %^ skipping
+    # what is not plotted, the timestamp split as %dT%tZ (measured against
+    # goaccess 1.8.1 on the reference box).
+    assert '"ClientHost":"%h"' in rendered
+    assert '"DownstreamStatus":"%s"' in rendered
+    assert '"time":"%dT%tZ"' in rendered
+    import json
+
+    template = rendered.split("log-format ", 1)[1].strip()
+    parsed = json.loads(template)
+    assert list(parsed) == [
+        "ClientAddr", "ClientHost", "ClientPort", "ClientUsername",
+        "DownstreamContentSize", "DownstreamStatus", "Duration",
+        "OriginContentSize", "OriginDuration", "OriginStatus", "Overhead",
+        "RequestAddr", "RequestContentSize", "RequestCount", "RequestHost",
+        "RequestMethod", "RequestPath", "RequestPort", "RequestProtocol",
+        "RequestScheme", "RetryAttempts", "RouterName", "ServiceAddr",
+        "ServiceName", "ServiceURL", "StartLocal", "StartUTC", "TLSCipher",
+        "TLSVersion", "entryPointName", "level", "msg", "time",
+    ]
