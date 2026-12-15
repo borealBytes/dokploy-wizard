@@ -92,8 +92,9 @@ cf-CLI device flow mint the zone token — one browser consent, one checkbox to
 leave ticked), `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD`, and `PACKS`.
 The Casdoor door is default ON; everything else is optional, defaulted, or
 wizard-generated (always state-backed at 0600, never written back to your env
-file). On a **Contabo** VPS, five more keys — the API client pair plus a
-dedicated [second (sub-user) account](docs/deployment.md#contabo-the-second-account-automated-snapshots) —
+file). On a **Contabo** VPS, four more keys — the API client pair plus a
+dedicated [second (sub-user) account](docs/deployment.md#contabo-the-second-account-automated-snapshots)
+(instance id auto-discovered) —
 turn on automated whole-VM snapshots (ADR 0034); other providers keep manual
 provider images today, and the lane is provider-swappable by design. Full
 seeding table, the five-step easy path, both Cloudflare lanes, the zone-collision

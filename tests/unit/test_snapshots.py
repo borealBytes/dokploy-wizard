@@ -15,6 +15,7 @@ import pytest
 
 from dokploy_wizard.snapshots import contabo
 from dokploy_wizard.snapshots.base import (
+    CONTABO_API_ENV_KEYS,
     CONTABO_ENV_KEYS,
     QUOTA_STORE_FILENAME,
     SnapshotInfo,
@@ -185,7 +186,13 @@ def test_resolve_provider_contabo_builds_provider() -> None:
     assert isinstance(provider, SnapshotProvider)
 
 
-@pytest.mark.parametrize("key", CONTABO_ENV_KEYS)
+def test_contabo_watch_set_is_api_keys_plus_instance_pin() -> None:
+    """The lane's full watch list (inference trigger, ops-lane ignore set) is
+    exactly the four required credentials plus the optional instance pin."""
+    assert CONTABO_ENV_KEYS == (*CONTABO_API_ENV_KEYS, "CONTABO_INSTANCE_ID")
+
+
+@pytest.mark.parametrize("key", CONTABO_API_ENV_KEYS)
 def test_resolve_provider_names_every_missing_key(key: str) -> None:
     values = _full_values()
     del values[key]
@@ -818,3 +825,130 @@ def test_env_max_slots_parses_and_rejects_garbage() -> None:
     assert env_max_slots({"SNAPSHOT_MAX_SLOTS": "0"}) is None
     assert env_max_slots({"SNAPSHOT_MAX_SLOTS": "wide"}) is None
     assert env_max_slots({}) is None
+
+
+# -- ADR 0034: instance auto-discovery (CONTABO_INSTANCE_ID is optional) ------
+
+_INSTANCES_JSON = (
+    "["
+    '{"instanceId": 203712111, "name": "vmi3712111",'
+    '"ipConfig": {"v4": {"ip": "157.173.124.231"}}, "additionalIps": []},'
+    '{"instanceId": 203152635, "name": "vmi3152635",'
+    '"ipConfig": {"v4": {"ip": "217.216.82.51"}}, "additionalIps": []}'
+    "]"
+)
+
+
+class _DiscoveryRunner(FakeRunner):
+    def __init__(self, instances_json: str = _INSTANCES_JSON) -> None:
+        super().__init__(_ok)
+        self._instances_json = instances_json
+
+    def __call__(
+        self,
+        argv: object,
+        *,
+        capture_output: bool = False,
+        text: bool = False,
+        env: dict[str, str] | None = None,
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        result = super().__call__(
+            argv, capture_output=capture_output, text=text, env=env, **kwargs
+        )
+        argv_list = [str(part) for part in argv]  # type: ignore[attr-defined]
+        if argv_list[-2:] == ["get", "instances"]:
+            result.stdout = self._instances_json
+        return result
+
+
+def _discovery_provider(
+    runner: _DiscoveryRunner, *, vps_ip: str = "217.216.82.51", instance_id: str = ""
+) -> CntbProvider:
+    return CntbProvider(
+        binary="/usr/local/bin/cntb",
+        runner=runner,
+        client_id="cid",
+        client_secret="csecret",
+        username="user",
+        password="pw",
+        instance_id=instance_id,
+        vps_ip=vps_ip,
+    )
+
+
+def test_provider_discovers_the_instance_by_box_ip() -> None:
+    """The reference box: two instances on the account — the IP match picks ours."""
+    runner = _DiscoveryRunner()
+    provider = _discovery_provider(runner)
+    provider.list_snapshots()
+    assert ["/usr/local/bin/cntb", "-o", "json", "get", "instances"] == runner.calls[0]
+    assert ["/usr/local/bin/cntb", "-o", "json", "get", "snapshots", "203152635"] == runner.calls[1]
+
+
+def test_provider_discovers_via_additional_ip_and_caches() -> None:
+    rows = (
+        '[{"instanceId": 42, "name": "extra",'
+        '"ipConfig": {"v4": {"ip": "1.2.3.4"}},'
+        '"additionalIps": [{"ip": "217.216.82.51"}]}]'
+    )
+    runner = _DiscoveryRunner(rows)
+    provider = _discovery_provider(runner)
+    provider.list_snapshots()
+    provider.list_snapshots()
+    assert sum(1 for call in runner.calls if call[-2:] == ["get", "instances"]) == 1
+
+
+def test_provider_explicit_instance_skips_discovery() -> None:
+    runner = _DiscoveryRunner()
+    _discovery_provider(runner, instance_id="203152635").list_snapshots()
+    assert all(call[-2:] != ["get", "instances"] for call in runner.calls)
+
+
+def test_provider_no_ip_match_names_the_inventory() -> None:
+    provider = _discovery_provider(_DiscoveryRunner(), vps_ip="9.9.9.9")
+    try:
+        provider.list_snapshots()
+        raise AssertionError("expected SnapshotProviderError")
+    except SnapshotProviderError as exc:
+        assert "no Contabo instance carries VPS_HOST 9.9.9.9" in str(exc)
+        assert "203712111" in str(exc)  # the honest inventory in the message
+
+
+def test_provider_ambiguous_ips_raise_not_guess() -> None:
+    rows = (
+        '[{"instanceId": 1, "name": "a", "ipConfig": {"v4": {"ip": "9.9.9.9"}},'
+        '"additionalIps": []},'
+        '{"instanceId": 2, "name": "b", "ipConfig": {"v4": {"ip": "9.9.9.9"}},'
+        '"additionalIps": []}]'
+    )
+    provider = _discovery_provider(_DiscoveryRunner(rows), vps_ip="9.9.9.9")
+    try:
+        provider.list_snapshots()
+        raise AssertionError("expected SnapshotProviderError")
+    except SnapshotProviderError as exc:
+        assert "disambiguate" in str(exc)
+
+
+def test_provider_without_vps_host_or_instance_is_loud() -> None:
+    provider = _discovery_provider(_DiscoveryRunner(), vps_ip="")
+    try:
+        provider.list_snapshots()
+        raise AssertionError("expected SnapshotProviderError")
+    except SnapshotProviderError as exc:
+        assert "VPS_HOST is unset" in str(exc)
+
+
+def test_resolve_provider_builds_without_the_instance_key() -> None:
+    four_keys = {k: v for k, v in _FULL_CONTABO.items() if k != "CONTABO_INSTANCE_ID"}
+    four_keys["VPS_HOST"] = "217.216.82.51"
+    provider = resolve_provider(four_keys)
+    assert isinstance(provider, contabo.CntbProvider)
+    assert provider._instance_id == ""  # lazy: discovered on first call
+    blanked = dict(_FULL_CONTABO, CONTABO_INSTANCE_ID="   ")
+    assert resolve_provider(blanked) is not None  # a blank pin is simply no pin
+
+
+def test_resolve_provider_instance_key_alone_still_needs_the_credentials() -> None:
+    with pytest.raises(ValueError, match="CONTABO_API_CLIENT_ID"):
+        resolve_provider({"CONTABO_INSTANCE_ID": "42"})

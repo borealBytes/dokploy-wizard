@@ -170,3 +170,35 @@ dirties a modify plan. Operator env files shed what the lane no longer
 needs: the zone ID (the planner resolves it from token + root domain) and
 the root-password key (the ADR 0030 deploy-key sidecar is now the proven
 auth lane); the account ID stays — the planner hard-requires it.
+
+## Addendum — the instance id is discovered, not typed (2026-12-15)
+
+The accepted text listed five env keys. The fifth — `CONTABO_INSTANCE_ID` —
+does not need to be one. Measured on the reference account: the password
+grant's token already answers `GET /v1/compute/instances` (and the pinned
+`cntb -o json get instances` rides the same endpoint, its tarball sha
+unchanged at `9ac98e6c…312a8`), and each row carries
+`ipConfig.v4.ip` plus `additionalIps[].ip`. The account holds **two**
+running instances — the reference box (US-east) and a second EU box — so
+"the only row" is not a selector; matching `VPS_HOST` against the row IPs
+is. The lane therefore derives the instance lazily on first call and caches
+it.
+
+Consequences, landed this commit:
+
+- The **required** Contabo credential set is now **four keys** (client id,
+  client secret, username, password). `CONTABO_INSTANCE_ID` survives as an
+  **optional pin**: set, it short-circuits discovery entirely — the escape
+  hatch for an account where two instances share an address, or where the
+  box to snapshot is not `VPS_HOST`.
+- `base.py` splits the key tuple: `CONTABO_API_ENV_KEYS` (the four required)
+  vs `CONTABO_ENV_KEYS` (the full watch set — inference trigger and ops-lane
+  ignore list, still every key plan-neutral present-or-not). The factory
+  now also threads `VPS_HOST` into the provider as `vps_ip`.
+- Discovery is **loud on every non-unique answer**: no `VPS_HOST` and no
+  pin → raise; no row carries the box IP → raise naming the whole
+  inventory; several rows carry it → raise and ask for the pin. It never
+  guesses a box.
+
+The operator's env files shed `CONTABO_INSTANCE_ID`; the panel walkthrough
+in deployment.md drops the "copy the numeric id from the URL" step to match.

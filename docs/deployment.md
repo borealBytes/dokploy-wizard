@@ -14,7 +14,7 @@ flowchart TD
     B -- "mint it for me" --> D["CLOUDFLARE_BOOTSTRAP=1<br/>consent once in the browser<br/>(pairing screen below)"]
     C --> E{"Contabo VPS?"}
     D --> E
-    E -- "yes" --> F["+ Client ID/Secret and a second (sub-user)<br/>account: five CONTABO_* keys<br/>→ automated whole-VM snapshots"]
+    E -- "yes" --> F["+ Client ID/Secret and a second (sub-user)<br/>account: four CONTABO_* credential keys<br/>→ automated whole-VM snapshots"]
     E -- "other VPS / local" --> G["snapshot lane stays dark<br/>(Contabo driver today; more planned)"]
     F --> H["./bin/dokploy-wizard-remote proof …"]
     G --> H
@@ -46,10 +46,11 @@ provider-shaped lane is **whole-VM snapshots** (ADR 0034):
 |---|---|---|---|
 | Install, packs, day-2 lifecycle | ✓ | ✓ | ✓ (Ubuntu 24.04; the cage/SSH lanes may be excessive on a LAN-only box — `HOST_CAGE_DISABLE=true`) |
 | Whole-VM snapshots | **automated**: the `dokploy-wizard-snapshot` timer takes the provider's free manual slots daily, GFS-adaptive to your plan's cap; failures alert by mail | **manual today** — take provider images yourself; the lane is provider-swappable by design (protocol + factory in `snapshots/base.py`) and further drivers are planned | your host's own snapshots (the wizard neither drives nor needs them) |
-| Extra credentials to seed | five `CONTABO_*` keys incl. a [second account](#contabo-the-second-account-automated-snapshots) | none | none |
+| Extra credentials to seed | four `CONTABO_*` credential keys incl. a [second account](#contabo-the-second-account-automated-snapshots) — the instance id is discovered, not typed | none | none |
 | Rollback story | `snapshot --status` roster → provider rollback to any retained slot | provider panel | host tooling |
 
-The snapshot lane **defaults ON the moment the five `CONTABO_*` keys exist**
+The snapshot lane **defaults ON the moment the four `CONTABO_*` credential
+keys exist**
 (provider inferred — no provider-name key to remember);
 `SNAPSHOT_AUTO_BACKUP=false` is the brake, and `SNAPSHOT_MAX_SLOTS` pins the
 plan's slot cap by hand if you ever want to override what the lane learned
@@ -74,8 +75,13 @@ doing human things; the sub-user is the machine identity. One-time setup:
    follow-up.)
 3. Verify the sub-user's email, sign in once, and set its password.
 4. → `CONTABO_API_USERNAME` = the sub-user's address, `CONTABO_API_PASSWORD`
-   = its password, and `CONTABO_INSTANCE_ID` = the server's numeric id (the
-   panel URL shows it; the VPS-management page URL carries it).
+   = its password. That is the whole set — **four keys**. The instance id
+   needs no key: the lane discovers it by matching `VPS_HOST` against the
+   account's inventory (`cntb -o json get instances`; measured — an account
+   can hold several instances, so the box IP is the selector, not "the only
+   row"). `CONTABO_INSTANCE_ID` remains as an **optional pin** for the rare
+   account where two instances share an address or you want to snapshot a
+   box that is not `VPS_HOST`; discovery is skipped entirely when it is set.
 
 What it is and is not: the sub-user only authenticates snapshot calls (list /
 create / delete on your own instance). Deleting the sub-user or leaving the
@@ -191,7 +197,7 @@ planned even with no mail pack.
 | `HOST_SWAP_PERCENT` / `HOST_SWAP_MAX_GB` | OOM insurance (ADR 0028): every real pass converges `/swapfile` to a percent of RAM — 50% default, 16 GB cap, grow-only, `0` disables |
 | `WIZARD_ALERT_EMAIL` | Enables the alert lane (ADR 0033): edge-triggered `[ALERT]` / `[ALL CLEAR]` mail on disk ≥90%, pending SECURITY updates, firewall/jail/docker down, or certs <30d from expiry (read from `acme.json`, not DNS). `WIZARD_ALERT_FROM` overrides the sender — it defaults to the relay's own `CASDOOR_SMTP_FROM_ADDRESS` so the relay never rejects the message; `WIZARD_ALERT_HEARTBEAT=true` adds the daily one-line posture dump |
 | `IMAGE_PIN_AUTO_ADOPT=false` | Digest pins keep observing, never adopt (ADR 0032): quiet-period auto-adoption of drifted digests (default 3 quiet days) is the behavior this brakes; `upgrade --refresh-pins --age-days N` tunes the window per run |
-| `CONTABO_API_CLIENT_ID` / `CONTABO_API_CLIENT_SECRET` / `CONTABO_API_USERNAME` / `CONTABO_API_PASSWORD` / `CONTABO_INSTANCE_ID` | Whole-VM snapshots (ADR 0034) — **Contabo only today**; panel walkthrough in [Contabo: the second account](#contabo-the-second-account-automated-snapshots). Credential shape (measured on the 2026 new panel): the account Client ID + Client Secret (Access & Security page) **plus a dedicated sub-user** (Users → Create user → Full access, 2FA *not* forced, invoice mail off, verify its email, set its password at first login) — `CONTABO_API_USERNAME` is the sub-user's address. The legacy per-account API-password entry is gone (the page's Send-link is a login reset) and the IAM client rejects client_credentials, so the sub-user is the only MFA-safe lane; the wizard passes the five values to `cntb` via `CNTB_OAUTH2-*` env (viper upper-cases the flag names and keeps the dashes), never argv; the lane DEFAULTS ON when the five keys exist (provider inferred; `SNAPSHOT_AUTO_BACKUP=false` opts out, `SNAPSHOT_PROVIDER` pins a name explicitly, `SNAPSHOT_MAX_SLOTS` pins the quota by hand) |
+| `CONTABO_API_CLIENT_ID` / `CONTABO_API_CLIENT_SECRET` / `CONTABO_API_USERNAME` / `CONTABO_API_PASSWORD` (required) · `CONTABO_INSTANCE_ID` (optional pin) | Whole-VM snapshots (ADR 0034) — **Contabo only today**; panel walkthrough in [Contabo: the second account](#contabo-the-second-account-automated-snapshots). Credential shape (measured on the 2026 new panel): the account Client ID + Client Secret (Access & Security page) **plus a dedicated sub-user** (Users → Create user → Full access, 2FA *not* forced, invoice mail off, verify its email, set its password at first login) — `CONTABO_API_USERNAME` is the sub-user's address. The legacy per-account API-password entry is gone (the page's Send-link is a login reset) and the IAM client rejects client_credentials, so the sub-user is the only MFA-safe lane; the wizard passes the four credential values to `cntb` via `CNTB_OAUTH2-*` env (viper upper-cases the flag names and keeps the dashes), never argv; the **instance id is discovered** by matching `VPS_HOST` against `cntb -o json get instances` (`ipConfig.v4.ip` / `additionalIps[].ip`), with `CONTABO_INSTANCE_ID` as the optional override; the lane DEFAULTS ON when the four credential keys exist (provider inferred; `SNAPSHOT_AUTO_BACKUP=false` opts out, `SNAPSHOT_PROVIDER` pins a name explicitly, `SNAPSHOT_MAX_SLOTS` pins the quota by hand) |
 | `*_SUBDOMAIN` (e.g. `ONLYOFFICE_SUBDOMAIN`, default `office`) | Per-pack hostname overrides |
 | `DOCKER_USERNAME` / `DOCKER_PAT` | Private-image mirrors |
 | `WORKSPACE_SUDO_PASSWORD`, `FILEX_SHARED_FOLDERS`, `HERMES_*` | Workspace convenience, shared-drive seeds, Hermes knobs |

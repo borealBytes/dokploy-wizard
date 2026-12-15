@@ -245,7 +245,8 @@ class CntbProvider:
         client_secret: str,
         username: str,
         password: str,
-        instance_id: str,
+        instance_id: str = "",
+        vps_ip: str = "",
         binary: str = CNTB_PATH,
         runner: Runner = subprocess.run,
     ) -> None:
@@ -253,11 +254,62 @@ class CntbProvider:
         self._client_secret = client_secret
         self._username = username
         self._password = password
+        # Empty means "discover from the account inventory by VPS_HOST" —
+        # resolved lazily on the first call and cached. The reference account
+        # holds two instances, so the box IP is the selector, not row count.
         self._instance_id = instance_id
+        self._vps_ip = vps_ip
         self._binary = binary
         self._runner = runner
         # Values that must never surface in error text.
         self._secrets = tuple(v for v in (client_id, client_secret, username, password) if v)
+
+    def _ensure_instance_id(self) -> str:
+        if self._instance_id:
+            return self._instance_id
+        if not self._vps_ip:
+            raise SnapshotProviderError(
+                "cannot discover the Contabo instance: VPS_HOST is unset and "
+                "CONTABO_INSTANCE_ID is not pinned"
+            )
+        text = self._run(["get", "instances"])
+        try:
+            payload = json.loads(text or "[]")
+        except ValueError:
+            payload = []
+        rows = _rows(payload)
+        matches: list[str] = []
+        inventory: list[str] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            instance = str(row.get("instanceId") or "")
+            name = str(row.get("name") or "")
+            ipconfig = row.get("ipConfig") or {}
+            v4 = ipconfig.get("v4") or {} if isinstance(ipconfig, dict) else {}
+            primary = str(v4.get("ip") or "") if isinstance(v4, dict) else ""
+            extras = [
+                str(item.get("ip") or "")
+                for item in (row.get("additionalIps") or [])
+                if isinstance(item, dict)
+            ]
+            if instance:
+                inventory.append(f"{instance} ({name or '?'}, {primary or 'no-ipv4'})")
+            if self._vps_ip in (primary, *extras):
+                matches.append(instance)
+        if len(matches) == 1:
+            self._instance_id = matches[0]
+            return self._instance_id
+        seen = ", ".join(inventory) or "none visible to these credentials"
+        if not matches:
+            raise SnapshotProviderError(
+                f"no Contabo instance carries VPS_HOST {self._vps_ip}; account "
+                f"holds: {seen}. Set CONTABO_INSTANCE_ID to pin the right one."
+            )
+        raise SnapshotProviderError(
+            f"several Contabo instances carry VPS_HOST {self._vps_ip}; "
+            f"set CONTABO_INSTANCE_ID to disambiguate. Account holds: {seen}."
+        )
 
     def _scrub(self, text: str) -> str:
         for secret in self._secrets:
@@ -296,14 +348,14 @@ class CntbProvider:
         return str(result.stdout or "")
 
     def list_snapshots(self) -> tuple[SnapshotInfo, ...]:
-        return _parse_snapshot_rows(self._run(["get", "snapshots", self._instance_id]))
+        return _parse_snapshot_rows(self._run(["get", "snapshots", self._ensure_instance_id()]))
 
     def create_snapshot(self, *, name: str, description: str) -> str:
         out = self._run(
             [
                 "create",
                 "snapshot",
-                self._instance_id,
+                self._ensure_instance_id(),
                 "--name",
                 name,
                 "--description",
@@ -313,7 +365,7 @@ class CntbProvider:
         return _parse_created_id(out)
 
     def delete_snapshot(self, snapshot_id: str) -> None:
-        self._run(["delete", "snapshot", self._instance_id, snapshot_id])
+        self._run(["delete", "snapshot", self._ensure_instance_id(), snapshot_id])
 
 
 # ---------------------------------------------------------------------------

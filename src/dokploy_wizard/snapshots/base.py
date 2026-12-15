@@ -228,14 +228,21 @@ def _infer_provider_name(values: Mapping[str, str]) -> str:
 
 SUPPORTED_PROVIDERS: tuple[str, ...] = ("contabo",)
 
-# All six env keys must carry non-blank values for the Contabo lane.
-CONTABO_ENV_KEYS: tuple[str, ...] = (
+# The Contabo lane's required credential set — four keys, no exceptions.
+CONTABO_API_ENV_KEYS: tuple[str, ...] = (
     "CONTABO_API_CLIENT_ID",
     "CONTABO_API_CLIENT_SECRET",
     "CONTABO_API_USERNAME",
     "CONTABO_API_PASSWORD",
-    "CONTABO_INSTANCE_ID",
 )
+# Optional pin: when unset the provider discovers the box from the account
+# inventory by matching VPS_HOST (measured 2026-12-15: `cntb -o json get
+# instances` rows carry ipConfig.v4.ip, and the reference account holds TWO
+# instances — so the IP, not "the only row", is what picks the right one).
+CONTABO_INSTANCE_ENV_KEY = "CONTABO_INSTANCE_ID"
+# The full key set the lane watches (inference trigger and ops-lane ignore
+# list — every key here stays plan-neutral, present or not).
+CONTABO_ENV_KEYS: tuple[str, ...] = (*CONTABO_API_ENV_KEYS, CONTABO_INSTANCE_ENV_KEY)
 
 
 def resolve_provider(values: Mapping[str, str]) -> SnapshotProvider | None:
@@ -261,7 +268,7 @@ def resolve_provider(values: Mapping[str, str]) -> SnapshotProvider | None:
         supported = ", ".join(SUPPORTED_PROVIDERS)
         msg = f"{SNAPSHOT_PROVIDER_ENV_KEY}='{name}' is not supported (supported: {supported})"
         raise ValueError(msg)
-    missing = [key for key in CONTABO_ENV_KEYS if not values.get(key, "").strip()]
+    missing = [key for key in CONTABO_API_ENV_KEYS if not values.get(key, "").strip()]
     if missing:
         msg = f"{SNAPSHOT_PROVIDER_ENV_KEY}=contabo requires these keys to be set: " + ", ".join(
             missing
@@ -275,5 +282,6 @@ def resolve_provider(values: Mapping[str, str]) -> SnapshotProvider | None:
         client_secret=values["CONTABO_API_CLIENT_SECRET"].strip(),
         username=values["CONTABO_API_USERNAME"].strip(),
         password=values["CONTABO_API_PASSWORD"].strip(),
-        instance_id=values["CONTABO_INSTANCE_ID"].strip(),
+        instance_id=values.get(CONTABO_INSTANCE_ENV_KEY, "").strip(),
+        vps_ip=values.get("VPS_HOST", "").strip(),
     )
