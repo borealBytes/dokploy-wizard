@@ -1177,9 +1177,10 @@ def _handle_snapshot(args: argparse.Namespace) -> int:
         return 2
     if provider is None:
         detail = (
-            "snapshot lane off: SNAPSHOT_PROVIDER is unset (supported: contabo)"
-            if not (values.get("SNAPSHOT_PROVIDER") or "").strip()
-            else f"snapshot provider misconfigured: {values.get('SNAPSHOT_PROVIDER')}"
+            "snapshot lane off: SNAPSHOT_AUTO_BACKUP is explicitly off"
+            if (values.get("SNAPSHOT_AUTO_BACKUP") or "").strip().lower()
+            in {"false", "0", "no", "off"}
+            else "snapshot lane off: no provider signal (set SNAPSHOT_PROVIDER or the CONTABO_* credential set)"
         )
         print(detail)
         return 0 if args.automatic else 2
@@ -1191,9 +1192,27 @@ def _handle_snapshot(args: argparse.Namespace) -> int:
             return 1
         from datetime import UTC, datetime
 
-        plan = plan_pruning(snapshots, now=datetime.now(UTC))
+        from dokploy_wizard.snapshots.base import (
+            QUOTA_STORE_FILENAME,
+            env_max_slots,
+            read_max_snapshots,
+        )
+
+        status_cap = env_max_slots(values)
+        status_state_dir = getattr(args, "state_dir", None)
+        if status_cap is None and status_state_dir is not None:
+            status_cap = read_max_snapshots(
+                Path(status_state_dir) / QUOTA_STORE_FILENAME
+            )
+        # Mirror the pre-create plan the next automatic pass will run.
+        plan = plan_pruning(
+            snapshots,
+            now=datetime.now(UTC),
+            max_snapshots=None if status_cap is None else max(status_cap - 1, 0),
+        )
         print(json.dumps({
             "count": len(snapshots),
+            "max_snapshots": status_cap,
             "snapshots": [
                 {"id": s.id, "name": s.name, "created_at": s.created_at.isoformat()}
                 for s in snapshots
@@ -1210,8 +1229,19 @@ def _handle_snapshot(args: argparse.Namespace) -> int:
         return 1
     from datetime import UTC, datetime
 
+    from dokploy_wizard.snapshots.base import QUOTA_STORE_FILENAME, env_max_slots
+
+    state_dir_arg = getattr(args, "state_dir", None)
+    quota_path = (
+        Path(state_dir_arg) / QUOTA_STORE_FILENAME if state_dir_arg is not None else None
+    )
     try:
-        pass_receipt = run_snapshot_pass(provider, now=datetime.now(UTC))
+        pass_receipt = run_snapshot_pass(
+            provider,
+            now=datetime.now(UTC),
+            max_slots=env_max_slots(values),
+            quota_path=quota_path,
+        )
     except SnapshotProviderError as error:
         print(f"snapshot pass failed: {error}")
         if args.automatic:
@@ -2184,8 +2214,16 @@ def _ensure_host_timer_pairs(
     notes, _installed = install_timer_pair(
         name="dokploy-wizard-pins", service_text=service, timer_text=timer
     )
-    provider = (values.get("SNAPSHOT_PROVIDER") or "").strip().lower()
-    if provider:
+    from dokploy_wizard.snapshots import resolve_provider as _resolve_snapshot_provider
+
+    try:
+        snapshot_provider = _resolve_snapshot_provider(values)
+    except ValueError as error:
+        # A half-configured lane must not break the phase: say so and move on
+        # (the snapshot verb stays loud about the same problem).
+        notes.append(f"snapshot timer pair not installed: {error}")
+        snapshot_provider = None
+    if snapshot_provider is not None:
         from dokploy_wizard.snapshots import render_snapshot_units
 
         snap_service, snap_timer = render_snapshot_units(

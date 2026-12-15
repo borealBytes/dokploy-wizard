@@ -16,12 +16,18 @@ import pytest
 from dokploy_wizard.snapshots import contabo
 from dokploy_wizard.snapshots.base import (
     CONTABO_ENV_KEYS,
+    QUOTA_STORE_FILENAME,
     SnapshotInfo,
     SnapshotProvider,
     SnapshotProviderError,
+    derive_shape,
+    env_max_slots,
+    parse_snapshot_cap,
     plan_pruning,
+    read_max_snapshots,
     resolve_provider,
     snapshot_name,
+    write_max_snapshots,
 )
 from dokploy_wizard.snapshots.contabo import (
     CNTB_ENV_CLIENT_ID,
@@ -636,10 +642,28 @@ def test_cli_snapshot_automatic_is_silent_zero_when_lane_off(
 ) -> None:
     from dokploy_wizard.cli import _handle_snapshot
 
-    values = {k: v for k, v in ENV_KEYS.items() if k != "SNAPSHOT_PROVIDER"}
+    values = {
+        k: v
+        for k, v in ENV_KEYS.items()
+        if k != "SNAPSHOT_PROVIDER" and not k.startswith("CONTABO_")
+    }
+    values["ROOT_DOMAIN"] = "example.com"  # unrelated keys never light the lane
     rc = _handle_snapshot(_snapshot_args(tmp_path, "--automatic", values))
     assert rc == 0
-    assert "lane off" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "lane off" in out and "no provider signal" in out
+
+
+def test_cli_snapshot_automatic_off_message_names_the_brake(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokploy_wizard.cli import _handle_snapshot
+
+    # The opt-out brake is honored even next to full credentials (ADR 0034).
+    values = dict(ENV_KEYS, SNAPSHOT_AUTO_BACKUP="false")
+    rc = _handle_snapshot(_snapshot_args(tmp_path, "--automatic", values))
+    assert rc == 0
+    assert "SNAPSHOT_AUTO_BACKUP is explicitly off" in capsys.readouterr().out
 
 
 def test_cli_snapshot_misconfigured_provider_fails_early(
@@ -651,3 +675,146 @@ def test_cli_snapshot_misconfigured_provider_fails_early(
     rc = _handle_snapshot(_snapshot_args(tmp_path, "--status", values))
     assert rc == 2
     assert "CONTABO_API_PASSWORD" in capsys.readouterr().out
+
+
+# -- ADR 0034: quota-adaptive shape + auto-backup default --------------------
+
+_FULL_CONTABO = {
+    "CONTABO_API_CLIENT_ID": "cid",
+    "CONTABO_API_CLIENT_SECRET": "secret",
+    "CONTABO_API_USERNAME": "user@example.invalid",
+    "CONTABO_API_PASSWORD": "pw",
+    "CONTABO_INSTANCE_ID": "42",
+}
+
+
+def _snapshots(count: int, *, start_age_days: int = 1) -> tuple[SnapshotInfo, ...]:
+    return tuple(
+        _snap(f"cap{i}", start_age_days + i) for i in range(count)
+    )
+
+
+def test_plan_pruning_hard_cap_demotes_oversized_shape() -> None:
+    """A stale 5-slot shape against a measured 2-slot plan keeps the newest 2."""
+    snaps = (
+        _snap("s1", 1), _snap("s2", 2), _snap("s3", 3),
+        _snap("s8", 8), _snap("s15", 15), _snap("s20", 20),
+    )
+    plan = plan_pruning(snaps, now=NOW, max_snapshots=2)
+    assert [s.id for s in plan.keep] == ["s1", "s2"]
+    assert {s.id for s in plan.delete} == {"s3", "s8", "s15", "s20"}
+
+
+def test_derive_shape_matrix() -> None:
+    assert derive_shape(None) == (3, (7, 14))
+    assert derive_shape(5) == (3, (7, 14))
+    assert derive_shape(4) == (3, (7,))
+    assert derive_shape(3) == (3, ())
+    assert derive_shape(2) == (2, ())
+    assert derive_shape(1) == (1, ())
+
+
+def test_parse_snapshot_cap_reads_the_measured_402_message() -> None:
+    measured = (
+        'cntb create snapshot failed (rc=1): {"message":"Total snapshots exceed '
+        'the total max limit of 2 snapshots","statusCode":402}'
+    )
+    assert parse_snapshot_cap(measured) == 2
+    assert parse_snapshot_cap("snapshot quota exceeded") is None
+
+
+class _QuotaCapProvider:
+    """Create fails once with the box-measured Contabo 402 body."""
+
+    def __init__(self, lists: list[tuple[SnapshotInfo, ...]]) -> None:
+        self._lists = lists
+        self.calls: list[str] = []
+        self._fail_once = True
+
+    def list_snapshots(self) -> tuple[SnapshotInfo, ...]:
+        self.calls.append("list")
+        if len(self._lists) > 1:
+            return self._lists.pop(0)
+        return self._lists[0]
+
+    def create_snapshot(self, *, name: str, description: str) -> str:
+        self.calls.append(f"create:{name}")
+        if self._fail_once:
+            self._fail_once = False
+            raise SnapshotProviderError(
+                'cntb create snapshot failed (rc=1): {"message":"Total snapshots '
+                'exceed the total max limit of 2 snapshots","statusCode":402}'
+            )
+        return "snap-new"
+
+    def delete_snapshot(self, snapshot_id: str) -> None:
+        self.calls.append(f"delete:{snapshot_id}")
+
+
+def test_pass_learns_the_slot_cap_persists_it_and_converges(tmp_path: Path) -> None:
+    """The measured V95 night: 2 rows on the box, the create 402s at "limit
+    of 2", and the SAME pass adapts — persist, re-tune, free a slot, retry."""
+    store = tmp_path / QUOTA_STORE_FILENAME
+    before = (_snap("s1", 0), _snap("s2", 1))
+    # Second list: s2 is still on the box — the re-tuned retry prune is what
+    # must free the slot before the create can land.
+    provider = _QuotaCapProvider([before, before, (_snap("new", 0), _snap("s1", 1))])
+
+    receipt = run_snapshot_pass(provider, now=NOW, quota_path=store)
+
+    assert receipt.created == "snap-new"
+    assert "delete:s2" in provider.calls
+    create_calls = [i for i, c in enumerate(provider.calls) if c.startswith("create:")]
+    assert len(create_calls) == 2
+    assert "delete:s2" in provider.calls[create_calls[0]:create_calls[1]]
+    assert any("learned the provider slot cap (2)" in note for note in receipt.notes)
+    assert read_max_snapshots(store) == 2
+
+
+def test_pass_honors_a_persisted_cap_without_the_error_round_trip(tmp_path: Path) -> None:
+    """Once the cap is known the pre-create prune reserves the slot up front."""
+    store = tmp_path / QUOTA_STORE_FILENAME
+    write_max_snapshots(store, 2)
+    before = (_snap("s1", 0), _snap("s2", 1))
+    provider = _QuotaCapProvider([before, before, (_snap("new", 0), _snap("s1", 1))])
+    provider._fail_once = False  # with the cap known, the create never 402s
+
+    receipt = run_snapshot_pass(provider, now=NOW, quota_path=store)
+
+    assert receipt.created == "snap-new"
+    assert provider.calls.index("delete:s2") < next(
+        i for i, c in enumerate(provider.calls) if c.startswith("create:")
+    )
+    assert not any("learned" in note for note in receipt.notes)
+
+
+# -- ADR 0034: auto-backup inference matrix -----------------------------------
+
+def test_resolve_provider_infers_contabo_from_credentials_alone() -> None:
+    provider = resolve_provider(dict(_FULL_CONTABO))
+    assert provider is not None
+    assert isinstance(provider, contabo.CntbProvider)
+
+
+def test_resolve_provider_infers_contabo_from_the_host_signature() -> None:
+    values = {"HOST_HOSTNAME": "vmi3152635.contaboserver.net", **_FULL_CONTABO}
+    assert resolve_provider(values) is not None
+    # Signature without the credential set is loud, not silent.
+    with pytest.raises(ValueError, match="CONTABO_API_CLIENT_SECRET"):
+        resolve_provider({"HOST_HOSTNAME": "vmi3152635.contaboserver.net"})
+
+
+def test_resolve_provider_auto_backup_opt_out_beats_explicit_provider() -> None:
+    values = {"SNAPSHOT_PROVIDER": "contabo", "SNAPSHOT_AUTO_BACKUP": "false", **_FULL_CONTABO}
+    assert resolve_provider(values) is None
+
+
+def test_resolve_provider_no_signal_stays_dark() -> None:
+    assert resolve_provider({"ROOT_DOMAIN": "example.com"}) is None
+
+
+def test_env_max_slots_parses_and_rejects_garbage() -> None:
+    assert env_max_slots({"SNAPSHOT_MAX_SLOTS": "2"}) == 2
+    assert env_max_slots({"SNAPSHOT_MAX_SLOTS": "0"}) is None
+    assert env_max_slots({"SNAPSHOT_MAX_SLOTS": "wide"}) is None
+    assert env_max_slots({}) is None

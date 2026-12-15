@@ -41,8 +41,12 @@ from dokploy_wizard.snapshots.base import (
     SnapshotInfo,
     SnapshotProvider,
     SnapshotProviderError,
+    derive_shape,
+    parse_snapshot_cap,
     plan_pruning,
+    read_max_snapshots,
     snapshot_name,
+    write_max_snapshots,
 )
 
 CNTB_VERSION = "1.7"
@@ -335,6 +339,7 @@ def _prune(
     daily_keep: int,
     weekly_anchor_days: tuple[int, ...],
     notes: list[str],
+    max_snapshots: int | None = None,
 ) -> tuple[str, ...]:
     """Delete the pruning plan's deletes, newest-never-deleted guard on top."""
     if not snapshots:
@@ -345,6 +350,7 @@ def _prune(
         now=now,
         daily_keep=daily_keep,
         weekly_anchor_days=weekly_anchor_days,
+        max_snapshots=max_snapshots,
     )
     deleted: list[str] = []
     for snap in plan.delete:
@@ -366,6 +372,8 @@ def run_snapshot_pass(
     now: datetime,
     daily_keep: int = 3,
     weekly_anchor_days: tuple[int, ...] = (7, 14),
+    max_slots: int | None = None,
+    quota_path: Path | None = None,
 ) -> SnapshotPassReceipt:
     """One automatic pass: prune, create today's snapshot, enforce the shape.
 
@@ -381,6 +389,15 @@ def run_snapshot_pass(
     notes: list[str] = []
     deleted: list[str] = []
 
+    cap = max_slots if max_slots is not None else (
+        read_max_snapshots(quota_path) if quota_path is not None else None
+    )
+    if cap is not None:
+        daily_keep, weekly_anchor_days = derive_shape(cap)
+    # Pruning BEFORE the create reserves the new snapshot's slot: the
+    # roster must sit at cap-1 so the create lands inside the quota.
+    pre_create_target = None if cap is None else max(cap - 1, 0)
+
     before = provider.list_snapshots()
     deleted.extend(
         _prune(
@@ -390,6 +407,7 @@ def run_snapshot_pass(
             daily_keep=daily_keep,
             weekly_anchor_days=weekly_anchor_days,
             notes=notes,
+            max_snapshots=pre_create_target,
         )
     )
 
@@ -409,6 +427,21 @@ def run_snapshot_pass(
     except SnapshotProviderError as exc:
         notes.append(f"create failed: {exc}")
         failed_once = True
+        learned = parse_snapshot_cap(str(exc))
+        if learned is not None and learned != cap:
+            # Quiet-machinery adaptation: the provider just told us its real
+            # quota (measured 402: 'Total snapshots exceed the total max
+            # limit of 2 snapshots'). Persist, re-tune, and let the retry
+            # prune through the honest number.
+            cap = learned
+            daily_keep, weekly_anchor_days = derive_shape(cap)
+            pre_create_target = max(cap - 1, 0)
+            if quota_path is not None:
+                write_max_snapshots(quota_path, cap)
+            notes.append(
+                f"learned the provider slot cap ({cap}) from the quota error; "
+                "shape re-tuned and the number persisted"
+            )
 
     if failed_once:
         # Single retry through the quota-safe door: prune again, then create.
@@ -422,6 +455,7 @@ def run_snapshot_pass(
                 daily_keep=daily_keep,
                 weekly_anchor_days=weekly_anchor_days,
                 notes=notes,
+                max_snapshots=pre_create_target,
             )
         )
         try:
@@ -444,6 +478,7 @@ def run_snapshot_pass(
             daily_keep=daily_keep,
             weekly_anchor_days=weekly_anchor_days,
             notes=notes,
+            max_snapshots=cap,
         )
         deleted.extend(deleted_after)
         pruned_now = set(deleted_after)

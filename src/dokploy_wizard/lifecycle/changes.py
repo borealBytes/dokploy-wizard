@@ -14,7 +14,12 @@ from dokploy_wizard.packs.catalog import (
     iter_pack_catalog,
 )
 from dokploy_wizard.preflight import REQUIRED_PORTS
-from dokploy_wizard.snapshots.base import CONTABO_ENV_KEYS, SNAPSHOT_PROVIDER_ENV_KEY
+from dokploy_wizard.snapshots.base import (
+    CONTABO_ENV_KEYS,
+    SNAPSHOT_AUTO_BACKUP_ENV_KEY,
+    SNAPSHOT_MAX_SLOTS_ENV_KEY,
+    SNAPSHOT_PROVIDER_ENV_KEY,
+)
 from dokploy_wizard.state.models import (
     LIFECYCLE_CHECKPOINT_CONTRACT_VERSION,
     AppliedStateCheckpoint,
@@ -132,6 +137,8 @@ _OPS_LANE_ENV_KEYS = {
     "WIZARD_ALERT_HEARTBEAT",
     "IMAGE_PIN_AUTO_ADOPT",
     SNAPSHOT_PROVIDER_ENV_KEY,
+    SNAPSHOT_AUTO_BACKUP_ENV_KEY,
+    SNAPSHOT_MAX_SLOTS_ENV_KEY,
     *CONTABO_ENV_KEYS,
 }
 # The HOST_PREREQ_* family asserts MACHINE facts (declared readiness that

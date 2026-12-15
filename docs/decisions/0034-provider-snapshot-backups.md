@@ -88,3 +88,85 @@ first implementation and the rest are future work of the same shape.
   driving `cntb`), the CLI verbs, the timer-pair render on the
   identity-timer pattern, `.install.env` keys + deployment.md rows, and
   alert-lane integration for failures.
+
+## Addendum — credential minting measured (2026-12-15, first key import)
+
+Panel-minting walkthrough proved out against the live IAM. Facts worth
+pinning: the legacy ``iam.contabo.cloud`` host is retired (NXDOMAIN); the
+token endpoint is Keycloak at ``auth.contabo.com/auth/realms/contabo/...``,
+which is exactly what the pinned cntb v1.7 bakes as its default — no
+``CNTB_OAUTH2-TOKENURL`` override needed. The panel exposes Client ID and
+Client Secret directly on Security & Access (no generation ceremony), but
+the grant cntb uses is **password** grant: the API password is a separate
+value set through the "Send Link" email — an email-link OTP the operator
+must redeem once; there is no API path to set it without a panel session.
+Discriminating which credential is wrong is measurable from one probe:
+``invalid_client`` = wrong secret, ``invalid_grant`` = client good, password
+missing/rot. Verification lane as designed: with the five keys present the
+next real pass installs cntb (pinned digest) + the snapshot timer pair, and
+``snapshot --status`` answers from the live API — it correctly reported
+``invalid_grant`` on the box while the panel password was still unset.
+
+## Addendum — the lane is live; sub-user is the real minting path (2026-12-15, evening)
+
+The addendum above named the panel Send-Link as the irreducible operator
+step; the evening disproved that for the *new* console. Measured: the legacy
+panel URL now serves the new panel itself (no way back), and its Access &
+Security Send-link is a plain **login-password reset** (the mail came from
+auth.contabo.com, subject "Reset your Contabo password") — completing it
+would rotate the operator's panel login, not mint an API credential.
+client_credentials is rejected outright ("Client not enabled to retrieve
+service account"), and cntb v1.7 has no OTP parameter, so the password
+grant demands an MFA-exempt password the new console no longer offers the
+primary user. The lane's real minting path is a **sub-user**: Users →
+Create user → Full access (the creation flow's restricted-permissions
+branch offers no endpoint-scoped role; scoping can follow via Roles),
+"Force User To Setup 2FA" left OFF, invoice mail off; verify the sub-user
+email, set its password at first login, and the standard password grant
+answers 200. The sub-user's email + password replace the primary pair in
+CONTABO_API_USERNAME/PASSWORD — the client ID/secret stay account-wide.
+Lane proof after the swap, all on the reference box: ``snapshot --status``
+answered the live roster, ``--now`` created the dated snapshot (visible
+provider-side), and the nightly pass stays quiet on success by design —
+mail rides failure only. The first pass adds a second same-day slot (the
+pass creates today's snapshot unconditionally); the newest-never-deleted
+guard and the daily-keep shape make that harmless.
+
+## Addendum — measured slot cap, quota-adaptive shape, auto-backup default (2026-12-15, night)
+
+The plan-dependent slot count is now a measured fact, not a panel lookup:
+the reference box's plan (a V95-era Cloud VPS 20 SSD; the 2026 catalog
+successor is the 2-slot Cloud VPS 6, V154) answers HTTP **402** — body
+`Total snapshots exceed the total max limit of 2 snapshots` — on the third
+create. There is no quota endpoint (`snapshot-quota` and friends 404); the
+ladder is only visible in `compute/instances/{id}/products/available`,
+where each upgradable product carries its own `snapshots` count
+(1 / 2 / 3 / 3 / 3 / 3 across the SSD cloud line, 5 for VPS Plus, 0 for
+Storage VPS).
+
+The lane now *learns* instead of guessing. A 402 whose message parses
+(`limit of (\d+) snapshot`) sets the cap mid-pass: the GFS shape is
+re-derived (`derive_shape`: >=5 -> 3 dailies + 7d/14d anchors, 4 -> 3 +
+7d, <=3 -> daily tier only, sized to the cap), the number persists to
+`snapshot-quota.json` (mode 0600, in the state dir), and the single retry
+prunes through the honest number — the same pass that hit the wall
+converges on the other side of it, no alert, no operator round trip. Once
+persisted, the pre-create prune targets **cap-1** so the new snapshot's
+slot is reserved before the create, and the post-pass prune re-checks
+against the full cap; `plan_pruning`'s `max_snapshots` argument demotes a
+stale oversized shape's oldest keeps, with the newest-never-deleted guard
+still on top. `SNAPSHOT_MAX_SLOTS` (env) outranks everything learned.
+
+The lane also flips from opt-in to **default-on**: `resolve_provider`
+infers the provider from a vendor hostname signature (the box's own
+hostname carried no domain, so in practice the trigger is credential
+presence — you do not mint Contabo credentials for a Hetzner box; a
+partial `CONTABO_*` set still raises) and `SNAPSHOT_AUTO_BACKUP=false`
+(`0`/`no`/`off` accepted) is the opt-out brake, honored even next to an
+explicit provider. The coder phase's timer-pair gate resolves through the
+same function, and a misconfigured lane degrades to a note, not a failed
+phase. Both new keys join the ops-lane ignore-set, so flipping them never
+dirties a modify plan. Operator env files shed what the lane no longer
+needs: the zone ID (the planner resolves it from token + root domain) and
+the root-password key (the ADR 0030 deploy-key sidecar is now the proven
+auth lane); the account ID stays — the planner hard-requires it.

@@ -2065,6 +2065,8 @@ def test_modify_ops_lane_opt_ins_are_plan_neutral() -> None:
             "WIZARD_ALERT_HEARTBEAT": "true",
             "IMAGE_PIN_AUTO_ADOPT": "false",
             "SNAPSHOT_PROVIDER": "contabo",
+            "SNAPSHOT_AUTO_BACKUP": "true",
+            "SNAPSHOT_MAX_SLOTS": "2",
             "CONTABO_API_CLIENT_ID": "cid",
             "CONTABO_API_CLIENT_SECRET": "csecret",
             "CONTABO_API_USERNAME": "user",
