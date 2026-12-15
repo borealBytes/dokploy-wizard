@@ -51,6 +51,9 @@ planned even with no mail pack.
 | `CASDOOR_FRONT_DOOR=1` | Welds every surface to the one form (default OFF); `CASDOOR_REQUIRE_MFA=1` adds the Email/TOTP factor; `CASDOOR_GOOGLE_*` / `CASDOOR_GITHUB_*` link social sign-in by verified email |
 | `CF_ACME_STAGING=1` | Cutover-only flip: both resolvers ride Let's Encrypt staging; one `modify` carries the swap, in either direction (ADR 0029) |
 | `HOST_SWAP_PERCENT` / `HOST_SWAP_MAX_GB` | OOM insurance (ADR 0028): every real pass converges `/swapfile` to a percent of RAM — 50% default, 16 GB cap, grow-only, `0` disables |
+| `WIZARD_ALERT_EMAIL` | Enables the alert lane (ADR 0033): edge-triggered `[ALERT]` / `[ALL CLEAR]` mail on disk ≥90%, pending SECURITY updates, firewall/jail/docker down, or certs <30d from expiry (read from `acme.json`, not DNS). `WIZARD_ALERT_FROM` overrides the sender — it defaults to the relay's own `CASDOOR_SMTP_FROM_ADDRESS` so the relay never rejects the message; `WIZARD_ALERT_HEARTBEAT=true` adds the daily one-line posture dump |
+| `IMAGE_PIN_AUTO_ADOPT=false` | Digest pins keep observing, never adopt (ADR 0032): quiet-period auto-adoption of drifted digests (default 3 quiet days) is the behavior this brakes; `upgrade --refresh-pins --age-days N` tunes the window per run |
+| `SNAPSHOT_PROVIDER=contabo` + `CONTABO_API_CLIENT_ID` / `CONTABO_API_CLIENT_SECRET` / `CONTABO_API_USERNAME` / `CONTABO_API_PASSWORD` / `CONTABO_INSTANCE_ID` | Whole-VM snapshots (ADR 0034): the box schedules the provider's **free manual snapshot slots** (count is plan-dependent — the panel shows yours). Mint a token-scoped API credential in the Contabo panel, not the whole-account key; the wizard passes the five values to `cntb` via `CNTB_OAUTH2-*` env (viper upper-cases the flag names and keeps the dashes), never argv; unset provider leaves the lane dark |
 | `*_SUBDOMAIN` (e.g. `ONLYOFFICE_SUBDOMAIN`, default `office`) | Per-pack hostname overrides |
 | `DOCKER_USERNAME` / `DOCKER_PAT` | Private-image mirrors |
 | `WORKSPACE_SUDO_PASSWORD`, `FILEX_SHARED_FOLDERS`, `HERMES_*` | Workspace convenience, shared-drive seeds, Hermes knobs |
@@ -137,14 +140,29 @@ flip is convergent) or `host-ssh --rollback`.
 | `inspect-state` | Renders the ledger, phase outcomes, and service roster |
 | `sync-identities` | Runs the identity lanes standalone (no Dokploy client). The coder phase installs the on-host systemd pair (`dokploy-wizard-identity.timer`) that runs it every 5 minutes — a new Coder user has working Gitea/FileX/LiteLLM identities within minutes, no wizard pass |
 | `upgrade --check` | Read-only drift: running digests vs registry digests (floating `:latest` labels lie). Apply snapshots state + `pg_dumpall`s the shared core, writes the state pin that outranks env forever, and reuses the modify flow; majors need `--allow-major`; rollback is the inverse against the snapshot |
+| `upgrade --refresh-pins [--age-days N]` | The digest-pin observe pass (ADR 0032): compares registry digests of the pinned tags, records drift, and auto-adopts once a new digest has stood unchanged for the quiet period (default 3 days) — through the same snapshot+health-gated apply; the `dokploy-wizard-pins.timer` pair runs it daily on the identity-timer pattern, and each adoption mails one receipt line |
+| `security` | Read-only edge posture: the cage (v4+v6), both jails, the access-log tailer, the report and alert lanes, and the live pin roster (ADR 0033) |
+| `verify-jail` | The standing ban-path proof (ADR 0033): fires 21 POSTs at the LiteLLM `/v1` lane from TEST-NET-2 `198.51.100.10` (RFC 5737 — never a real client) bound to the default-route iface, so the request arrives as a stranger (loopback+tailnet are ignoreip'd); asserts the ban AND the `f2b-traefik` jump in DOCKER-USER, always unbans and removes the address, prints receipts |
+| `snapshot --now` / `snapshot --status` | Whole-VM rollback points (ADR 0034): take one on demand / show the provider's roster and the GFS prune plan (3 dailies + oldest ≥7d + oldest ≥14d, ≤5 slots, newest never pruned); the `dokploy-wizard-snapshot` timer runs `snapshot --automatic` every 24h and failures mail through the alert lane |
 | `uninstall --retain-data\|--destroy-data --confirm-file f` | Ledger-driven physical teardown — the ownership ledger (ADR 0006) is the sole uninstall authority. Always `--confirm-file`; never hand-remove volumes the ledger owns; ad-hoc CLI-created resources are invisible to it |
 | `collect-state` | Pulls the remote state dir + logs down for local inspection |
 
 The remote mirror covers the lifecycle directly —
 `./bin/dokploy-wizard-remote {install, modify, upgrade, sync-identities,
-uninstall, inspect-state, proof}` — with `upgrade --check` /
-`--litellm <tag> --confirm-file` on the remote side too, and the proof flow
+uninstall, inspect-state, proof}` — plus the ops verbs
+`{snapshot, verify-jail, security}`, with `upgrade --check` /
+`--litellm|--casdoor <tag> --confirm-file` / `--refresh-pins [--age-days N]`
+on the remote side too, and the proof flow
 collecting state and logs locally at the end.
+
+**The quiet machinery speaks by mail.** With `WIZARD_ALERT_EMAIL` set, a
+digest-pin adoption (ADR 0032) sends one receipt line, and snapshot
+failures (ADR 0034) plus the alert lane's own red/green transitions
+(ADR 0033) arrive as edge-triggered `[ALERT]` / `[ALL CLEAR]` pairs —
+nothing between transitions. All of it rides the shared-core relay
+container via `docker exec <postfix> sendmail`: no new listener, no new
+package, and failures land in syslog and state `mail.err` instead of
+raising a wizard pass.
 
 ## State directory
 
@@ -161,8 +179,14 @@ helper; `--state-dir` locally) is the whole memory of the install:
 | `casdoor/` (seed, groups, coder-collaborators, identity reweld) | Door provisioning facts |
 | `headscale/casdoor-ts-oauth-client.json` | The headscale OIDC client secret the wizard fully manages (0600) |
 | `gitea-provisioner.json`, `filex-provisioner.json`, `filex-office-jwt.json`, `casdoor-clients.json`, `litellm-generated-keys.json`, `seaweedfs-generated-secrets.json`, `casdoor-provisioner.json`, `coder-wizard-token.json`, `litellm-image-pin.json`, `casdoor-image-pin.json` | Generated credentials and version pins — the pins outrank env on every later pass |
+| `image-pins.json` | The ADR 0032 digest-pin roster: the running digest first observed for every wizard-managed image, registry-drift records, and the quiet-period adoption log the mail receipts quote |
 | `idempotency.json`, `inspection-snapshot.json`, `self-check.json` | Proof-run records |
 | `logs/` | The run logs `collect-state` mirrors down |
+
+The report lane writes **outside** the state dir:
+`/var/lib/dokploy-wizard/report/` is goaccess-generated static HTML
+(ADR 0033) — regenerable at any time, safe to delete, served on `:8124` to
+loopback and the tailnet only.
 
 ## Failure lanes
 

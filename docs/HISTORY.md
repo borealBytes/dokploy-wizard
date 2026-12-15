@@ -89,6 +89,12 @@ lives beside the env file and `--password` becomes optional.
 - **Public S3 re-exposure** — once there is an identity story.
 - **`*.coder.<root-domain>` as the app-host default** — the fee-free
   off-tunnel TLS shipped with ADR 0029; only the default flip is left.
+- **Whole-box backup** — the provider-snapshot lane landed 2026-12-15
+  (ADR 0034): whole-VM, same-datacenter rollback points on the box's own
+  schedule, using the provider's free manual snapshot slots (Contabo
+  first, provider-swappable by protocol). Still owed: the **offsite
+  object-storage rsync lane** — snapshots defend against bad changes, not
+  against datacenter death.
 - **Retiring an identity** — per-surface retire verbs, ledger-first order
   (ADR 0008 addendum, 2026-12-14). Until it lands, removing a
   `CODER_COLLABORATOR_PASSWORD_*` line raises a plan-classifier error; the

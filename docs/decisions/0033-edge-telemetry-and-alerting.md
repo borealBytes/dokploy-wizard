@@ -1,0 +1,112 @@
+# 0033 — Edge telemetry: full log, capped rotation, HSTS, v6 twin, zero-idle report, mail alerts, live jail proof
+
+- **Status:** Accepted (2026-12-15)
+- **Date:** 2026-12-15
+- **Amends:** 0029 (the edge patcher's 401/403 access-log filter and the cage's rule family; ban semantics unchanged)
+- **Relates to:** 0030 (same review), 0032 (adoption receipts mail here), 0003 (the internal-only relay this lane's mail rides), 0027 (CLI/tool-first: busybox and goaccess from the archive, not hand-rolled daemons)
+
+## Context
+
+The 2026-12-15 review walked the edge as attacker and as operator, and
+collected eight findings. The access log carried a 401/403-only status
+filter, so "what happened here?" only had an answer after the jail had
+already acted — B4's rollout paid for that twice (fix 10's 404 verdict was
+invisible until the filter was temporarily widened, ADR 0029's addendum).
+Traefik shipped `api.insecure: true`. No HSTS or system default headers
+existed. The DOCKER-USER `:3000` drop had no ip6tables twin. The box could
+go red silently — no disk, pending-updates, or certificate alarm — and the
+operator's standing "Cloudflare view, without the stack" request had no
+answer. The cage's ban path had only ever been proven ad hoc with a
+hand-placed rule (B8's receipt).
+
+Two assumptions died to measurement tonight. (1) The fail2ban unit runs as
+**root**: no `User=` anywhere in the shipped unit, and no `fail2ban` system
+user exists on this noble install at all — so the access log's 0644 mode,
+justified "for the fail2ban group", guarded a group that does not exist
+while client IPs are personal data. (2) The "pro status truncation"
+livepatch scare was the **probe's defect**, not the box's: livepatch is
+confirmed enabled on the reference box, and no box-side follow-up exists.
+
+## Decision
+
+1. **The log is full.** The `statusCodes` accessLog filter is removed — the
+   edge writes the whole JSON traffic stream and the jail narrows what it
+   *punishes* in its failregex. Ban semantics unchanged: same
+   20 / 10 m / 1 h. Size is bounded by logrotate (hourly, `maxsize 64M`,
+   `rotate 6`, compress), not by dropping events: unbounded traffic was
+   the point, unbounded disk is not. The log lands 0600; the correction
+   comment is rewritten in place citing the box (root tailer, no
+   `User=`, no noble fail2ban user).
+2. **System-default headers.** A top-level `headers:` block covers every
+   router: HSTS for 2 years with `includeSubDomains` + `preload`,
+   `X-Content-Type-Options: nosniff`, and a referrer policy.
+   `frameOptions` is DELIBERATELY unset — ONLYOFFICE's editor iframes
+   across subdomains; a documented non-choice, not an omission.
+3. **`api.insecure` forced false.** Dokploy ships true; that is harmless
+   today only because no publish exists. This makes it harmless by config.
+4. **The v6 twin lands now.** The `:3000` DOCKER-USER drop renders with
+   its ip6tables twin even though dokploy publishes v4-only today — the
+   twin closes the principle gap so a future dual-stack publish cannot
+   silently open the cage, and the drift probe asserts both families.
+5. **Report lane (zero-idle): the Cloudflare view without the stack.**
+   A goaccess oneshot (systemd timer: `OnBootSec=2min`,
+   `OnUnitInactiveSec=1h`; noble candidate 1:1.8.1, JSON input supported)
+   renders static HTML to `/var/lib/dokploy-wizard/report/`, and
+   `busybox httpd` (busybox-static is already in the cloud image) serves
+   it on `:8124`. The listener binds public, but ufw never learns 8124 —
+   the report answers `http://<tailscale-ip>:8124/` on the tailnet and
+   loopback on the box. Zero resident cost between runs; the resident
+   piece is ~1 MB of httpd.
+6. **Alert lane (edge-triggered).**
+   `/usr/local/bin/dokploy-wizard-alert` on cron `*/15`: disk ≥ 90%,
+   pending SECURITY updates, ufw/fail2ban/docker active, and certs under
+   30 days to expiry read straight from `acme.json` ground truth —
+   wildcards included, no DNS round-trip, cannot go stale between wizard
+   passes. One `[ALERT]` mail on red, one `[ALL CLEAR]` on green, nothing
+   between. `WIZARD_ALERT_EMAIL` opts in; `WIZARD_ALERT_FROM` defaults to
+   the relay's own `CASDOOR_SMTP_FROM_ADDRESS` so the relay never rejects
+   us; `WIZARD_ALERT_HEARTBEAT=true` adds a daily one-line posture dump so
+   silence cannot mean "the alarm died". Mail rides the shared-core relay
+   container via `docker exec <postfix> sendmail` — the relay is
+   internal-only (no host port) and the host has no MTA, so this adds
+   neither a new listener nor a new package. Delivery is flock-guarded;
+   failures log to syslog and state `mail.err`, never raising a pass.
+7. **`verify-jail` is the standing ban-path proof.** It binds
+   198.51.100.10 (TEST-NET-2, RFC 5737 — never a real client) to the
+   default-route interface, fires 21 POSTs at the LiteLLM `/v1` lane
+   (401 by design) so the request arrives as a stranger — loopback and
+   the tailnet are ignoreip'd and could never prove a ban — and asserts
+   both the ban in the jail AND the `f2b-traefik` jump appearing in
+   DOCKER-USER: first-ban chain creation was the unproven edge of the
+   cage. It always unbans and removes the address, and prints receipts.
+
+## Consequences
+
+- Unfiltered traffic means the rotation cap is the disk story (64M
+  maxsize, 6 rotations, compressed) — the honest price of "answer what
+  happened here" about any request, not just bans.
+- HSTS `preload` is sticky: leaving the preload list is a browser-list
+  removal process. With the cage and the door, the 2-year default is the
+  right posture today, and the choice is stated so it can be revisited.
+- `:8124` is a listener whose confinement is *absence* from ufw's allow
+  set — strong but implicit; a future `ufw allow 8124` would publish the
+  report to the world, so the confinement is recorded here and in the
+  render comment.
+- Headers + `api.insecure` edit Traefik's static config: one planned edge
+  bounce on the landing pass, same lane as the ADR 0029 patches.
+- If the relay is down, delivery fails to syslog + `mail.err` and a dead
+  alarm reports as a missing heartbeat — mail is the only sink, stated.
+- The jail proof runs the real first-ban chain — its DOCKER-USER jump is
+  created live under the command and always cleaned up.
+- The livepatch finding closed as probe truncation with the box confirmed
+  enabled, so a future reader does not re-file it.
+
+## Implementation
+
+- (landing this branch — sha pending)
+- Lanes: the static-edge patcher grows the headers block +
+  `api.insecure: false` + unfiltered accessLog (the filter removed, the
+  0600 mode comment rewritten); a logrotate render; the cage renderer gains
+  the ip6tables twin + both-family drift probe; report timer + oneshot +
+  httpd unit; the alert script + cron line; new CLI verbs `security`
+  (read-only posture dump) and `verify-jail`; state gains `mail.err`.

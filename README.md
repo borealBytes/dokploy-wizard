@@ -20,11 +20,13 @@ reference box ([how we prove it](docs/validation.md)).
 |---|---|---|
 | Control plane | **Dokploy** | bootstrapped, admin account, API key; panel keeps its local login — the door needs an anchor that is not the door |
 | Edge | **Cloudflare DNS + Traefik TLS** | grey A per hostname, `*.<root>` wildcard, mail SPF/DMARC TXT trio; HTTP-01 per hostname + DNS-01 for workspace-app hosts |
-| Perimeter | **host cage** | UFW + DOCKER-USER + fail2ban (sshd and panel jails); the panel's raw :3000 never answers off-box; `HOST_CAGE_DISABLE=true` is the debug hatch |
+| Perimeter | **host cage** | UFW + DOCKER-USER (v4+v6 drops) + fail2ban (sshd and panel jails); system-default headers incl. HSTS 2y; full-traffic JSON access log feeding the jail, a zero-idle static traffic report, and edge-triggered mail alerts (ADR 0033); the panel's raw :3000 never answers off-box; `HOST_CAGE_DISABLE=true` is the debug hatch |
 | Host lanes | **swap + SSH key** | `/swapfile` converges to 50% of RAM (ADR 0028); root SSH becomes key-only after the first session, deploy key saved beside your env file (ADR 0030) |
 | Shared core | **Postgres, Redis, Postfix relay, LiteLLM, Casdoor** | one core, per-pack allocations; every later pack is born federated; the mail relay ships SASL-free on :587 |
 | AI gateway | **LiteLLM + model autosync** | provider keys from env, wizard-managed virtual keys, `sync/*` deployments registered from live catalogs — [deep dive](docs/litellm-gateway.md) |
 | Packs | **Moodle · DocuSeal · SeaweedFS · FileX · Gitea · Coder · Matrix · Headscale** | `filex`/`gitea` imply `seaweedfs`; FileX carries an ONLYOFFICE editing sidecar on its own hostname; Coder seeds one Ubuntu + VS Code template (Hermes Desktop) and the on-host identity timer; optional Tailscale host access rides `ENABLE_TAILSCALE` |
+| Supply chain | **digest-pinned images, quiet-period auto-adopt** | every wizard-managed image pinned to the digest it runs on; registry drift adopts after three quiet days through the snapshot+health-gated apply — one receipt email per adoption (ADR 0032) |
+| Backups | **provider-swappable VPS snapshots** | Contabo first: the box schedules its own free manual snapshot slots via the first-party CLI — whole-VM crash-consistent rollback points, GFS roster in ≤5 slots (ADR 0034) |
 | Day 2 | **official dokploy CLI** | the operator's terminal lane, and the wizard's own post-bootstrap transport (ADR 0026/0027) |
 
 ## The architecture

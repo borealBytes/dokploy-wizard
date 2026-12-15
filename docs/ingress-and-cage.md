@@ -27,7 +27,17 @@ Traefik-native direct shape:
   placeholder is `test@localhost.com`);
 - a TLS 1.2 floor through a top-level `wizard-tls` options block (no Dokploy
   UI for this — static file only);
-- a JSON access log filtered to 401/403 that feeds the cage's Traefik jail;
+- a JSON access log with **no status-code filter** (ADR 0033): the full
+  traffic stream, mode 0600 — client IPs are personal data and the only
+  reader is root; the Traefik jail narrows in its failregex what it
+  *punishes*, and logrotate bounds the size (hourly, `maxsize 64M`,
+  `rotate 6`, compress), so unbounded traffic never means unbounded disk;
+- a system-default `headers:` block covering every router: HSTS for two
+  years with `includeSubDomains` + `preload`, `nosniff`, and a
+  referrer-policy. `frameOptions` is deliberately **unset** — ONLYOFFICE's
+  editor iframes across subdomains; a documented non-choice (ADR 0033);
+- `api.insecure: false` — Dokploy ships it true, harmless today only by
+  the absence of a publish; this makes it harmless by config (ADR 0033);
 - forwarded-header trust **removed** wherever an older pass wrote it: on grey
   cloud Traefik must see the real client address, or fail2ban points its bans
   at the Docker gateway and any client can spoof its own forwarded headers.
@@ -123,10 +133,18 @@ that leaves firewall, fail2ban, and Docker daemon posture untouched.
 - **DOCKER-USER** — the raw :3000 panel drop lives here, the chain Docker
   jumps to *first*, before its own ACCEPT rules (published-port packets bypass
   UFW's INPUT chains entirely). The panel keeps answering Traefik's path;
-  off-box clients see nothing on :3000. UFW's `MANAGE_BUILTINS=never` keeps
-  the jump across reloads.
+  off-box clients see nothing on :3000. The drop ships with its ip6tables
+  twin: dokploy publishes v4-only on :3000 today, and the twin closes the
+  principle gap so a future dual-stack publish cannot open the cage quietly —
+  the drift probe asserts both families (ADR 0033). UFW's
+  `MANAGE_BUILTINS=never` keeps the jump across reloads.
 - **fail2ban** — two jails: sshd (5 retries / 10 m / 1 h) and the Traefik edge
-  (20 / 10 m / 1 h, reading the wizard's 401/403 access log). Measured rails:
+  (20 / 10 m / 1 h, reading the wizard's full-traffic access log and narrowing
+  in its own failregex — ban semantics unchanged by the ADR 0033 unfilter).
+  The log it tails is 0600: client IPs are personal data, and the tailer
+  runs as root — measured on the reference box, where the unit carries no
+  `User=` and the `fail2ban` system user does not exist on noble at all.
+  Measured rails:
   Ubuntu's `jail.d/defaults-debian.conf` forces an nftables banaction blind to
   Docker's FORWARD path, so the override must land in the `.local` variant of
   the *same basename*; OpenSSH 9.8+ logs with `_SYSTEMD_UNIT=ssh.service`
@@ -136,6 +154,42 @@ that leaves firewall, fail2ban, and Docker daemon posture untouched.
   ride ESTABLISHED.
 - **unattended-upgrades** enabled for security patches, and the Docker daemon
   JSON converged.
+
+## Edge telemetry and alerting (ADR 0033)
+
+The cage is an instrument, not just a wall. On the same convergence lane:
+
+- **The report is the Cloudflare view without the stack.** A goaccess
+  oneshot (systemd timer: `OnBootSec=2min`, `OnUnitInactiveSec=1h`; noble
+  1:1.8.1, JSON input) renders the access log into static HTML under
+  `/var/lib/dokploy-wizard/report/`, served by `busybox httpd` on `:8124`
+  (busybox-static is already in the cloud image). The listener binds
+  public, but ufw never learns 8124: the report answers
+  `http://<tailscale-ip>:8124/` on the tailnet and loopback on the box.
+  Zero resident cost between runs — the resident piece is ~1 MB of httpd.
+- **Mail alerts are edge-triggered.**
+  `/usr/local/bin/dokploy-wizard-alert` on cron `*/15` checks disk ≥ 90%,
+  pending SECURITY updates, ufw/fail2ban/docker active, and certs under
+  30 days to expiry read straight from `acme.json` ground truth (wildcards
+  included, no DNS round-trip, cannot go stale between wizard passes). One
+  `[ALERT]` on red, one `[ALL CLEAR]` on green, nothing between.
+  `WIZARD_ALERT_EMAIL` opts in; `WIZARD_ALERT_FROM` defaults to the relay's
+  own `CASDOOR_SMTP_FROM_ADDRESS` so the relay never rejects us;
+  `WIZARD_ALERT_HEARTBEAT=true` adds the daily one-line posture dump so
+  silence cannot mean "the alarm died". Mail rides the shared-core relay
+  container (`docker exec <postfix> sendmail`) — the relay is
+  internal-only, the host has no MTA, so the lane adds no new listener and
+  no new package. flock-guarded; delivery failure goes to syslog and state
+  `mail.err`, never raising a pass.
+- **`verify-jail` is the standing ban-path proof.** It binds
+  198.51.100.10 (TEST-NET-2, RFC 5737 — never a real client) to the
+  default-route interface and fires 21 POSTs at the LiteLLM `/v1` lane
+  (401 by design), so the request arrives as a stranger: loopback and the
+  tailnet are ignoreip'd and could never prove a ban. It asserts the ban
+  lands in the jail AND the `f2b-traefik` jump appears in DOCKER-USER —
+  first-ban chain creation was the cage's unproven edge — then always
+  unbans and removes the address, printing receipts. `dokploy-wizard
+  security` prints the same posture read-only, no live fire.
 
 ## The SSH lane: key-only root (ADR 0030)
 
@@ -258,6 +312,9 @@ notes.
   measured fixes 1–10 with box receipts, the staging-flip proof, the
   production-issuer note, and the B1–B6 ladder rows (B4 the ingress recut;
   B5 the device-flow token; B6 the tunnel-era sweep and the grown DNS set).
+- ADR 0033 — [decisions/0033-edge-telemetry-and-alerting.md](decisions/0033-edge-telemetry-and-alerting.md):
+  the unfilter decision with its unchanged ban semantics, the root-tailer
+  measurement behind the 0600 log, and the `verify-jail` ban-path receipts.
 - The plan of record — [plans/direct-ingress-host-cage-cf-autoconfig.md](plans/direct-ingress-host-cage-cf-autoconfig.md):
   the exposure measurements that made it urgent, the cf/Dokploy/Traefik facts,
   and the rollout checklist.
