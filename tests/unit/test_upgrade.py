@@ -958,3 +958,158 @@ def test_handle_upgrade_prints_json_summary(
     payload = json.loads(capsys.readouterr().out)
     assert payload["command"] == "upgrade"
     assert payload["mode"] == "check"
+
+
+# --- ADR 0032: refresh-pins apply branch ---------------------------------------
+
+
+def test_run_upgrade_flow_refresh_pins_adopts_through_plain_modify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from dokploy_wizard import cli
+    from dokploy_wizard.state.models import ImagePinEntry, ImagePins, PinObservation
+    from dokploy_wizard.state.store import load_image_pins, write_image_pins
+
+    state_dir, _ = _flow_state_dir(tmp_path)
+    now = datetime.now(UTC)
+    write_image_pins(
+        state_dir,
+        ImagePins(
+            format_version=1,
+            pins={"redis": ImagePinEntry("redis", "7-alpine", FAKE_SHA_A, now.isoformat())},
+            observations={
+                # A candidate older than the quiet period: adopt it now.
+                "redis": PinObservation(
+                    FAKE_SHA_B,
+                    (now - timedelta(days=5)).isoformat(),
+                    now.isoformat(),
+                    3,
+                )
+            },
+            status={},
+        ),
+    )
+    registry = FakeRegistry(
+        digests={"registry-1.docker.io/library/redis:7-alpine": FAKE_SHA_B},
+        tags={},
+    )
+    # Hermetic: no docker on the box running the tests may leak local digests.
+    monkeypatch.setattr("dokploy_wizard.upgrade._run_docker", lambda *_a, **_k: None)
+    probe = FakeProbe(
+        images={},
+        containers={"shared-postgres": "pg-container"},
+        exec_results={("pg-container", ("pg_dumpall", "-U", "postgres")): (0, "SQL\n", "")},
+    )
+    modify_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        cli, "capture_upgrade_snapshot", lambda **_kwargs: {"postgres": {"status": "captured"}}
+    )
+    monkeypatch.setattr(
+        cli, "notify_pin_adoptions", lambda adopted: f"mailed {len(adopted)}"
+    )
+
+    summary = cli.run_upgrade_flow(
+        env_file=tmp_path / "stack.env",
+        state_dir=state_dir,
+        refresh_pins=True,
+        raw_env=_upgrade_raw_env(),
+        registry=registry,
+        probe=probe,
+        modify_runner=lambda **kwargs: modify_calls.append(kwargs) or {"outcome": "applied"},
+    )
+
+    assert summary["mode"] == "pins-refresh"
+    assert {"name": "redis", "from": FAKE_SHA_A, "to": FAKE_SHA_B} in summary["pins"]["adopted"]
+    assert len(modify_calls) == 1
+    # Digest adoptions converge through the normal engine: no forced phase.
+    assert modify_calls[0].get("force_phase") is None
+    assert summary["snapshot"] == {"postgres": {"status": "captured"}}
+    assert summary["mail"] == "mailed 1"
+
+    stored = load_image_pins(state_dir)
+    assert stored is not None
+    assert stored.pins["redis"].digest == FAKE_SHA_B
+    assert "redis" not in stored.observations
+
+
+def test_run_upgrade_flow_refresh_pins_opt_out_never_adopts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from dokploy_wizard import cli
+    from dokploy_wizard.state.models import ImagePinEntry, ImagePins, PinObservation
+    from dokploy_wizard.state.store import load_image_pins, write_image_pins
+
+    state_dir, _ = _flow_state_dir(tmp_path)
+    now = datetime.now(UTC)
+    write_image_pins(
+        state_dir,
+        ImagePins(
+            format_version=1,
+            pins={"redis": ImagePinEntry("redis", "7-alpine", FAKE_SHA_A, now.isoformat())},
+            observations={
+                "redis": PinObservation(
+                    FAKE_SHA_B, (now - timedelta(days=5)).isoformat(), now.isoformat(), 3
+                )
+            },
+            status={},
+        ),
+    )
+    registry = FakeRegistry(
+        digests={"registry-1.docker.io/library/redis:7-alpine": FAKE_SHA_B}, tags={}
+    )
+    monkeypatch.setattr("dokploy_wizard.upgrade._run_docker", lambda *_a, **_k: None)
+    modify_calls: list[dict[str, Any]] = []
+
+    env = RawEnvInput(
+        format_version=1,
+        values={**_upgrade_raw_env().values, "IMAGE_PIN_AUTO_ADOPT": "false"},
+    )
+    summary = cli.run_upgrade_flow(
+        env_file=tmp_path / "stack.env",
+        state_dir=state_dir,
+        refresh_pins=True,
+        raw_env=env,
+        registry=registry,
+        probe=FakeProbe(images={}, containers={}, exec_results={}),
+        modify_runner=lambda **kwargs: modify_calls.append(kwargs) or {"outcome": "noop"},
+    )
+
+    assert summary["pins"]["mode"] == "observe-only"
+    # Drift adoption is the braked half; the redis pin keeps the old digest and
+    # no redeploy is triggered. (Other targets get their first-pin recorded by
+    # the probe, which is bookkeeping, not a change.)
+    assert {"name": "redis", "from": FAKE_SHA_A, "to": FAKE_SHA_B} not in summary["pins"]["adopted"]
+    stored = load_image_pins(state_dir)
+    assert stored is not None
+    assert stored.pins["redis"].digest == FAKE_SHA_A
+
+
+def test_run_upgrade_flow_check_rolls_back_pin_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dokploy_wizard import cli
+    from dokploy_wizard.state.store import load_image_pins
+
+    state_dir, _ = _flow_state_dir(tmp_path)
+    registry = FakeRegistry(
+        digests={"registry-1.docker.io/library/redis:7-alpine": FAKE_SHA_A}, tags={}
+    )
+    monkeypatch.setattr("dokploy_wizard.upgrade._run_docker", lambda *_a, **_k: None)
+
+    summary = cli.run_upgrade_flow(
+        env_file=tmp_path / "stack.env",
+        state_dir=state_dir,
+        check=True,
+        refresh_pins=True,
+        raw_env=_upgrade_raw_env(),
+        registry=registry,
+        probe=FakeProbe(images={}, containers={}, exec_results={}),
+    )
+
+    # --check reports what it WOULD pin but writes nothing (read-only law).
+    assert summary["pins"]["mode"] == "check"
+    assert load_image_pins(state_dir) is None

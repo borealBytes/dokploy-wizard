@@ -24,6 +24,7 @@ from dokploy_wizard.dokploy.compose_noop import (
     persist_compose_artifact_hash_if_checkpoint_present,
 )
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.image_pins import active_pinned_ref
 from dokploy_wizard.networking.edge_https import (
     STAGING_CA_BUNDLE_HOST_PATH,
     STAGING_CA_BUNDLE_STORE_OVERRIDE,
@@ -385,7 +386,7 @@ def _render_compose_file(
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
-        "    image: headscale/headscale:v0.29.8\n"
+        f"    image: {active_pinned_ref('headscale', 'headscale/headscale', 'v0.29.8')}\n"
         "    restart: unless-stopped\n"
         "    command: ['serve']\n"
         "    environment:\n"

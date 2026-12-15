@@ -33,6 +33,7 @@ from dokploy_wizard.dokploy.compose_noop import (
     persist_compose_artifact_hash,
 )
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.image_pins import active_pinned_ref
 from dokploy_wizard.packs.moodle import MoodleError, MoodleResourceRecord
 from dokploy_wizard.verification import ServiceVerificationResult
 
@@ -802,7 +803,7 @@ def _render_compose_file(
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
-        "    image: moodlehq/moodle-php-apache:8.4-bullseye\n"
+        f"    image: {active_pinned_ref('moodle', 'moodlehq/moodle-php-apache', '8.4-bullseye')}\n"
         "    restart: unless-stopped\n"
         "    command:\n"
         "      - /bin/sh\n"

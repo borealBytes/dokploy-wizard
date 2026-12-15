@@ -111,6 +111,9 @@ def test_fresh_ubuntu_24_04_host_requires_official_docker_apt_bootstrap() -> Non
         ("ca_certificates", "pass"),
         ("fail2ban", "pass"),
         ("unattended_upgrades", "pass"),
+        # ADR 0033 report lane rides the cage package gate.
+        ("goaccess", "pass"),
+        ("busybox_static", "pass"),
         ("dokploy_cli", "pass"),
         ("cf_cli", "pass"),
         ("host_cage", "pass"),
@@ -137,10 +140,22 @@ def test_remediation_runs_baseline_packages_then_docker_bootstrap_then_daemon_en
         "ca-certificates",
         "fail2ban",
         "unattended-upgrades",
+        "goaccess",
+        "busybox-static",
     )
     assert assessment.docker_bootstrap_required is True
     assert backend.calls == [
-        ("install_packages", ("curl", "ca-certificates", "fail2ban", "unattended-upgrades")),
+        (
+            "install_packages",
+            (
+                "curl",
+                "ca-certificates",
+                "fail2ban",
+                "unattended-upgrades",
+                "goaccess",
+                "busybox-static",
+            ),
+        ),
         ("bootstrap_docker_engine", DOCKER_APT_PACKAGES),
         ("ensure_docker_daemon", "docker"),
     ]

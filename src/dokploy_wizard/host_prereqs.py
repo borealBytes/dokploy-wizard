@@ -14,10 +14,14 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from dokploy_wizard.host_cage import (
+    ACCESS_LOG_MODE,
+    ALERT_CRON_PATH,
+    ALERT_SCRIPT_PATH,
     CAGE_CHECK_NAME,
     DOCKER_DAEMON_JSON_PATH,
     TRAEFIK_ACCESS_LOG_DIR,
     TRAEFIK_ACCESS_LOG_PATH,
+    AlertConfig,
     assess_host_cage,
     cage_files,
     docker_user_drop_rule,
@@ -53,7 +57,7 @@ UBUNTU_BASELINE_PACKAGES = ("git", "curl", "ca-certificates")
 # baseline tools — fail2ban serves the SSH and edge jails (overrides live in
 # jail.d/*.local; see docs/plans/direct-ingress-host-cage-cf-autoconfig.md) and
 # unattended-upgrades is the security-patch lane the ADR-0023 hardening promised.
-HOST_CAGE_APT_PACKAGES = ("fail2ban", "unattended-upgrades")
+HOST_CAGE_APT_PACKAGES = ("fail2ban", "unattended-upgrades", "goaccess", "busybox-static")
 # ADR 0027: the official dokploy CLI is the token-lane transport, and it is
 # Node code — the installer grows the runtime it needs (Ubuntu 24.04 ships
 # Node 18+, the CLI's engines floor). The pin rides the shared constant in
@@ -192,6 +196,9 @@ class UbuntuAptHostPrerequisiteBackend:
             "unattended-upgrades": _optional_bool(
                 values, "HOST_PREREQ_UNATTENDED_UPGRADES_INSTALLED"
             ),
+            # ADR 0033 report lane payload (cage packages ride the same gate).
+            "goaccess": _optional_bool(values, "HOST_PREREQ_GOACCESS_INSTALLED"),
+            "busybox-static": _optional_bool(values, "HOST_PREREQ_BUSYBOX_STATIC_INSTALLED"),
         }
         self._forced_docker_installed = _optional_bool(values, "HOST_PREREQ_DOCKER_INSTALLED")
         if self._forced_docker_installed is None:
@@ -209,6 +216,22 @@ class UbuntuAptHostPrerequisiteBackend:
         )
         self._tailscale_enabled = (values.get("ENABLE_TAILSCALE", "false").lower()
                                    in {"1", "true", "yes", "on"})
+        # ADR 0033 alert lane: opt-in by mail target (no address, no lane).
+        # The sender defaults to the relay's own authenticated from-address
+        # so the shared-core Postfix relay never rejects our own mail.
+        alert_email = (values.get("WIZARD_ALERT_EMAIL") or "").strip()
+        alert_sender = (
+            (values.get("WIZARD_ALERT_FROM") or "").strip()
+            or (values.get("CASDOOR_SMTP_FROM_ADDRESS") or "").strip()
+        )
+        if alert_email:
+            self._alert_config: AlertConfig | None = AlertConfig(
+                email=alert_email,
+                sender=alert_sender or "root@localhost",
+                heartbeat=bool(_optional_bool(values, "WIZARD_ALERT_HEARTBEAT")),
+            )
+        else:
+            self._alert_config = None
         self._forced_docker_daemon = _optional_bool(values, "HOST_PREREQ_DOCKER_DAEMON_REACHABLE")
         if self._forced_docker_daemon is None:
             self._forced_docker_daemon = _optional_bool(values, "HOST_DOCKER_DAEMON_REACHABLE")
@@ -541,7 +564,17 @@ class UbuntuAptHostPrerequisiteBackend:
         probe = (*docker_user_drop_rule(),)
         if subprocess.run(probe, check=False, capture_output=True).returncode != 0:
             drift.append("DOCKER-USER raw :3000 drop not applied")
-        for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled):
+        try:
+            v6_probe = subprocess.run(
+                docker_user_drop_rule(v6=True), check=False, capture_output=True
+            )
+        except FileNotFoundError:
+            v6_probe = None
+        if v6_probe is not None and v6_probe.returncode != 0:
+            # ADR 0033: the v6 twin is part of the posture; a host without
+            # ip6tables at all skips the check (the render guards the same way).
+            drift.append("ip6tables DOCKER-USER raw :3000 drop not applied")
+        for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled, alert=self._alert_config):
             if not self._path_matches_rendered(cage_file.path, cage_file.content, mode=cage_file.mode):
                 drift.append(f"{cage_file.path} missing or stale")
         if not self._daemon_posture_current():
@@ -586,21 +619,29 @@ class UbuntuAptHostPrerequisiteBackend:
             failure_detail="creating the edge access log directory",
         )
         # fail2ban tails the access log from day one; the shared dynamic dir
-        # is root-owned, so the file must exist before the jail starts. The
-        # rollout measured that noble's fail2ban user has no same-named
-        # group (chown root:fail2ban -> invalid group), and the tailer only
-        # needs READ, so the identity is root:root world-readable — Traefik
-        # appends as root once B4 wires the accessLog lane.
+        # is root-owned, so the file must exist before the jail starts. ADR
+        # 0033: 0600, not 0644 — the old world-readable posture dated from a
+        # "the tailer needs read" assumption that the box disproved (noble's
+        # fail2ban unit has no User=; it runs as root, the fail2ban system
+        # user does not even exist here). Client IPs are personal data; they
+        # now stay root-only, matching acme.json next door.
         self._run_privileged_command(
             ("touch", TRAEFIK_ACCESS_LOG_PATH),
             failure_detail="creating the edge access log",
         )
         self._run_privileged_command(
-            ("chmod", "0644", TRAEFIK_ACCESS_LOG_PATH),
+            ("chmod", ACCESS_LOG_MODE, TRAEFIK_ACCESS_LOG_PATH),
             failure_detail="setting the edge access log mode",
         )
-        for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled):
+        for cage_file in cage_files(tailscale_enabled=self._tailscale_enabled, alert=self._alert_config):
             self._write_cage_file(cage_file.path, cage_file.mode, cage_file.content)
+        if self._alert_config is None:
+            # A mail target that disappeared (operator opt-out) must take the
+            # stale cron + script with it, or the old posture keeps mailing.
+            self._run_privileged_command(
+                ("rm", "-f", ALERT_SCRIPT_PATH, ALERT_CRON_PATH),
+                failure_detail="removing a stale alert lane",
+            )
         self._run_privileged_command(
             ("systemctl", "daemon-reload"),
             failure_detail="reloading systemd units after writing the cage unit",
@@ -608,6 +649,17 @@ class UbuntuAptHostPrerequisiteBackend:
         self._run_privileged_command(
             ("systemctl", "enable", "--now", "dokploy-wizard-cage"),
             failure_detail="enabling the DOCKER-USER cage unit",
+        )
+        # ADR 0033 report lane: the static viewer over the cage's own log.
+        # httpd serves loopback + tailnet only (ufw never allows 8124 from
+        # public); the timer regenerates the page hourly-ish.
+        self._run_privileged_command(
+            ("systemctl", "enable", "--now", "dokploy-wizard-report-httpd"),
+            failure_detail="starting the report httpd",
+        )
+        self._run_privileged_command(
+            ("systemctl", "enable", "--now", "dokploy-wizard-report.timer"),
+            failure_detail="enabling the report timer",
         )
         self._run_privileged_command(
             ("systemctl", "enable", "--now", "fail2ban"),

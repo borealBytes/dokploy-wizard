@@ -38,19 +38,28 @@ from dokploy_wizard.dokploy.shared_core import (
     DEFAULT_LITELLM_IMAGE_TAG,
     _shared_core_generated_secret,
 )
+from dokploy_wizard.image_pins import (
+    PinTarget,
+    default_targets,
+    describe_pins,
+    refresh_pins,
+)
 from dokploy_wizard.state.models import (
     STATE_FORMAT_VERSION,
     AppliedStateCheckpoint,
     CasdoorImagePin,
     DesiredState,
+    ImagePins,
     LiteLLMImagePin,
 )
 from dokploy_wizard.state.store import (
     load_casdoor_image_pin,
+    load_image_pins,
     load_litellm_image_pin,
     load_state_dir,
     write_applied_checkpoint,
     write_casdoor_image_pin,
+    write_image_pins,
     write_litellm_image_pin,
 )
 
@@ -1129,3 +1138,161 @@ def clear_compose_artifact_hash(state_dir: Path, service_key: str) -> bool:
         ),
     )
     return True
+
+
+# -- ADR 0032: digest-pin refresh lane ----------------------------------------
+
+
+def pin_auto_adopt_enabled(env_values: Mapping[str, str]) -> bool:
+    """IMAGE_PIN_AUTO_ADOPT opt-out: false keeps observing but never adopts."""
+
+    raw = (env_values.get("IMAGE_PIN_AUTO_ADOPT") or "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def pins_refresh_targets(
+    *,
+    desired_state: DesiredState,
+    env_values: Mapping[str, str],
+    state_dir: Path,
+) -> tuple[PinTarget, ...]:
+    """The auto-catalog plus the digest lanes for the tag-governed pair.
+
+    LiteLLM/Casdoor ride whichever tag their own state-pin/env governance
+    selected (this engine pins the digest OF that tag, it never moves it);
+    the tf workspace base stays report-only — its "adoption" is a template
+    re-push, not a compose render (ADR 0032).
+    """
+
+    targets = list(default_targets())
+    shared_core = desired_state.shared_core
+    if shared_core is not None and shared_core.litellm is not None:
+        pair = litellm_effective_pin(litellm_env=env_values, state_dir=state_dir)
+        targets.append(PinTarget("litellm", pair["image"], pair["tag"]))
+    if shared_core is not None and shared_core.casdoor is not None:
+        pair = casdoor_effective_pin(casdoor_env=env_values, state_dir=state_dir)
+        targets.append(PinTarget("casdoor", pair["image"], pair["tag"]))
+    return tuple(targets)
+
+
+def running_digests_for_targets(
+    targets: Sequence[PinTarget],
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str] | None] = _run_docker,
+) -> dict[str, str]:
+    """Target name -> digest for images the box holds under the pinned tag.
+
+    Measured choice: `docker image inspect repo:tag` resolves the digest the
+    tag points AT locally. The tag ref surviving locally is what the running
+    container was pulled from on every wizard box (no external prune lane),
+    so this is the running content for our purposes, and it degrades to the
+    registry probe when the tag is absent.
+    """
+
+    found: dict[str, str] = {}
+    for target in targets:
+        completed = runner(
+            [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                "{{range .RepoDigests}}{{.}} {{end}}",
+                target.tag_ref,
+            ]
+        )
+        if completed is None or completed.returncode != 0:
+            continue
+        for line in (completed.stdout or "").split():
+            ref = parse_image_ref(line)
+            if ref is not None and ref.digest is not None:
+                found[target.name] = ref.digest
+                break
+    return found
+
+
+def notify_pin_adoptions(
+    adopted: Sequence[tuple[str, str, str]],
+    *,
+    script_path: Path | str = "/usr/local/bin/dokploy-wizard-alert",
+    runner: Callable[..., Any] = subprocess.run,
+) -> str:
+    """One receipt mail per adoption batch through the ADR 0033 alert lane.
+
+    Absent script (alert lane not opted in) is the documented silence, not an
+    error: the pins document and the --check report are still the record.
+    """
+
+    if not adopted:
+        return "no adoptions"
+    path = Path(script_path)
+    if not path.exists():
+        return "alert lane absent; adoption recorded in state only"
+    body = "\n".join(
+        f"- {name}: {old or '(first pin)'} -> {new}" for name, old, new in adopted
+    )
+    try:
+        runner(
+            [str(path), "--send", "dokploy-wizard image pins adopted"],
+            input=body,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "adoption mail failed (state records the adoptions)"
+    return "adoption receipt mailed"
+
+
+def run_pins_refresh(
+    *,
+    desired_state: DesiredState,
+    env_values: Mapping[str, str],
+    state_dir: Path,
+    registry: ImageRegistry,
+    now: datetime | None = None,
+    age_days: int = 3,
+    check_only: bool = False,
+    digest_runner: Callable[..., subprocess.CompletedProcess[str] | None] = _run_docker,
+) -> dict[str, Any]:
+    """One observe/adopt pass over the pin catalog (ADR 0032).
+
+    check_only works on a copy and writes nothing (--check stays read-only);
+    adoption is the separate policy gate (IMAGE_PIN_AUTO_ADOPT).
+    """
+
+    clock = now or datetime.now(UTC)
+    stored = load_image_pins(state_dir)
+    base = stored if stored is not None else ImagePins(
+        format_version=STATE_FORMAT_VERSION, pins={}, observations={}, status={}
+    )
+    working = ImagePins.from_dict(base.to_dict())
+    targets = pins_refresh_targets(
+        desired_state=desired_state, env_values=env_values, state_dir=state_dir
+    )
+    adopt = (not check_only) and pin_auto_adopt_enabled(env_values)
+    outcome = refresh_pins(
+        pins=working,
+        registry=registry,
+        targets=targets,
+        running_digests=running_digests_for_targets(targets, runner=digest_runner),
+        now=clock,
+        quiet_days=age_days,
+        adopt=adopt,
+    )
+    if not check_only:
+        write_image_pins(state_dir, working)
+    return {
+        "mode": "check" if check_only else ("adopt" if adopt else "observe-only"),
+        "adopted": [
+            {"name": name, "from": old, "to": new} for name, old, new in outcome.adopted
+        ],
+        "observed": [
+            {"name": name, "digest": digest, "days_waiting": days}
+            for name, digest, days in outcome.observed
+        ],
+        "unchanged": outcome.unchanged,
+        "errors": [{"name": name, "code": code} for name, code in outcome.errors],
+        "rows": describe_pins(working, now=clock),
+    }

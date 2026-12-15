@@ -34,6 +34,7 @@ from dokploy_wizard.dokploy.compose_noop import (
     persist_compose_artifact_hash_if_checkpoint_present,
 )
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.image_pins import active_pinned_ref
 from dokploy_wizard.packs.matrix.models import MatrixResourceRecord
 from dokploy_wizard.packs.matrix.reconciler import MatrixError, _http_health_check
 from dokploy_wizard.verification import ServiceVerificationResult, make_verification_result
@@ -633,7 +634,7 @@ def _render_compose_file(
         # Roster-5 doc receipts (ADR 0020): pin the image we verified the
         # config lane against — the env story changed once already (the
         # generate-config-on-the-fly mode was REMOVED in Synapse v1.11).
-        "    image: matrixdotorg/synapse:v1.167.0\n"
+        f"    image: {active_pinned_ref('synapse', 'matrixdotorg/synapse', 'v1.167.0')}\n"
         "    restart: unless-stopped\n"
         '    entrypoint: ["/bin/sh", "-c"]\n'
         # Single-element flow list, deliberately: compose itself (not

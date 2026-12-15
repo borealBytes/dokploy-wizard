@@ -50,6 +50,7 @@ from dokploy_wizard.dokploy.env_spec import (
     DokployEnvVar,
     RenderedCompose,
 )
+from dokploy_wizard.image_pins import active_pinned_ref
 from dokploy_wizard.litellm import (
     LiteLLMAdminApi,
     LiteLLMGatewayManager,
@@ -109,6 +110,11 @@ DEFAULT_LITELLM_IMAGE_TAG = "v1.83.14-stable"
 # `httpport` is lowercase — the image's own HEALTHCHECK reads ${httpport:-8000}).
 DEFAULT_CASDOOR_IMAGE = "casbin/casdoor"
 DEFAULT_CASDOOR_IMAGE_TAG = "v4.35.0"
+# ADR 0032 (Dec 15): the relay's floating :latest was digest-matched to
+# v5.2.1-debian on the reference box — pinned like everything else the box
+# runs, and the alert lane depends on this container staying who it was.
+DEFAULT_POSTFIX_IMAGE = "boky/postfix"
+DEFAULT_POSTFIX_IMAGE_TAG = "v5.2.1-debian"
 _CASDOOR_HTTP_PORT = 8000
 # beego convention: the production value is "pro", not "prod" (the shipped
 # conf/app.conf and the upstream release notes both use "pro").
@@ -1521,7 +1527,7 @@ def _render_compose_file(
             )
         postgres_block = (
             f"  {plan.postgres.service_name}:\n"
-            "    image: pgvector/pgvector:pg16\n"
+            f"    image: {active_pinned_ref('pgvector', 'pgvector/pgvector', 'pg16')}\n"
             "    restart: unless-stopped\n"
             "    command: [\"postgres\"]\n"
             "    environment:\n"
@@ -1549,7 +1555,7 @@ def _render_compose_file(
         )
         redis_block = (
             f"  {plan.redis.service_name}:\n"
-            "    image: redis:7-alpine\n"
+            f"    image: {active_pinned_ref('redis', 'redis', '7-alpine')}\n"
             "    restart: unless-stopped\n"
             "    command: redis-server --appendonly yes "
             f"--requirepass \"{_required_placeholder(redis_password_env)}\"\n"
@@ -1587,7 +1593,7 @@ def _render_compose_file(
         )
         mail_block = (
             f"  {plan.mail_relay.service_name}:\n"
-            "    image: boky/postfix:latest\n"
+            f"    image: {active_pinned_ref('postfix', DEFAULT_POSTFIX_IMAGE, DEFAULT_POSTFIX_IMAGE_TAG)}\n"
             "    restart: unless-stopped\n"
             "    user: '0:0'\n"
             "    environment:\n"
@@ -1704,7 +1710,7 @@ def _render_compose_file(
         )
         litellm_block = (
             f"  {plan.litellm.service_name}:\n"
-            f"    image: {litellm_image}:{litellm_tag}\n"
+            f"    image: {active_pinned_ref('litellm', litellm_image, litellm_tag)}\n"
             "    restart: unless-stopped\n"
             "    command: [\"--config\", \"/app/config.yaml\", \"--port\", \"4000\"]\n"
             "    environment:\n"
@@ -1857,7 +1863,7 @@ def _render_compose_file(
         )
         casdoor_block = (
             f"  {casdoor_service}:\n"
-            f"    image: {casdoor_image}:{casdoor_tag}\n"
+            f"    image: {active_pinned_ref('casdoor', casdoor_image, casdoor_tag)}\n"
             "    restart: unless-stopped\n"
             f"{depends_on_block}"
             "    environment:\n"

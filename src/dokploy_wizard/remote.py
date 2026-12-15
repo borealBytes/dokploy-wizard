@@ -106,10 +106,64 @@ def build_parser() -> argparse.ArgumentParser:
         help="permit a LiteLLM major-version change (bump or downgrade)",
     )
     upgrade_parser.add_argument(
+        "--casdoor",
+        metavar="TAG",
+        help="apply this Casdoor image tag as the new state-backed pin",
+    )
+    upgrade_parser.add_argument(
+        "--refresh-pins",
+        action="store_true",
+        help="run the ADR 0032 digest observe/adopt pass remotely",
+    )
+    upgrade_parser.add_argument(
+        "--age-days",
+        type=int,
+        default=3,
+        help="quiet period (days) a drifted digest must hold before adoption",
+    )
+    upgrade_parser.add_argument(
         "--confirm-file",
         type=Path,
         help="path to a typed confirmation file used for the remote apply step",
     )
+
+    snapshot_parser = subparsers.add_parser(
+        "snapshot",
+        help="run a whole-VM snapshot pass or read snapshot status remotely",
+        description=(
+            "Upload the repo and drive the ADR 0034 snapshot lane remotely. "
+            "Defaults: --user root, --remote-path /root/dokploy-wizard, --env-file .install.env."
+        ),
+    )
+    _add_remote_common_arguments(snapshot_parser)
+    snapshot_verb = snapshot_parser.add_mutually_exclusive_group(required=True)
+    snapshot_verb.add_argument("--now", action="store_true", help="run one snapshot pass")
+    snapshot_verb.add_argument("--status", action="store_true", help="list snapshots + prune plan")
+    snapshot_verb.add_argument(
+        "--automatic", action="store_true", help="timer mode (lane off is a silent 0)"
+    )
+
+    verify_jail_parser = subparsers.add_parser(
+        "verify-jail",
+        help="prove the traefik jail ban path live on the remote box",
+        description=(
+            "Upload the repo and run the ADR 0033 live ban proof remotely. The proof "
+            "binds a TEST-NET address, never the operator. Defaults: --user root, "
+            "--remote-path /root/dokploy-wizard, --env-file .install.env."
+        ),
+    )
+    _add_remote_common_arguments(verify_jail_parser)
+    verify_jail_parser.add_argument("--url", help="probe target (default: the LiteLLM /v1 lane)")
+
+    security_parser = subparsers.add_parser(
+        "security",
+        help="print the remote box's cage/telemetry posture",
+        description=(
+            "Upload the repo and print the ADR 0033 posture dump remotely (read-only). "
+            "Defaults: --user root, --remote-path /root/dokploy-wizard, --env-file .install.env."
+        ),
+    )
+    _add_remote_common_arguments(security_parser)
 
     sync_identities_parser = subparsers.add_parser(
         "sync-identities",
@@ -215,6 +269,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "upgrade",
             "proof",
             "sync-identities",
+            "snapshot",
+            "verify-jail",
+            "security",
         }:
             _require_local_env_file(args.env_file)
     except (OSError, ValueError) as error:
@@ -259,9 +316,44 @@ def main(argv: Sequence[str] | None = None) -> int:
             "upgrade",
             "proof",
             "sync-identities",
+            "snapshot",
+            "verify-jail",
+            "security",
         }:
             _upload_remote_bundle(args=args, session=session, reporter=reporter)
             _extract_remote_bundle(session=session, password=args.password)
+        if args.command == "snapshot":
+            _run_remote_command(
+                session=session,
+                subcommand="snapshot",
+                command=_build_snapshot_command(
+                    session,
+                    now=args.now,
+                    status=args.status,
+                    automatic=args.automatic,
+                ),
+                password=args.password,
+            )
+            exit_code = 0
+            return exit_code
+        if args.command == "verify-jail":
+            _run_remote_command(
+                session=session,
+                subcommand="verify-jail",
+                command=_build_verify_jail_command(session, url=args.url),
+                password=args.password,
+            )
+            exit_code = 0
+            return exit_code
+        if args.command == "security":
+            _run_remote_command(
+                session=session,
+                subcommand="security",
+                command=_build_security_command(session),
+                password=args.password,
+            )
+            exit_code = 0
+            return exit_code
         if args.command == "install":
             if args.fresh:
                 remote_confirm_path = _upload_confirm_file(
@@ -365,7 +457,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     confirm_file=args.confirm_file,
                     reporter=reporter,
                 )
-                if args.litellm is not None and not args.check
+                if (args.litellm is not None or getattr(args, "casdoor", None) is not None)
+                and not args.check
                 else None
             )
             _run_remote_command(
@@ -375,6 +468,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     session,
                     check=args.check,
                     litellm_tag=args.litellm,
+                    casdoor_tag=getattr(args, "casdoor", None),
+                    refresh_pins=bool(getattr(args, "refresh_pins", False)),
+                    age_days=int(getattr(args, "age_days", 3) or 3),
                     allow_major=args.allow_major,
                     remote_confirm_path=upgrade_confirm_path,
                 ),
@@ -877,6 +973,9 @@ def _build_upgrade_command(
     litellm_tag: str | None,
     allow_major: bool,
     remote_confirm_path: str | None,
+    casdoor_tag: str | None = None,
+    refresh_pins: bool = False,
+    age_days: int = 3,
 ) -> str:
     command = [
         "./bin/dokploy-wizard",
@@ -891,11 +990,56 @@ def _build_upgrade_command(
         command.append("--check")
     if litellm_tag is not None:
         command.extend(["--litellm", litellm_tag])
+    if casdoor_tag is not None:
+        command.extend(["--casdoor", casdoor_tag])
+    if refresh_pins:
+        command.append("--refresh-pins")
+        command.extend(["--age-days", str(age_days)])
     if allow_major:
         command.append("--allow-major")
     if remote_confirm_path is not None:
         command.extend(["--confirm-file", remote_confirm_path])
     return _with_unbuffered_python(_shell_join(command))
+
+
+def _build_snapshot_command(
+    session: RemoteTransportSession, *, now: bool, status: bool, automatic: bool
+) -> str:
+    command = [
+        "./bin/dokploy-wizard",
+        "snapshot",
+        "--env-file",
+        session.remote_install_env_path,
+        "--state-dir",
+        session.remote_state_dir,
+    ]
+    if now:
+        command.append("--now")
+    elif status:
+        command.append("--status")
+    else:
+        command.append("--automatic")
+    return _with_unbuffered_python(_shell_join(command))
+
+
+def _build_verify_jail_command(session: RemoteTransportSession, *, url: str | None) -> str:
+    command = ["./bin/dokploy-wizard", "verify-jail", "--env-file", session.remote_install_env_path]
+    if url:
+        command.extend(["--url", url])
+    return _with_unbuffered_python(_shell_join(command))
+
+
+def _build_security_command(session: RemoteTransportSession) -> str:
+    return _with_unbuffered_python(
+        _shell_join(
+            [
+                "./bin/dokploy-wizard",
+                "security",
+                "--state-dir",
+                session.remote_state_dir,
+            ]
+        )
+    )
 
 
 def _run_remote_command(

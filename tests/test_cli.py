@@ -5163,6 +5163,8 @@ def test_install_leaves_supported_host_prerequisites_as_idempotent_noop(
         "ca_certificates",
         "fail2ban",
         "unattended_upgrades",
+        "goaccess",
+        "busybox_static",
         "dokploy_cli",
         "cf_cli",
         "host_cage",

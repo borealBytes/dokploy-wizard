@@ -16,13 +16,18 @@ from dokploy_wizard.host_cage import (
     FAILO2BAN_JAILS_PATH,
     FAILO2BAN_TRAEFIK_FILTER_PATH,
     LOGROTATE_TRAEFIK_PATH,
+    AlertConfig,
     cage_files,
     docker_user_drop_rule,
+    prove_traefik_jail,
     render_daemon_posture,
     render_fail2ban_defaults,
     render_fail2ban_jails,
     render_fail2ban_traefik_filter,
     render_logrotate_traefik,
+    render_report_httpd_unit,
+    render_report_service_unit,
+    render_report_timer_unit,
     ufw_edge_commands,
     ufw_pre_enable_commands,
 )
@@ -243,11 +248,16 @@ def test_docker_user_drop_rule_argv_is_exact() -> None:
 def test_docker_user_script_is_idempotent_and_excludes_loopback() -> None:
     files = {f.path: f.content for f in cage_files(tailscale_enabled=False)}
     rendered = files[DOCKER_USER_SCRIPT_PATH]
-    assert "iptables -C DOCKER-USER" in rendered
-    assert "|| iptables -A DOCKER-USER" in rendered
+    # ADR 0033: the rule functions take the binary — both families are driven
+    # through the same idempotent -C/-A pair, v6 guarded by binary presence.
+    assert '"$1" -C DOCKER-USER' in rendered
+    assert '|| "$1" -A DOCKER-USER' in rendered
     assert "! -i lo" in rendered
     assert "--ctorigdstport 3000" in rendered
     assert "#!/bin/sh" in rendered
+    assert "drop_raw_panel iptables" in rendered
+    assert "drop_raw_panel ip6tables" in rendered
+    assert "command -v ip6tables" in rendered
 
 
 def test_cage_service_unit_runs_after_docker() -> None:
@@ -267,11 +277,38 @@ def test_cage_file_paths_and_modes() -> None:
         LOGROTATE_TRAEFIK_PATH: "0644",
         DOCKER_USER_SCRIPT_PATH: "0755",
         CAGE_SERVICE_UNIT_PATH: "0644",
+        # ADR 0033 report lane: static viewer over the cage's own log.
+        "/etc/systemd/system/dokploy-wizard-report.service": "0644",
+        "/etc/systemd/system/dokploy-wizard-report.timer": "0644",
+        "/etc/systemd/system/dokploy-wizard-report-httpd.service": "0644",
         APT_AUTO_UPGRADES_PATH: "0644",
         "/etc/apt/apt.conf.d/52unattended-upgrades-local": "0644",
         # daemon.json is merged in place, not a rendered CageFile
     }
     assert DOCKER_DAEMON_JSON_PATH not in files
+    # ADR 0033 alert lane: only ships when an operator mail target exists.
+    alert = AlertConfig(email="ops@example.invalid", sender="bot@example.invalid")
+    with_alert = {f.path: f.mode for f in cage_files(tailscale_enabled=False, alert=alert)}
+    assert with_alert["/usr/local/bin/dokploy-wizard-alert"] == "0755"
+    assert with_alert["/etc/cron.d/dokploy-wizard-alert"] == "0644"
+    cron = next(
+        f.content for f in cage_files(tailscale_enabled=False, alert=alert)
+        if f.path == "/etc/cron.d/dokploy-wizard-alert"
+    )
+    assert "*/15 * * * * root /usr/local/bin/dokploy-wizard-alert --check" in cron
+    # Heartbeat is opt-in, and when on it rides the daily cron line.
+    heartbeat_cron = next(
+        f.content
+        for f in cage_files(
+            tailscale_enabled=False,
+            alert=AlertConfig(
+                email="ops@example.invalid", sender="bot@example.invalid", heartbeat=True
+            ),
+        )
+        if f.path == "/etc/cron.d/dokploy-wizard-alert"
+    )
+    assert "--heartbeat" in heartbeat_cron
+    assert "--heartbeat" not in cron
 
 
 # -- daemon posture: merge, never clobber ------------------------------------
@@ -396,3 +433,154 @@ def test_converge_lane_dry_run_reports_without_touching() -> None:
     assert summary["outcome"] == "dry_run"
     assert summary["drift"] == ["fail2ban is not running"]
     assert backend.calls == []
+
+
+# -- ADR 0033: capped full-traffic log ---------------------------------------
+
+def test_logrotate_bounds_the_unfiltered_log_by_size_not_by_filter() -> None:
+    rendered = render_logrotate_traefik()
+    assert "hourly" in rendered
+    assert "maxsize 64M" in rendered
+    assert "rotate 6" in rendered
+    assert "compress" in rendered
+    # ADR 0033: client IPs are personal data; the file re-creates 0600.
+    assert "create 0600 root root" in rendered
+
+
+# -- ADR 0033: report lane renders -------------------------------------------
+
+def test_report_units_ship_catchup_timer_and_ufw_scoped_bind() -> None:
+    service = render_report_service_unit()
+    assert "Type=oneshot" in service
+    assert "/usr/bin/goaccess" in service
+    assert "--log-format=JSON" in service
+    assert "--output=/var/lib/dokploy-wizard/report/index.html" in service
+    timer = render_report_timer_unit()
+    assert "OnBootSec=2min" in timer
+    assert "OnUnitInactiveSec=1h" in timer
+    assert "WantedBy=timers.target" in timer
+    httpd = render_report_httpd_unit()
+    assert "/usr/bin/busybox httpd -f -p 8124" in httpd
+    assert "-h /var/lib/dokploy-wizard/report" in httpd
+    assert "Restart=on-failure" in httpd
+    # Public reach is denied by ABSENCE of a ufw allow, not by a bind drop:
+    # the tailnet blanket allow still reaches it. Assert the bind stays public.
+    assert "-p 127.0.0.1" not in httpd
+
+
+# -- ADR 0033: alert script invariants ----------------------------------------
+
+def _alert() -> str:
+    from dokploy_wizard.host_cage import render_alert_script
+
+    return render_alert_script(
+        AlertConfig(email="ops@example.invalid", sender="relay@example.invalid")
+    )
+
+
+def test_alert_script_is_bash_valid_and_edge_triggered() -> None:
+    import subprocess
+
+    rendered = _alert()
+    subprocess.run(["bash", "-n"], input=rendered, text=True, check=True)
+    assert "ops@example.invalid" in rendered
+    assert "relay@example.invalid" in rendered
+    assert "__EMAIL__" not in rendered and "__SENDER__" not in rendered
+    # edge trigger + both transitions + opt-in heartbeat + explicit-send lane
+    assert "last-red" in rendered
+    assert "[ALL CLEAR]" in rendered
+    assert "[ALERT]" in rendered
+    assert "--heartbeat" in rendered
+    assert '"$mode" = "--send"' in rendered
+    # mail rides the relay container; no host MTA assumption anywhere
+    assert "com.docker.compose.service=postfix" in rendered
+    assert "/usr/sbin/sendmail -t -i" in rendered
+    # cert truth reads the ACME store, not a rendered host list
+    assert "/etc/dokploy/traefik/acme.json" in rendered
+    assert "notAfter" in rendered
+    # no mail-flood primitives: sends only sit at the three mode branches
+    # (heartbeat x2, edge-trigger x2, explicit --send)
+    assert rendered.count("send_mail ") <= 5
+    assert "flock" in rendered
+
+
+# -- ADR 0033: live jail proof ------------------------------------------------
+
+class _Proc:
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+class _FakeJailRunner:
+    def __init__(self, *, banned: bool, chain: bool) -> None:
+        self.banned = banned
+        self.chain = chain
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, *argv: str, **kwargs: object) -> _Proc:
+        cmd = tuple(argv)
+        self.calls.append(cmd)
+        joined = " ".join(cmd)
+        if cmd[:3] == ("ip", "route", "get"):
+            return _Proc(stdout="1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5\n")
+        if cmd[:2] == ("ip", "addr"):
+            return _Proc()
+        if cmd[0] == "curl":
+            return _Proc()
+        if cmd[:2] == ("fail2ban-client", "status"):
+            if self.banned:
+                body = "  |- Currently banned:\t1\n  |- 198.51.100.10\n"
+            else:
+                body = "  |- Currently banned:\t0\n"
+            return _Proc(stdout=body)
+        if cmd[:3] == ("iptables", "-S", "DOCKER-USER"):
+            jump = "-A DOCKER-USER -j f2b-traefik\n" if self.chain else ""
+            return _Proc(stdout="-N DOCKER-USER\n" + jump)
+        if cmd[:2] == ("fail2ban-client", "set"):
+            return _Proc()
+        if cmd[0] == "tail":
+            return _Proc(stdout='{"ClientHost": "198.51.100.10"}\n')
+        raise AssertionError(f"unexpected command: {joined}")
+
+
+def test_prove_jail_passes_only_on_ban_plus_chain() -> None:
+    runner = _FakeJailRunner(banned=True, chain=True)
+    proven, receipts = prove_traefik_jail(
+        url="https://litellm.example.invalid/v1/chat/completions",
+        sleeper=lambda _s: None,
+        runner=runner,
+    )
+    assert proven is True
+    assert any("f2b-traefik jump" in r for r in receipts)
+    cleanup = [c for c in runner.calls if c[:2] == ("fail2ban-client", "set")]
+    assert cleanup
+    assert cleanup[0][:5] == (
+        "fail2ban-client", "set", "traefik", "unbanip", "198.51.100.10"
+    )
+    assert ("ip", "addr", "del", "198.51.100.10/32", "dev", "eth0") in runner.calls
+
+
+def test_prove_jail_reports_ban_without_chain_as_unproven() -> None:
+    runner = _FakeJailRunner(banned=True, chain=False)
+    proven, receipts = prove_traefik_jail(
+        url="https://litellm.example.invalid/v1/chat/completions",
+        sleeper=lambda _s: None,
+        runner=runner,
+    )
+    assert proven is False
+    assert any("NO f2b-traefik jump" in r for r in receipts)
+
+
+def test_prove_jail_cleans_up_even_without_ban() -> None:
+    runner = _FakeJailRunner(banned=False, chain=False)
+    proven, _receipts = prove_traefik_jail(
+        url="https://litellm.example.invalid/v1/chat/completions",
+        sleeper=lambda _s: None,
+        runner=runner,
+        poll_limit=2,
+    )
+    assert proven is False
+    assert ("ip", "addr", "del", "198.51.100.10/32", "dev", "eth0") in runner.calls
+    assert any(c[:2] == ("fail2ban-client", "set") for c in runner.calls)

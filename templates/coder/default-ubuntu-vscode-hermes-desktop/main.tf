@@ -137,7 +137,10 @@ resource "docker_volume" "home_volume" {
 
 resource "docker_container" "workspace" {
   count    = data.coder_workspace.me.start_count
-  image    = "codercom/enterprise-base:ubuntu"
+  # ADR 0032: the floating :ubuntu tag is digest-pinned (measured against the
+  # running base on the reference box, Dec 15). `upgrade --check` reports tag
+  # drift for this image; adoption is a template re-push, not a timer.
+  image    = "codercom/enterprise-base:ubuntu@sha256:a04aeb8f8a3160d79c5cf86269b5f7bc599b81fe9b667997a6dd4a8b08b34c45"
   name     = "coder-${data.coder_workspace_owner.me.name}-${lower(data.coder_workspace.me.name)}"
   hostname = data.coder_workspace.me.name
 

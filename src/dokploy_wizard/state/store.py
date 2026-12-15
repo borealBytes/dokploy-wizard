@@ -29,6 +29,7 @@ from dokploy_wizard.state.models import (
     FilexProvisionerState,
     GiteaIdentityLedger,
     GiteaProvisionerState,
+    ImagePins,
     LiteLLMGeneratedKeys,
     LiteLLMImagePin,
     OwnershipLedger,
@@ -57,6 +58,8 @@ OUTBOUND_DELIVERIES_FILE = "outbound-deliveries.json"
 LITELLM_GENERATED_KEYS_FILE = "litellm-generated-keys.json"
 LITELLM_IMAGE_PIN_FILE = "litellm-image-pin.json"
 CASDOOR_IMAGE_PIN_FILE = "casdoor-image-pin.json"
+# ADR 0032: the automatic digest-pin document for every catalog image.
+IMAGE_PINS_FILE = "image-pins.json"
 CASDOOR_CLIENTS_FILE = "casdoor-clients.json"
 CASDOOR_PROVISIONER_FILE = "casdoor-provisioner.json"
 SEAWEEDFS_GENERATED_SECRETS_FILE = "seaweedfs-generated-secrets.json"
@@ -93,6 +96,7 @@ PACK_STATE_DOCUMENT_FILES = (
     OUTBOUND_DELIVERIES_FILE,
     LITELLM_GENERATED_KEYS_FILE,
     LITELLM_IMAGE_PIN_FILE,
+    IMAGE_PINS_FILE,
     SEAWEEDFS_GENERATED_SECRETS_FILE,
     FILEX_PROVISIONER_FILE,
     FILEX_OFFICE_JWT_FILE,
@@ -558,6 +562,20 @@ def write_casdoor_image_pin(state_dir: Path, pin: CasdoorImagePin) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / CASDOOR_IMAGE_PIN_FILE
     _write_document(path, pin.to_dict())
+    path.chmod(0o600)
+
+
+def load_image_pins(state_dir: Path) -> ImagePins | None:
+    return _load_optional_document(
+        state_dir / IMAGE_PINS_FILE,
+        ImagePins.from_dict,
+    )
+
+
+def write_image_pins(state_dir: Path, pins: ImagePins) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / IMAGE_PINS_FILE
+    _write_document(path, pins.to_dict())
     path.chmod(0o600)
 
 

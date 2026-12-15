@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -149,6 +149,7 @@ from dokploy_wizard.state import (
     ensure_seaweedfs_generated_secrets,
     load_filex_provisioner,
     load_gitea_provisioner,
+    load_image_pins,
     load_litellm_generated_keys,
     load_seaweedfs_generated_secrets,
     load_state_dir,
@@ -188,8 +189,10 @@ from dokploy_wizard.upgrade import (
     build_upgrade_drift_report,
     capture_upgrade_snapshot,
     confirm_upgrade_apply,
+    notify_pin_adoptions,
     resolve_casdoor_bump_plan,
     resolve_litellm_bump_plan,
+    run_pins_refresh,
 )
 from dokploy_wizard.verification import (
     key_is_sensitive,
@@ -487,7 +490,100 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="path to a file containing the typed 'upgrade' confirmation",
     )
+    upgrade_parser.add_argument(
+        "--refresh-pins",
+        action="store_true",
+        help=(
+            "digest lane (ADR 0032): probe the catalog, record observations, and "
+            "auto-adopt digests that held stable past the quiet period; writes "
+            "state/image-pins.json and, on adoptions, snapshots then converges "
+            "through the normal modify flow"
+        ),
+    )
+    upgrade_parser.add_argument(
+        "--age-days",
+        type=int,
+        default=3,
+        help="quiet period (days) a drifted digest must hold before adoption",
+    )
     upgrade_parser.set_defaults(handler=_handle_upgrade)
+
+    verify_jail_parser = subparsers.add_parser(
+        "verify-jail",
+        help=(
+            "prove the edge ban path live (ADR 0033): bind a TEST-NET source "
+            "address, fire 401-producing requests through the jail, assert the "
+            "ban lands in the jail AND the f2b-traefik jump appears in "
+            "DOCKER-USER, then unban and remove the address. Run on the box"
+        ),
+    )
+    verify_jail_parser.add_argument(
+        "--env-file",
+        type=Path,
+        help="env file used to derive the probe URL from ROOT_DOMAIN when --url is not set",
+    )
+    verify_jail_parser.add_argument(
+        "--url",
+        help="probe target; must answer with 401/403 unauthenticated (default: the LiteLLM /v1 lane)",
+    )
+    verify_jail_parser.set_defaults(handler=_handle_verify_jail)
+
+    security_parser = subparsers.add_parser(
+        "security",
+        help=(
+            "print the cage/telemetry posture as text (ADR 0033): jails and ban "
+            "counts, cert expiries from the ACME store, disk, pending security "
+            "updates, edge log size, pin status, and the report URL. "
+            "Read-only; run on the box"
+        ),
+    )
+    security_parser.add_argument(
+        "--env-file",
+        type=Path,
+        help="optional env file (reserved for display context; posture reads live state)",
+    )
+    security_parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path("/root/dokploy-wizard/state"),
+        help="directory containing wizard state documents (the pin store lives here)",
+    )
+    security_parser.set_defaults(handler=_handle_security)
+
+    snapshot_parser = subparsers.add_parser(
+        "snapshot",
+        help=(
+            "whole-VM snapshot lane (ADR 0034): --now takes one snapshot through "
+            "the configured provider with GFS pruning, --status lists what exists "
+            "and what the next pass would prune, --automatic is the timer verb "
+            "(silent when the lane is off, one alert mail on failure)"
+        ),
+    )
+    snapshot_parser.add_argument(
+        "--env-file",
+        type=Path,
+        required=True,
+        help="env file carrying SNAPSHOT_PROVIDER and the provider credentials",
+    )
+    snapshot_parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path("/root/dokploy-wizard/state"),
+        help="wizard state directory (reserved for pass records)",
+    )
+    verb = snapshot_parser.add_mutually_exclusive_group(required=True)
+    verb.add_argument(
+        "--now", action="store_true", help="run one snapshot pass immediately (requires root)"
+    )
+    verb.add_argument(
+        "--status", action="store_true", help="list snapshots and the pruning plan (read-only)"
+    )
+    verb.add_argument(
+        "--automatic",
+        action="store_true",
+        help="timer mode: no-op when the lane is off, mailed failure otherwise",
+    )
+    snapshot_parser.set_defaults(handler=_handle_snapshot)
 
     return parser
 
@@ -869,6 +965,8 @@ def _handle_upgrade(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             non_interactive=args.non_interactive,
             confirm_file=args.confirm_file,
+            refresh_pins=args.refresh_pins,
+            age_days=args.age_days,
         )
     except (
         OSError,
@@ -889,6 +987,250 @@ def _handle_upgrade(args: argparse.Namespace) -> int:
 
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
+
+
+def _handle_verify_jail(args: argparse.Namespace) -> int:
+    """ADR 0033 live ban proof — on-box, self-cleaning (see host_cage docs)."""
+    from dokploy_wizard.host_cage import prove_traefik_jail
+
+    if os.geteuid() != 0:
+        print("verify-jail must run on the box as root (ip addr + fail2ban-client control)")
+        return 2
+    url = args.url
+    if not url:
+        if not args.env_file:
+            print("pass --url, or --env-file to derive https://litellm.<ROOT_DOMAIN>/v1/chat/completions")
+            return 2
+        values = parse_env_file(args.env_file).values
+        root_domain = (values.get("ROOT_DOMAIN") or "").strip().lower()
+        if not root_domain:
+            print("ROOT_DOMAIN is missing from the env file")
+            return 2
+        subdomain = (
+            (values.get("LITELLM_ADMIN_SUBDOMAIN") or "").strip().lower() or "litellm"
+        )
+        url = f"https://{subdomain}.{root_domain}/v1/chat/completions"
+    proven, receipts = prove_traefik_jail(url=url)
+    for receipt in receipts:
+        print(f"- {receipt}")
+    if proven:
+        print("PASS: the traefik jail banned the proof source and the f2b chain jumped in DOCKER-USER.")
+        return 0
+    print("FAIL: ban path not proven — see receipts above.")
+    return 1
+
+
+def _security_cert_lines(acme_path: str) -> list[str]:
+    import datetime
+
+    lines: list[str] = []
+    try:
+        with open(acme_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return ["  acme store unreadable (no certs yet?)"]
+
+    def visit(node: object, depth: int = 0) -> Iterator[tuple[str, str]]:
+        if depth > 16:
+            return
+        if isinstance(node, dict):
+            domain, after = node.get("domain"), node.get("notAfter")
+            if isinstance(domain, dict) and isinstance(after, str):
+                yield (str(domain.get("main") or "?"), after)
+            else:
+                for value in node.values():
+                    yield from visit(value, depth + 1)
+        elif isinstance(node, list):
+            for value in node:
+                yield from visit(value, depth + 1)
+        elif isinstance(node, str) and '"notAfter"' in node:
+            try:
+                yield from visit(json.loads(node), depth + 1)
+            except ValueError:
+                pass
+
+    limit = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30)
+    for main, after in sorted(set(visit(data))):
+        try:
+            when = datetime.datetime.fromisoformat(after.replace("Z", "+00:00"))
+        except ValueError:
+            lines.append(f"  {main}: unparsable notAfter")
+            continue
+        days = (when - datetime.datetime.now(datetime.timezone.utc)).days
+        flag = "  <-- renewing?" if when < limit else ""
+        lines.append(f"  {main}: expires {when.date().isoformat()} ({days}d){flag}")
+    return lines or ["  (no certificates in the store yet)"]
+
+
+def _security_capture(argv: list[str]) -> str:
+    try:
+        completed = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return "(unavailable)"
+    return (completed.stdout or completed.stderr or "").strip() or "(empty)"
+
+
+def _handle_security(args: argparse.Namespace) -> int:
+    """ADR 0033 zero-extra-UI dashboard: the cage posture as text."""
+    import shutil
+
+    from dokploy_wizard.host_cage import (
+        ALERT_ACME_JSON_PATH,
+        REPORT_HTTPD_PORT,
+        TRAEFIK_ACCESS_LOG_PATH,
+    )
+
+    print("dokploy-wizard security posture (read-only)")
+
+    print("\nfirewall")
+    ufw = _security_capture(["ufw", "status", "numbered"])
+    ufw_lines = ufw.splitlines()
+    for line in ufw_lines[:1] or ["  (unavailable)"]:
+        print(f"  {line}")
+    for line in ufw_lines[1:]:
+        if any(token in line for token in ("ALLOW", "DENY", "LIMIT")):
+            print(f"  {line.strip()}")
+
+    print("\nfail2ban")
+    jails = _security_capture(["fail2ban-client", "status"])
+    active = ""
+    for line in jails.splitlines():
+        if "Jail list" in line:
+            active = line.split(":", 1)[1].strip()
+    if not active:
+        print("  (no jails — is fail2ban running?)")
+    for jail in [name.strip() for name in active.split(",") if name.strip()]:
+        status = _security_capture(["fail2ban-client", "status", jail])
+        current = lifetime = "?"
+        for line in status.splitlines():
+            if "Currently banned" in line:
+                current = line.split(":", 1)[1].strip()
+            elif "Total banned" in line:
+                lifetime = line.split(":", 1)[1].strip()
+        print(f"  jail {jail}: currently-banned={current} lifetime={lifetime}")
+
+    print("\ncertificates (from the ACME store ground truth)")
+    for line in _security_cert_lines(ALERT_ACME_JSON_PATH):
+        print(line)
+
+    print("\nhost")
+    total, _used, free = shutil.disk_usage("/")
+    used_pct = round((total - free) / total * 100) if total else 0
+    print(f"  disk /: {used_pct}% used")
+    updates = _security_capture(["sh", "-c", "LANG=C apt-get -s upgrade 2>/dev/null | awk '/^Inst/' | grep -c security"])
+    print(f"  pending security updates: {updates}")
+    for unit in ("ssh", "fail2ban", "docker", "dokploy-wizard-cage", "dokploy-wizard-report-httpd", "dokploy-wizard-report.timer"):
+        print(f"  unit {unit}: {_security_capture(['systemctl', 'is-active', unit])}")
+
+    print("\nedge log")
+    try:
+        size = os.path.getsize(TRAEFIK_ACCESS_LOG_PATH)
+        print(f"  {TRAEFIK_ACCESS_LOG_PATH}: {size / (1024 * 1024):.1f} MB live")
+    except OSError:
+        print("  access log missing")
+    rotated = _security_capture(
+        ["sh", "-c", f"ls -1 {TRAEFIK_ACCESS_LOG_PATH}.* 2>/dev/null | wc -l"]
+    )
+    print(f"  rotated generations on disk: {rotated}")
+
+    print("\nimage pins")
+    import datetime as _datetime
+
+    try:
+        from dokploy_wizard.image_pins import describe_pins
+        from dokploy_wizard.state.store import load_image_pins
+
+        state_dir = getattr(args, "state_dir", None) or Path(".dokploy-wizard-state")
+        pins = load_image_pins(Path(state_dir))
+        rows = describe_pins(pins, now=_datetime.datetime.now(_datetime.timezone.utc))
+        if not rows:
+            print("  no pins yet (run `upgrade --refresh-pins`; the daily timer adopts after the quiet period)")
+        for name, row in sorted(rows.items()):
+            print("  " + " ".join(f"{key}={value}" for key, value in sorted(row.items())))
+    except ImportError:
+        print("  (pins module unavailable)")
+
+    print("\nreport")
+    tailscale_ip = _security_capture(["tailscale", "ip", "-4"])
+    if tailscale_ip and "(unavailable)" not in tailscale_ip:
+        print(f"  tailnet: http://{tailscale_ip.splitlines()[0]}:{REPORT_HTTPD_PORT}/")
+    print(f"  on-box:  http://127.0.0.1:{REPORT_HTTPD_PORT}/")
+    print("  (page refreshes hourly via dokploy-wizard-report.timer; force: systemctl start dokploy-wizard-report)")
+    return 0
+
+
+def _handle_snapshot(args: argparse.Namespace) -> int:
+    """ADR 0034 operator + timer verb for whole-VM snapshots."""
+    from dokploy_wizard.snapshots import (
+        SnapshotProviderError,
+        install_cntb,
+        plan_pruning,
+        resolve_provider,
+        run_snapshot_pass,
+    )
+
+    values = dict(parse_env_file(args.env_file).values)
+    try:
+        provider = resolve_provider(values)
+    except ValueError as error:
+        print(str(error))
+        return 2
+    if provider is None:
+        detail = (
+            "snapshot lane off: SNAPSHOT_PROVIDER is unset (supported: contabo)"
+            if not (values.get("SNAPSHOT_PROVIDER") or "").strip()
+            else f"snapshot provider misconfigured: {values.get('SNAPSHOT_PROVIDER')}"
+        )
+        print(detail)
+        return 0 if args.automatic else 2
+    if args.status:
+        try:
+            snapshots = provider.list_snapshots()
+        except SnapshotProviderError as error:
+            print(f"provider read failed: {error}")
+            return 1
+        from datetime import UTC, datetime
+
+        plan = plan_pruning(snapshots, now=datetime.now(UTC))
+        print(json.dumps({
+            "count": len(snapshots),
+            "snapshots": [
+                {"id": s.id, "name": s.name, "created_at": s.created_at.isoformat()}
+                for s in snapshots
+            ],
+            "next_pass_would_delete": sorted(s.name or s.id for s in plan.delete),
+        }, indent=2, sort_keys=True))
+        return 0
+    if args.now and os.geteuid() != 0:
+        print("snapshot --now must run as root (the cntb installer writes /usr/local/bin)")
+        return 2
+    installed, receipt = install_cntb()
+    print(f"cntb: {receipt}")
+    if not installed:
+        return 1
+    from datetime import UTC, datetime
+
+    try:
+        pass_receipt = run_snapshot_pass(provider, now=datetime.now(UTC))
+    except SnapshotProviderError as error:
+        print(f"snapshot pass failed: {error}")
+        if args.automatic:
+            _snapshot_failure_alert(str(error))
+        return 1
+    print(json.dumps({
+        "created": pass_receipt.created,
+        "deleted": list(pass_receipt.deleted),
+        "kept": list(pass_receipt.kept),
+        "notes": list(pass_receipt.notes),
+    }, indent=2, sort_keys=True))
+    return 0
+
+
+def _snapshot_failure_alert(detail: str) -> None:
+    """Best-effort ADR 0033 mail; the journal keeps the full failure anyway."""
+    from dokploy_wizard.host_cage import send_alert_notice
+
+    send_alert_notice("[ALERT] dokploy-wizard snapshot pass failed", detail)
 
 
 def _handle_uninstall(args: argparse.Namespace) -> int:
@@ -1305,6 +1647,65 @@ def run_modify_flow(
     )
 
 
+def _apply_pins_refresh(
+    *,
+    report: dict[str, Any],
+    env_file: Path,
+    state_dir: Path,
+    desired_state: DesiredState,
+    raw_env_input: RawEnvInput,
+    registry: ImageRegistry,
+    age_days: int,
+    probe: RuntimeProbe,
+    modify_runner: Callable[..., dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """ADR 0032 apply branch: write the pins document, adopt through modify.
+
+    No typed-confirmation gate here: a quiet-period digest adoption re-runs
+    the convergence engine over content the tag lane already chose and the
+    quiet window already proved stable. The snapshot preserves the rollback,
+    modify re-renders the compose digests, and the alert lane mails the one
+    receipt. (Tag bumps keep the strict gate — they are human decisions.)
+    """
+
+    written = run_pins_refresh(
+        desired_state=desired_state,
+        env_values=dict(raw_env_input.values),
+        state_dir=state_dir,
+        registry=registry,
+        age_days=age_days,
+        check_only=False,
+    )
+    report["pins"] = written
+    report["mode"] = "pins-refresh"
+    adopted = [tuple(row.values()) for row in written["adopted"]]
+    if not adopted:
+        report["detail"] = (
+            "Pins observed and written; nothing crossed the quiet period, "
+            "so no redeploy was needed."
+        )
+        return report
+    report["snapshot"] = capture_upgrade_snapshot(
+        state_dir=state_dir,
+        desired_state=desired_state,
+        probe=probe,
+    )
+    report["modify"] = (modify_runner or run_modify_flow)(
+        env_file=env_file,
+        state_dir=state_dir,
+        dry_run=False,
+        raw_env=raw_env_input,
+        enforce_live_run_contamination_check=True,
+    )
+    report["mail"] = notify_pin_adoptions(adopted)
+    report["detail"] = (
+        f"Adopted {len(adopted)} digest pin(s) through the health-gated apply; "
+        "expect one task restart per affected service (ref string changed, "
+        "quiet-period bytes identical or proven)."
+    )
+    return report
+
+
 def run_upgrade_flow(
     *,
     env_file: Path,
@@ -1316,6 +1717,8 @@ def run_upgrade_flow(
     dry_run: bool = False,
     non_interactive: bool = False,
     confirm_file: Path | None = None,
+    refresh_pins: bool = False,
+    age_days: int = 3,
     raw_env: RawEnvInput | None = None,
     registry: ImageRegistry | None = None,
     probe: RuntimeProbe | None = None,
@@ -1330,6 +1733,11 @@ def run_upgrade_flow(
     desired_state = resolve_desired_state(raw_env_input)
     registry_client = registry or HttpImageRegistry()
     runtime_probe = probe or DockerCliProbe()
+    if refresh_pins and (litellm_tag is not None or casdoor_tag is not None):
+        raise UpgradeError(
+            "One action per invocation: --refresh-pins owns the digest lane, "
+            "--litellm/--casdoor own the tag lane."
+        )
 
     report: dict[str, Any] = {
         "command": "upgrade",
@@ -1346,10 +1754,33 @@ def run_upgrade_flow(
         raise UpgradeError(
             "One upgrade per invocation: pass either --litellm or --casdoor, not both."
         )
-    if check or (litellm_tag is None and casdoor_tag is None):
+    # ADR 0032: every --check observes the pin catalog against an in-memory
+    # copy, so --check stays read-only; the apply branch below re-runs the
+    # same pass with write + adopt semantics.
+    report["pins"] = run_pins_refresh(
+        desired_state=desired_state,
+        env_values=dict(raw_env_input.values),
+        state_dir=state_dir,
+        registry=registry_client,
+        age_days=age_days,
+        check_only=True,
+    )
+    if check or (litellm_tag is None and casdoor_tag is None and not refresh_pins):
         if litellm_tag is not None or casdoor_tag is not None:
             report["detail"] = "Tag bump ignored because --check was requested."
         return report
+    if refresh_pins:
+        return _apply_pins_refresh(
+            report=report,
+            env_file=env_file,
+            state_dir=state_dir,
+            desired_state=desired_state,
+            raw_env_input=raw_env_input,
+            registry=registry_client,
+            age_days=age_days,
+            probe=runtime_probe,
+            modify_runner=modify_runner,
+        )
 
     bumped = "litellm" if litellm_tag is not None else "casdoor"
     flag = f"--{bumped}"
@@ -1729,6 +2160,44 @@ def _lane_probe_projects(
     return rows
 
 
+def _ensure_host_timer_pairs(
+    *, env_file: Path, state_dir: Path, values: Mapping[str, str]
+) -> list[str]:
+    """ADR 0032/0034: install or refresh the quiet-machinery timer pairs.
+
+    The pin-refresh pair always ships (observation is cheap and the adoption
+    is the env-gated half). The snapshot pair ships only when a provider is
+    configured, so an unconfigured box never runs a dead unit. The unit text
+    bakes THIS checkout's src path — on the box that is the bundle the
+    remote helper maintains, exactly like the coder identity timer.
+    """
+    import pathlib as _pathlib
+
+    from dokploy_wizard.host_cage import install_timer_pair, render_pin_refresh_units
+
+    repo_src = _pathlib.Path(__file__).resolve().parents[1]
+    resolved_env = env_file.expanduser().resolve()
+    resolved_state = state_dir.expanduser().resolve()
+    service, timer = render_pin_refresh_units(
+        env_file=str(resolved_env), state_dir=str(resolved_state), repo_src=str(repo_src)
+    )
+    notes, _installed = install_timer_pair(
+        name="dokploy-wizard-pins", service_text=service, timer_text=timer
+    )
+    provider = (values.get("SNAPSHOT_PROVIDER") or "").strip().lower()
+    if provider:
+        from dokploy_wizard.snapshots import render_snapshot_units
+
+        snap_service, snap_timer = render_snapshot_units(
+            env_file=resolved_env, state_dir=resolved_state, repo_src=repo_src
+        )
+        snap_notes, _ = install_timer_pair(
+            name="dokploy-wizard-snapshot", service_text=snap_service, timer_text=snap_timer
+        )
+        notes.extend(snap_notes)
+    return notes
+
+
 def _run_lifecycle_flow(
     *,
     env_file: Path,
@@ -1755,6 +2224,11 @@ def _run_lifecycle_flow(
     existing_state = validate_existing_state(loaded_state)
     raw_env = raw_env or parse_env_file(env_file)
     desired_state = resolve_desired_state(raw_env)
+    # ADR 0032: every compose render in this pass reads digests from the
+    # store on disk; absent store (fresh box) behaves exactly like pre-ADR.
+    from dokploy_wizard.image_pins import set_active_pins
+
+    set_active_pins(load_image_pins(state_dir))
     backend = bootstrap_backend or ShellDokployBootstrapBackend(raw_env)
     ownership_ledger = loaded_state.ownership_ledger or OwnershipLedger(
         format_version=desired_state.format_version,
@@ -1903,6 +2377,14 @@ def _run_lifecycle_flow(
             state_dir=state_dir,
             backend=UbuntuAptHostPrerequisiteBackend(raw_env),
             dry_run=dry_run,
+        )
+    # ADR 0032/0034: the quiet machinery (pin refresh; provider snapshots)
+    # rides every real pass as an idempotent unit-pair install. Dry runs only
+    # report what stands; no systemd writes without a mutation pass.
+    host_timer_notes: list[str] = []
+    if not dry_run and _host_supports_prerequisite_remediation(host_facts):
+        host_timer_notes = _ensure_host_timer_pairs(
+            env_file=env_file, state_dir=state_dir, values=raw_env.values
         )
     preflight_report = _run_preflight_report(
         desired_state=desired_state,
@@ -2182,6 +2664,8 @@ def _run_lifecycle_flow(
         summary["host_cage"] = host_cage_summary
     if host_ssh_summary is not None:
         summary["host_ssh"] = host_ssh_summary
+    if host_timer_notes:
+        summary["host_timers"] = {"notes": host_timer_notes}
     if cloudflare_bootstrap is not None:
         summary["cloudflare_bootstrap"] = cloudflare_bootstrap
     summary["host_swap"] = host_swap_summary

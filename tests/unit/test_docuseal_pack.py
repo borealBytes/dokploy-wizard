@@ -235,7 +235,7 @@ def test_render_docuseal_compose_includes_database_secret_persistent_storage_and
     )
     compose = rendered.compose_file
 
-    assert "image: docuseal/docuseal:latest" in compose
+    assert "image: docuseal/docuseal:3.4.3" in compose
     assert (
         'DATABASE_URL: "${DOCUSEAL_DATABASE_URL:?DOCUSEAL_DATABASE_URL is required}"'
         in compose

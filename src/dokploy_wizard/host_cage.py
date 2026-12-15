@@ -25,13 +25,33 @@ Measured rails baked into the renders (do not 'clean up' without re-measuring):
   before its own ACCEPT rules, and UFW's MANAGE_BUILTINS=never keeps that
   jump across reloads — deb-verified ufw-framework(8)), so the panel keeps
   answering Traefik's path while off-box clients see nothing on :3000.
+
+ADR 0033 widens the cage into a telemetry cage. The access log now carries
+EVERY response (the statusCodes filter came off — the jail's failregex still
+selects only 401/403, so ban semantics are unchanged while GoAccess gets the
+full traffic stream), and size is bounded by logrotate ``maxsize`` instead of
+a content filter: hourly poll, 64 MB cap, 6 rotations, compressed. The log
+file is 0600 (client IPs were world-readable; the tailer is root —
+box-measured: noble's fail2ban unit has no User= and the fail2ban system
+user does not even exist on this box, so the old 0644 "for the tailer"
+posture bought nothing). The DOCKER-USER drop gets an ip6tables twin so the
+v6 half of the cage renders the same posture as the v4 half. The report lane
+is a zero-resident viewer: a oneshot ``goaccess`` timer renders the log to
+static HTML under ``/var/lib/dokploy-wizard/report`` and a foreground
+busybox-httpd serves it on :8124 — loopback and tailnet only (ufw default
+deny never learns 8124, the tailscale0 allow already covers the tailnet).
+The alert lane is edge-triggered mail through the shared-core Postfix relay:
+one mail when posture turns red, one all-clear when it heals, nothing in
+between; an optional daily heartbeat line proves the box alive on request.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
+import time
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
 
 CAGE_CHECK_NAME = "host_cage"
 
@@ -57,6 +77,47 @@ SSHD_BANTIME = "1h"
 EDGE_MAX_RETRY = "20"
 EDGE_FINDTIME = "10m"
 EDGE_BANTIME = "1h"
+# ADR 0033: the unfiltered edge log is bounded by rotation, not by a status
+# filter — hourly poll, one rotation every 64 MB, six generations compressed
+# (worst-case on-disk ~64 MB live + six small gz, far less in practice).
+ACCESS_LOG_MODE = "0600"
+ACCESS_LOG_MAX_SIZE = "64M"
+ACCESS_LOG_ROTATE = 6
+# ADR 0033 report lane: static viewer over the cage's own log. The httpd bind
+# is 0.0.0.0 but ufw never allows :8124, so the public path dies at the
+# default-deny and only loopback + tailscale0 (blanket allow) ever reach it.
+REPORT_STATE_DIR = "/var/lib/dokploy-wizard/report"
+REPORT_HTTPD_PORT = 8124
+REPORT_SERVICE_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-report.service"
+REPORT_TIMER_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-report.timer"
+REPORT_HTTPD_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-report-httpd.service"
+# ADR 0033 alert lane: the script owns edge-trigger state under
+# /var/lib/dokploy-wizard/alerts; cron drives --check every 15 minutes and an
+# optional daily --heartbeat. Mail rides the shared-core Postfix container's
+# own sendmail (measured: no host MTA, the relay container is internal-only,
+# so docker-exec into it rather than opening a host listener).
+ALERT_SCRIPT_PATH = "/usr/local/bin/dokploy-wizard-alert"
+ALERT_CRON_PATH = "/etc/cron.d/dokploy-wizard-alert"
+ALERT_STATE_DIR = "/var/lib/dokploy-wizard/alerts"
+ALERT_ACME_JSON_PATH = "/etc/dokploy/traefik/acme.json"
+# RFC 5737 TEST-NET-2: never routable on the public internet, never a real
+# client IP, so the live ban proof can use it without collateral.
+JAIL_PROOF_SOURCE_IP = "198.51.100.10"
+JAIL_PROOF_REQUESTS = 21
+
+
+@dataclass(frozen=True)
+class AlertConfig:
+    """Render inputs for the alert lane; None means the lane is not asked for.
+
+    ADR 0033: there is no host list to render — the cert probe reads Traefik's
+    own ACME store (ground truth for every certificate the box holds, wildcard
+    included, and it only changes when renewal happens to notice)."""
+
+    email: str
+    sender: str
+    heartbeat: bool = False
+
 
 
 @dataclass(frozen=True)
@@ -135,6 +196,9 @@ def render_fail2ban_jails(*, tailscale_enabled: bool) -> str:
     )
     return (
         "# dokploy-wizard (ADR 0029) jails.\n"
+        "# ADR 0033: the edge access log now carries EVERY response (the\n"
+        "# statusCodes filter moved out of Traefik into the jail's failregex,\n"
+        "# so GoAccess sees traffic while ban semantics stay 401/403-only).\n"
         "[sshd]\n"
         "enabled = true\n"
         "journalmatch = _SYSTEMD_UNIT=ssh.service\n"
@@ -181,17 +245,22 @@ def render_fail2ban_traefik_filter() -> str:
 
 def render_logrotate_traefik() -> str:
     return (
-        "# dokploy-wizard (ADR 0029): fail2ban source for the edge.\n"
-        "# Dokploy's own 'Requests' toggle trims to 1000 entries; this file is\n"
-        "# ours, and Traefik reopens on SIGUSR1 (official log rotation doc).\n"
+        "# dokploy-wizard (ADR 0029 + ADR 0033): fail2ban source for the edge.\n"
+        "# ADR 0033: the accessLog statusCodes filter is gone (GoAccess wants\n"
+        "# the full stream; the jail's failregex still narrows to 401/403), so\n"
+        "# size is bounded here — hourly poll, rotate once the file crosses\n"
+        "# 64 MB, six generations kept compressed. Dokploy's own 'Requests'\n"
+        "# toggle trims to 1000 entries; this file is ours, and Traefik\n"
+        "# reopens on SIGUSR1 (official log rotation doc).\n"
         f"{TRAEFIK_ACCESS_LOG_PATH} {{\n"
-        "    weekly\n"
-        "    rotate 4\n"
+        "    hourly\n"
+        f"    maxsize {ACCESS_LOG_MAX_SIZE}\n"
+        f"    rotate {ACCESS_LOG_ROTATE}\n"
         "    compress\n"
         "    delaycompress\n"
         "    missingok\n"
         "    notifempty\n"
-        "    create 0644 root root\n"
+        f"    create {ACCESS_LOG_MODE} root root\n"
         "    postrotate\n"
         "        for pid in $(docker inspect -f '{{.State.Pid}}' $(docker ps --filter name=dokploy-traefik -q) 2>/dev/null); do\n"
         "            kill -USR1 \"$pid\" 2>/dev/null || true\n"
@@ -204,7 +273,7 @@ def render_logrotate_traefik() -> str:
 def render_docker_user_script() -> str:
     return (
         "#!/bin/sh\n"
-        "# dokploy-wizard (ADR 0029): the raw :3000 drop.\n"
+        "# dokploy-wizard (ADR 0029 + ADR 0033): the raw :3000 drop, both families.\n"
         "# Dokploy publishes the panel host-mode with no loopback option, so\n"
         "# the firewall layer is the only control point. DOCKER-USER is jumped\n"
         "# to before Docker's own ACCEPT rules (moby creates it empty and\n"
@@ -213,21 +282,29 @@ def render_docker_user_script() -> str:
         "# is why the match rides conntrack's original destination port.\n"
         "# Traefik's own path to the panel bypasses the FORWARD chains, so\n"
         "# the panel keeps serving through the edge; only off-box :3000 dies.\n"
+        "# ADR 0033: the v6 twin closes the principle gap — dokploy has no v6\n"
+        "# listener today (measured: :3000 is v4-only), so v6 traffic can only\n"
+        "# reach the panel if a future release dual-stacks it; the rule is\n"
+        "# rendered NOW so that future never has an open DOCKER-USER.\n"
         "set -eu\n"
         "\n"
         "ensure_chain() {\n"
-        "    iptables -n -L DOCKER-USER >/dev/null 2>&1 || iptables -N DOCKER-USER\n"
+        "    \"$1\" -n -L DOCKER-USER >/dev/null 2>&1 || \"$1\" -N DOCKER-USER\n"
         "}\n"
         "\n"
         "drop_raw_panel() {\n"
-        "    iptables -C DOCKER-USER -p tcp -m conntrack --ctorigdstport "
+        "    \"$1\" -C DOCKER-USER -p tcp -m conntrack --ctorigdstport "
         f"{PANEL_RAW_PORT} ! -i lo -j DROP 2>/dev/null \\\n"
-        "        || iptables -A DOCKER-USER -p tcp -m conntrack --ctorigdstport "
+        f"        || \"$1\" -A DOCKER-USER -p tcp -m conntrack --ctorigdstport "
         f"{PANEL_RAW_PORT} ! -i lo -j DROP\n"
         "}\n"
         "\n"
-        "ensure_chain\n"
-        "drop_raw_panel\n"
+        "ensure_chain iptables\n"
+        "drop_raw_panel iptables\n"
+        "if command -v ip6tables >/dev/null 2>&1; then\n"
+        "    ensure_chain ip6tables\n"
+        "    drop_raw_panel ip6tables\n"
+        "fi\n"
     )
 
 
@@ -266,6 +343,305 @@ def render_apt_unattended_local() -> str:
     )
 
 
+# -- ADR 0033: report lane (zero-resident static viewer) ----------------------
+
+
+def render_report_service_unit() -> str:
+    """Oneshot: parse the (now unfiltered) edge access log into one static
+    page. GoAccess runs, exits, and costs nothing until the timer next fires
+    — the whole 'dashboard' is a file, exactly the constraint ADR 0033 set."""
+    return (
+        "# dokploy-wizard (ADR 0033): static traffic/threat report generator.\n"
+        "[Unit]\n"
+        "Description=Dokploy Wizard edge traffic report (GoAccess)\n"
+        "\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"ExecStartPre=/usr/bin/install -d -m 0755 {REPORT_STATE_DIR}\n"
+        f"ExecStartPre=/usr/bin/install -d -m 0700 {REPORT_STATE_DIR}/.goaccess\n"
+        "ExecStart=/usr/bin/goaccess "
+        f"{TRAEFIK_ACCESS_LOG_PATH} --log-format=JSON "
+        f"--db-path={REPORT_STATE_DIR}/.goaccess "
+        f"--output={REPORT_STATE_DIR}/index.html\n"
+        "Nice=10\n"
+        "IOSchedulingClass=idle\n"
+    )
+
+
+def render_report_timer_unit() -> str:
+    """Boot-catchup shape: fire two minutes after boot (a host that slept
+    through hours still gets a fresh page) and one hour after each completed
+    run — freshness within the hour, no wall-clock stampede, no Persistent
+    replay pile-up."""
+    return (
+        "# dokploy-wizard (ADR 0033): regenerate the report hourly-ish.\n"
+        "[Unit]\n"
+        "Description=Dokploy Wizard edge traffic report timer\n"
+        "\n"
+        "[Timer]\n"
+        "OnBootSec=2min\n"
+        "OnUnitInactiveSec=1h\n"
+        "AccuracySec=10min\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+
+
+def render_report_httpd_unit() -> str:
+    """busybox httpd in foreground. It binds 0.0.0.0 on purpose: ufw never
+    learns 8124, so the public path dies at the default-deny while the
+    tailscale0 blanket allow (cage-rendered when tailscale is on) makes the
+    page reachable from the tailnet. ~1 MB RSS, static files only."""
+    return (
+        "# dokploy-wizard (ADR 0033): serve the static report (loopback + tailnet\n"
+        "# only — ufw has no allow for 8124; the tailnet rides the blanket\n"
+        "# tailscale0 allow).\n"
+        "[Unit]\n"
+        "Description=Dokploy Wizard report httpd (busybox)\n"
+        "After=network-online.target\n"
+        "Documentation=man:busybox(1)\n"
+        "\n"
+        "[Service]\n"
+        f"ExecStart=/usr/bin/busybox httpd -f -p {REPORT_HTTPD_PORT} "
+        f"-h {REPORT_STATE_DIR} -u nobody -g nogroup\n"
+        "Restart=on-failure\n"
+        "RestartSec=5s\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+
+
+# -- ADR 0033: alert lane (edge-triggered mail, no monitor box) ---------------
+
+
+_ALERT_SCRIPT_TEMPLATE = """#!/bin/bash
+# dokploy-wizard (ADR 0033): edge-triggered posture mail through the shared-core
+# relay. One mail when posture turns red, one all-clear when it heals, nothing
+# in between. Mail rides `docker exec <postfix> sendmail` — measured: the box
+# has no host MTA and the relay container publishes no host port, and this
+# keeps the alert lane at zero new listeners and zero new packages.
+set -u
+STATE_DIR="__STATE_DIR__"
+ACME_JSON="__ACME_JSON__"
+TO="__EMAIL__"
+FROM="__SENDER__"
+HOSTNAME_LABEL="$(hostname -f 2>/dev/null || hostname)"
+DISK_LIMIT=90
+CERT_WARN_DAYS=30
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE_DIR/lock"
+flock -n 9 || exit 0
+
+red=()
+disk=$(df -P / | awk 'NR==2 {gsub("%","",$5); print $5}')
+if [ "${disk:-0}" -ge "$DISK_LIMIT" ]; then red+=("disk ${disk}% used on /"); fi
+sec=$(LANG=C apt-get -s upgrade 2>/dev/null | awk '/^Inst/' | grep -c security)
+if [ "${sec:-0}" -gt 0 ]; then red+=("security updates pending: ${sec}"); fi
+ufw status 2>/dev/null | grep -q "Status: active" || red+=("ufw inactive (cage down: every port is exposed)")
+systemctl is-active --quiet fail2ban || red+=("fail2ban inactive")
+systemctl is-active --quiet docker || red+=("docker inactive")
+# Cert health reads Traefik's ACME store directly: ground truth for every
+# cert the box holds (wildcards included), with no DNS or TLS round-trip and
+# no dependence on a rendered host list going stale between passes.
+if [ -r "$ACME_JSON" ]; then
+  expiring=$(python3 - "$ACME_JSON" "$CERT_WARN_DAYS" <<'PYEOF'
+import datetime, json, sys
+
+
+def visit(node, depth=0):
+    if depth > 16:
+        return
+    if isinstance(node, dict):
+        domain, after = node.get("domain"), node.get("notAfter")
+        if isinstance(domain, dict) and after:
+            yield domain.get("main") or "?", after
+        else:
+            for value in node.values():
+                yield from visit(value, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            yield from visit(value, depth + 1)
+    elif isinstance(node, str) and '"notAfter"' in node:
+        try:
+            yield from visit(json.loads(node), depth + 1)
+        except ValueError:
+            pass
+
+
+limit = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=int(sys.argv[2]))
+try:
+    data = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    print("acme-store-unreadable")
+    raise SystemExit
+seen = False
+for main, after in sorted(set(visit(data))):
+    seen = True
+    try:
+        when = datetime.datetime.fromisoformat(str(after).replace("Z", "+00:00"))
+    except ValueError:
+        print(f"{main}\\tunparsable-notAfter")
+        continue
+    if when < limit:
+        print(f"{main}\\t{when.date().isoformat()}")
+if not seen:
+    print("acme-store-empty")
+PYEOF
+) || expiring="acme-store-probe-failed"
+  if [ -n "$expiring" ]; then
+    while IFS=$'\\t' read -r host when; do
+      [ -n "$host" ] || continue
+      red+=("tls cert expiring soon (${when}): ${host}")
+    done <<< "$expiring"
+  fi
+fi
+
+send_mail() {
+  local subject="$1" body="$2" cid
+  cid=$(docker ps --format '{{.ID}}' --filter 'label=com.docker.compose.service=postfix' 2>/dev/null | head -n1)
+  if [ -z "$cid" ]; then
+    logger -t dokploy-wizard-alert "no relay container; skipped mail: $subject"
+    return
+  fi
+  { printf 'From: %s\\nTo: %s\\nSubject: %s\\nX-Mailer: dokploy-wizard\\n\\n%s\\n' "$FROM" "$TO" "$subject" "$body" \\
+    | docker exec -i "$cid" /usr/sbin/sendmail -t -i
+  } 2>>"$STATE_DIR/mail.err" || logger -t dokploy-wizard-alert "relay refused mail: $subject"
+}
+
+dump_posture() {
+  printf 'host: %s\\n' "$HOSTNAME_LABEL"
+  printf 'disk: %s%% used on /\\n' "${disk:-?}"
+  printf 'pending security updates: %s\\n' "${sec:-0}"
+  printf 'ufw: %s\\n' "$(ufw status 2>/dev/null | head -n1)"
+  printf 'fail2ban: %s\\n' "$(systemctl is-active fail2ban 2>/dev/null)"
+  printf 'bans now: sshd=%s traefik=%s\\n' \\
+    "$(fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/{gsub(/[ \\t]/,"",$2); print $2}')" \\
+    "$(fail2ban-client status traefik 2>/dev/null | awk -F: '/Currently banned/{gsub(/[ \\t]/,"",$2); print $2}')"
+}
+
+mode="${1:---check}"
+if [ "$mode" = "--send" ]; then
+  # Explicit single-shot notice for sibling lanes (pin adoptions, snapshot
+  # failures). Body arrives on stdin; the subject is argv[2].
+  subject="${2:-dokploy-wizard notice}"
+  body="$(cat)"
+  send_mail "$subject" "$body"
+  exit 0
+fi
+if [ "$mode" = "--heartbeat" ]; then
+  if [ "${#red[@]}" -eq 0 ]; then
+    send_mail "[daily] ${HOSTNAME_LABEL}: green" "heartbeat — $(dump_posture)"
+  else
+    send_mail "[ALERT] ${HOSTNAME_LABEL}: red" "$(printf '%s\\n' "${red[@]}")"
+  fi
+  exit 0
+fi
+
+now="$(printf '%s\\n' "${red[@]:-}" | sed '/^$/d' | sort)"
+prev="$(cat "$STATE_DIR/last-red" 2>/dev/null || true)"
+if [ "$now" != "$prev" ]; then
+  if [ -n "$now" ]; then
+    send_mail "[ALERT] ${HOSTNAME_LABEL}: posture red" "$now"$'\\n'"$(dump_posture)"
+  else
+    send_mail "[ALL CLEAR] ${HOSTNAME_LABEL}: posture green" "$(dump_posture)"
+  fi
+  printf '%s' "$now" > "$STATE_DIR/last-red"
+fi
+"""
+
+
+def render_alert_script(config: AlertConfig) -> str:
+    body = _ALERT_SCRIPT_TEMPLATE
+    body = body.replace("__STATE_DIR__", ALERT_STATE_DIR)
+    body = body.replace("__ACME_JSON__", ALERT_ACME_JSON_PATH)
+    body = body.replace("__EMAIL__", config.email)
+    body = body.replace("__SENDER__", config.sender)
+    return body
+
+
+def render_alert_cron(*, heartbeat: bool) -> str:
+    lines = [
+        "# dokploy-wizard (ADR 0033): posture probe; edge-triggered mail.",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        f"*/15 * * * * root {ALERT_SCRIPT_PATH} --check",
+    ]
+    if heartbeat:
+        lines.append(f"30 6 * * * root {ALERT_SCRIPT_PATH} --heartbeat")
+    return "\n".join(lines) + "\n"
+
+
+# -- ADR 0033: live jail proof ------------------------------------------------
+
+
+def prove_traefik_jail(
+    *,
+    url: str,
+    method: str = "POST",
+    source_ip: str = JAIL_PROOF_SOURCE_IP,
+    requests: int = JAIL_PROOF_REQUESTS,
+    sleeper: Callable[[float], None] = time.sleep,
+    runner: Callable[..., Any] = subprocess.run,
+    poll_limit: int = 24,
+) -> tuple[bool, list[str]]:
+    """Drive the traefik jail end-to-end from the box itself.
+
+    A throwaway RFC 5737 TEST-NET address is bound to the box's default-route
+    interface (loopback and the tailnet are ignoreip'd, so neither can ever
+    produce a ban — the proof must arrive as a stranger). ``requests`` 4xx
+    hits through the public edge put the source in the access log; the jail
+    polls, and the run asserts the ban lands in the jail status AND the
+    f2b-traefik jump appears in DOCKER-USER (first-ban chain creation is what
+    has never been observed live). Unban and address removal always run —
+    the dummy IP is not routable, so even a leak would be cosmetic.
+    Returns (proven, step receipts).
+    """
+    receipts: list[str] = []
+
+    def run(*argv: str) -> Any:
+        return runner(*argv, capture_output=True, text=True, timeout=60, check=False)
+
+    route = run("ip", "route", "get", "1.1.1.1")
+    parts = route.stdout.split()
+    iface = parts[parts.index("dev") + 1] if "dev" in parts[:-1] else ""
+    if not iface:
+        return False, ["could not resolve the default-route interface"]
+    add = run("ip", "addr", "add", f"{source_ip}/32", "dev", iface)
+    if add.returncode != 0:
+        return False, [f"ip addr add failed: {add.stderr.strip() or add.stdout.strip()}"]
+    receipts.append(f"source {source_ip} bound on {iface}")
+    try:
+        for _ in range(requests):
+            run("curl", "-s", "-o", "/dev/null", "--local-ip", source_ip, "-X", method, url)
+        receipts.append(f"fired {requests} {method} requests at {url} from {source_ip}")
+        banned = False
+        for _ in range(poll_limit):
+            status = run("fail2ban-client", "status", "traefik")
+            if source_ip in status.stdout:
+                banned = True
+                break
+            sleeper(10)
+        chains = run("iptables", "-S", "DOCKER-USER")
+        chain_ok = "f2b-traefik" in chains.stdout
+        if banned and chain_ok:
+            receipts.append("ban live in jail + f2b-traefik jump present in DOCKER-USER")
+            proven = True
+        elif banned:
+            receipts.append("ban live in jail, but NO f2b-traefik jump in DOCKER-USER")
+            proven = False
+        else:
+            tail = run("tail", "-n", "3", TRAEFIK_ACCESS_LOG_PATH)
+            receipts.append("no ban within the poll budget; log tail: " + tail.stdout.strip()[-200:])
+            proven = False
+    finally:
+        run("fail2ban-client", "set", "traefik", "unbanip", source_ip)
+        run("ip", "addr", "del", f"{source_ip}/32", "dev", iface)
+        receipts.append("unbanned and source address removed (cleanup complete)")
+    return proven, receipts
+
+
+
 def render_daemon_posture(existing: dict[str, object] | None) -> str:
     """Merge Dokploy's hardening posture into daemon.json — swarm-corrected.
 
@@ -283,24 +659,41 @@ def render_daemon_posture(existing: dict[str, object] | None) -> str:
     return json.dumps(merged, indent=2, sort_keys=True) + "\n"
 
 
-def cage_files(*, tailscale_enabled: bool) -> tuple[CageFile, ...]:
-    return (
+def cage_files(
+    *, tailscale_enabled: bool, alert: AlertConfig | None = None
+) -> tuple[CageFile, ...]:
+    """Every drift-managed cage artifact (ADR 0029 + ADR 0033). The report
+    lane always ships (the cage's log deserves its viewer); the alert lane
+    ships only when an operator mail target is configured."""
+    files = [
         CageFile(FAILO2BAN_DEFAULTS_PATH, "0644", render_fail2ban_defaults()),
         CageFile(FAILO2BAN_JAILS_PATH, "0644", render_fail2ban_jails(tailscale_enabled=tailscale_enabled)),
         CageFile(FAILO2BAN_TRAEFIK_FILTER_PATH, "0644", render_fail2ban_traefik_filter()),
         CageFile(LOGROTATE_TRAEFIK_PATH, "0644", render_logrotate_traefik()),
         CageFile(DOCKER_USER_SCRIPT_PATH, "0755", render_docker_user_script()),
         CageFile(CAGE_SERVICE_UNIT_PATH, "0644", render_cage_service_unit()),
+        CageFile(REPORT_SERVICE_UNIT_PATH, "0644", render_report_service_unit()),
+        CageFile(REPORT_TIMER_UNIT_PATH, "0644", render_report_timer_unit()),
+        CageFile(REPORT_HTTPD_UNIT_PATH, "0644", render_report_httpd_unit()),
         CageFile(APT_AUTO_UPGRADES_PATH, "0644", render_apt_auto_upgrades()),
         CageFile(APT_UNATTENDED_LOCAL_PATH, "0644", render_apt_unattended_local()),
-    )
+    ]
+    if alert is not None:
+        files.extend(
+            [
+                CageFile(ALERT_SCRIPT_PATH, "0755", render_alert_script(alert)),
+                CageFile(ALERT_CRON_PATH, "0644", render_alert_cron(heartbeat=alert.heartbeat)),
+            ]
+        )
+    return tuple(files)
 
 
-def docker_user_drop_rule() -> tuple[str, ...]:
+def docker_user_drop_rule(*, v6: bool = False) -> tuple[str, ...]:
     """The exact rule the script renders, as iptables argv — used by the
-    ready-probe (`iptables -C`) and by the live ban proof."""
+    ready-probe (`iptables -C`) and by the live ban proof. ``v6=True`` swaps
+    the binary (ADR 0033 twin; the rule text is family-agnostic)."""
     return (
-        "iptables",
+        "ip6tables" if v6 else "iptables",
         "-C",
         "DOCKER-USER",
         "-p",
@@ -327,3 +720,120 @@ def assess_host_cage(*, backend: HostCageBackend) -> tuple[Literal["pass", "fail
             "host cage active: ufw enabled, DOCKER-USER panel drop applied, fail2ban jails live.",
         )
     return "fail", "host cage drift: " + "; ".join(drift)
+
+
+# -- ADR 0032: pin-refresh timer (pinned-but-never-stuck heartbeat) -----------
+
+
+PINS_SERVICE_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-pins.service"
+PINS_TIMER_UNIT_PATH = "/etc/systemd/system/dokploy-wizard-pins.timer"
+
+
+def render_pin_refresh_units(
+    *, env_file: str, state_dir: str, repo_src: str
+) -> tuple[str, str]:
+    """Daily observe/adopt pair for digest pins (ADR 0032).
+
+    Same lane philosophy as the coder identity timer: the quiet machinery is
+    a systemd pair on the box, and the CLI verb it invokes is exactly what
+    an operator would run by hand. 24h cadence with boot catchup; the quiet
+    period (days) makes a missed run harmless."""
+    service = (
+        "# dokploy-wizard (ADR 0032): daily digest-pin observe/adopt pass.\n"
+        "[Unit]\n"
+        "Description=Dokploy Wizard image pin refresh\n"
+        f"ConditionPathExists={env_file}\n"
+        "\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"Environment=PYTHONPATH={repo_src}\n"
+        "ExecStart=/usr/bin/python3 -m dokploy_wizard upgrade --refresh-pins "
+        f"--non-interactive --env-file {env_file} --state-dir {state_dir}\n"
+        "Nice=10\n"
+    )
+    timer = (
+        "# dokploy-wizard (ADR 0032): daily pin refresh.\n"
+        "[Unit]\n"
+        "Description=Dokploy Wizard image pin refresh timer\n"
+        "\n"
+        "[Timer]\n"
+        "OnBootSec=30min\n"
+        "OnUnitActiveSec=24h\n"
+        "AccuracySec=10min\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    return service, timer
+
+
+def install_timer_pair(
+    *, name: str, service_text: str, timer_text: str
+) -> tuple[list[str], bool]:
+    """Write + enable a (service, timer) pair idempotently by content.
+
+    Mirrors the coder identity-timer doctrine: unit files are rewritten only
+    when rendered text changed; non-root passes report and keep ownership of
+    files already on disk. Returns (notes, installed_now)."""
+    import os
+    import pathlib
+
+    unit_dir = pathlib.Path("/etc/systemd/system")
+    service_path = unit_dir / f"{name}.service"
+    timer_path = unit_dir / f"{name}.timer"
+    present = service_path.is_file() and timer_path.is_file()
+    if os.geteuid() != 0:
+        skipped = f"{name} timer skipped: not running as root."
+        return ([skipped] if not present else [f"{name} timer owned; refresh needs root."]), present
+    changed = False
+    notes: list[str] = []
+    for path, text in ((service_path, service_text), (timer_path, timer_text)):
+        if path.is_file() and path.read_text(encoding="utf-8") == text:
+            continue
+        path.write_text(text, encoding="utf-8")
+        changed = True
+    if changed or not present:
+        subprocess.run(
+            ["systemctl", "daemon-reload"], check=False, capture_output=True, text=True
+        )
+        completed = subprocess.run(
+            ["systemctl", "enable", "--now", f"{name}.timer"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode != 0:
+            notes.append(
+                f"{name} timer enable failed: {(completed.stderr or '').strip()[:200]}"
+            )
+        else:
+            notes.append(f"{name} timer installed.")
+    else:
+        notes.append(f"{name} timer current.")
+    return notes, True
+
+
+def send_alert_notice(
+    subject: str, body: str, *, script_path: str = ALERT_SCRIPT_PATH
+) -> bool:
+    """One-shot notice through the alert script's --send mode (ADR 0033).
+
+    Sibling lanes (pin adoptions, snapshot failures) use this instead of a
+    second mail implementation; a missing script means the lane was never
+    opted in, which is documented silence, not an error."""
+    import pathlib
+
+    if not pathlib.Path(script_path).is_file():
+        return False
+    try:
+        subprocess.run(
+            [script_path, "--send", subject],
+            input=body,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return True

@@ -43,6 +43,8 @@ def test_fresh_ubuntu_install_bootstraps_docker_before_dokploy_bootstrap(
                 "ca-certificates",
                 "fail2ban",
                 "unattended-upgrades",
+                "goaccess",
+                "busybox-static",
             }
 
         def docker_daemon_reachable(self) -> bool:
@@ -136,6 +138,8 @@ def test_fresh_ubuntu_install_reports_actionable_privilege_failure_during_bootst
                 "ca-certificates",
                 "fail2ban",
                 "unattended-upgrades",
+                "goaccess",
+                "busybox-static",
             }
 
         def docker_daemon_reachable(self) -> bool:

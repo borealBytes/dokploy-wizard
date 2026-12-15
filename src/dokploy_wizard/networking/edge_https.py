@@ -31,9 +31,20 @@ Traefik-NATIVE shape:
   env, control/test-proven on the box). Production posture removes the file.
 * a top-level ``accessLog`` block feeds the cage's traefik jail: JSON to the
   shared dynamic dir (mounted at the SAME path on both sides of the bind —
-  box-measured), filtered to 401/403 so the file stays small (Dokploy's own
-  Requests toggle shares this section key and the wizard's render wins on every
-  pass; an operator toggle is converged back by the next run).
+  box-measured). ADR 0033 took the 401/403 statusCodes filter OUT — the
+  GoAccess report needs the full traffic stream and the jail's failregex
+  already narrows to 401/403 itself, so ban semantics are unchanged; size is
+  bounded by logrotate maxsize instead (host_cage). Dokploy's own Requests
+  toggle shares this section key and the wizard's render wins on every
+  pass; an operator toggle is converged back by the next run.
+* ADR 0033 security headers: the top-level ``headers`` section (Traefik's
+  SYSTEM DEFAULT headers, so every router inherits — the same section-lane
+  Dokploy's UI does not surface) sets HSTS two years + includeSubDomains +
+  preload, nosniff, and a referrer policy. Frame options are deliberately
+  unset: ONLYOFFICE's editor iframe crosses subdomains and DENY/SAMEORIGIN
+  would break the office lane. ``api.insecure`` is forced false — Dokploy
+  ships it true, harmless today only because nothing publishes the dashboard
+  port; the patch makes it harmless by config, not by absence.
 * ``acme.json`` is DISCARDED when it carries certificates issued by the
   other ACME CA than the resolver now points at (the issuer rides the leaf
   DER as the ASCII ``(STAGING)`` CN). Traefik renews only near expiry, so
@@ -253,15 +264,31 @@ def _replace_block(lines: list[str], start: int, end: int, replacement: list[str
 
 
 def _render_access_log_block() -> list[str]:
+    # ADR 0033: every response is logged (GoAccess reads the same file); the
+    # size contract moved to logrotate maxsize, the jail contract to the
+    # failregex. No statusCodes filter here anymore.
     return [
         "accessLog:",
         f"  filePath: {TRAEFIK_ACCESS_LOG_PATH}",
         "  format: json",
-        "  filters:",
-        "    statusCodes:",
-        '      - "401"',
-        '      - "403"',
     ]
+
+
+def _render_headers_block() -> list[str]:
+    """Traefik system-default headers (ADR 0033): inherited by every router
+    on every entrypoint, dynamic or not — one block for the whole edge."""
+    return [
+        "headers:",
+        "  stsSeconds: 63072000",
+        "  stsIncludeSubdomains: true",
+        "  stsPreload: true",
+        "  contentTypeNosniff: true",
+        "  referrerPolicy: strict-origin-when-cross-origin",
+    ]
+
+
+def _render_api_block() -> list[str]:
+    return ["api:", "  insecure: false"]
 
 
 def _render_tls_block() -> list[str]:
@@ -418,6 +445,13 @@ def _ensure_top_level(
 ) -> list[str]:
     bounds = _section_bounds(lines, key)
     if bounds is None:
+        # Flow-style one-liners (`api: {insecure: true}`) are key-equivalent:
+        # appending the block without replacing them would ship a duplicate
+        # YAML key and Traefik would refuse the file.
+        for i, line in enumerate(lines):
+            if line.startswith(f"{key}: ") or line.startswith(f"{key}:\t"):
+                changes.append(f"replaced the one-line {key} section with the wizard posture")
+                return lines[:i] + block + lines[i + 1 :]
         changes.append(change)
         return lines + block
     start, end = bounds
@@ -449,7 +483,21 @@ def ensure_direct_edge_config(
         lines,
         "accessLog",
         _render_access_log_block(),
-        change="added the filtered JSON accessLog (feeds the cage's traefik jail)",
+        change="added the full-traffic JSON accessLog (jail + GoAccess report lane)",
+        changes=changes,
+    )
+    lines = _ensure_top_level(
+        lines,
+        "headers",
+        _render_headers_block(),
+        change="added the system-default security headers (HSTS 2y + nosniff + referrer policy)",
+        changes=changes,
+    )
+    lines = _ensure_top_level(
+        lines,
+        "api",
+        _render_api_block(),
+        change="forced api.insecure false (dashboard reachable only through a real router)",
         changes=changes,
     )
     lines = _ensure_top_level(

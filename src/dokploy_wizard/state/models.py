@@ -1303,3 +1303,221 @@ class OwnershipLedger:
             msg = "Each ownership ledger resource must be an object."
             raise StateValidationError(msg)
         return cls(format_version=format_version, resources=resources)
+
+
+@dataclass(frozen=True)
+class PinObservation:
+    """A registry digest under observation during the ADR 0032 quiet period.
+
+    When the digest a tag currently serves differs from the pinned one, the
+    new digest lands here instead of into the pin: it is adopted only after
+    it has sat unchanged for the quiet window (``image_pins.refresh_pins``
+    carries the ladder and the yank-window rationale). A third digest inside
+    the window resets ``first_seen_at`` and the count — the second digest
+    proved unstable, so its clock restarts, it does not extend.
+    """
+
+    digest: str
+    first_seen_at: str
+    last_seen_at: str
+    seen_count: int
+
+    def __post_init__(self) -> None:
+        if self.digest == "" or self.first_seen_at == "" or self.last_seen_at == "":
+            msg = "Pin observation digest, first_seen_at, and last_seen_at are required."
+            raise StateValidationError(msg)
+        if self.seen_count < 1:
+            msg = "Pin observation seen_count must be a positive integer."
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "digest": self.digest,
+            "first_seen_at": self.first_seen_at,
+            "last_seen_at": self.last_seen_at,
+            "seen_count": self.seen_count,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> PinObservation:
+        return cls(
+            digest=_require_string(payload, "digest"),
+            first_seen_at=_require_string(payload, "first_seen_at"),
+            last_seen_at=_require_string(payload, "last_seen_at"),
+            seen_count=_require_int(payload, "seen_count"),
+        )
+
+
+@dataclass(frozen=True)
+class PinStatus:
+    """Last registry-probe verdict for one ADR 0032 catalog target.
+
+    ``registry_digest`` is what the tag serves right now ("" when the probe
+    answered nothing); ``error`` is "" on a healthy probe, else the reason
+    this pass changed nothing (registry-unreachable / no-digest-source).
+    """
+
+    registry_digest: str
+    checked_at: str
+    error: str
+
+    def __post_init__(self) -> None:
+        if self.checked_at == "":
+            msg = "Pin status checked_at must be a non-empty string."
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "registry_digest": self.registry_digest,
+            "checked_at": self.checked_at,
+            "error": self.error,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> PinStatus:
+        return cls(
+            registry_digest=_require_optional_string(payload, "registry_digest") or "",
+            checked_at=_require_string(payload, "checked_at"),
+            error=_require_optional_string(payload, "error") or "",
+        )
+
+
+@dataclass(frozen=True)
+class ImagePinEntry:
+    """The digest the wizard renders for one ``image:tag`` (ADR 0032).
+
+    The engine's compose lane emits ``image:tag@digest`` whenever an entry
+    exists whose image and tag match the rendered reference; the digest
+    records content, not hope — whatever bytes it names, that is what the
+    box pulled and the stack ran.
+    """
+
+    image: str
+    tag: str
+    digest: str
+    pinned_at: str
+
+    def __post_init__(self) -> None:
+        if self.image == "" or self.tag == "" or self.digest == "" or self.pinned_at == "":
+            msg = "Image pin entry image, tag, digest, and pinned_at must be non-empty strings."
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "image": self.image,
+            "tag": self.tag,
+            "digest": self.digest,
+            "pinned_at": self.pinned_at,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ImagePinEntry:
+        return cls(
+            image=_require_string(payload, "image"),
+            tag=_require_string(payload, "tag"),
+            digest=_require_string(payload, "digest"),
+            pinned_at=_require_string(payload, "pinned_at"),
+        )
+
+
+def _require_pin_entry_map(payload: dict[str, Any], key: str) -> dict[str, ImagePinEntry]:
+    value = payload.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        msg = f"Expected object for '{key}'."
+        raise StateValidationError(msg)
+    normalized: dict[str, ImagePinEntry] = {}
+    for map_key, map_value in value.items():
+        if not isinstance(map_key, str) or map_key == "":
+            msg = f"Expected non-empty string keys in '{key}'."
+            raise StateValidationError(msg)
+        if not isinstance(map_value, dict):
+            msg = f"Expected object values in '{key}'."
+            raise StateValidationError(msg)
+        normalized[map_key] = ImagePinEntry.from_dict(map_value)
+    return normalized
+
+
+def _require_pin_observation_map(payload: dict[str, Any], key: str) -> dict[str, PinObservation]:
+    value = payload.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        msg = f"Expected object for '{key}'."
+        raise StateValidationError(msg)
+    normalized: dict[str, PinObservation] = {}
+    for map_key, map_value in value.items():
+        if not isinstance(map_key, str) or map_key == "":
+            msg = f"Expected non-empty string keys in '{key}'."
+            raise StateValidationError(msg)
+        if not isinstance(map_value, dict):
+            msg = f"Expected object values in '{key}'."
+            raise StateValidationError(msg)
+        normalized[map_key] = PinObservation.from_dict(map_value)
+    return normalized
+
+
+def _require_pin_status_map(payload: dict[str, Any], key: str) -> dict[str, PinStatus]:
+    value = payload.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        msg = f"Expected object for '{key}'."
+        raise StateValidationError(msg)
+    normalized: dict[str, PinStatus] = {}
+    for map_key, map_value in value.items():
+        if not isinstance(map_key, str) or map_key == "":
+            msg = f"Expected non-empty string keys in '{key}'."
+            raise StateValidationError(msg)
+        if not isinstance(map_value, dict):
+            msg = f"Expected object values in '{key}'."
+            raise StateValidationError(msg)
+        normalized[map_key] = PinStatus.from_dict(map_value)
+    return normalized
+
+
+@dataclass(frozen=True)
+class ImagePins:
+    """The ADR 0032 supply-chain document (``image-pins.json``).
+
+    Sibling of the operator-approved ``LiteLLMImagePin`` tag lane, but this
+    one is automatic and covers every catalog image: ``pins`` records the
+    digest each ``image:tag`` renders with, ``observations`` holds the drift
+    candidates waiting out the quiet window, and ``status`` carries each
+    target's last registry-probe verdict. Every section is optional on load
+    — a hand-seeded document missing one reads as empty.
+    """
+
+    format_version: int
+    pins: dict[str, ImagePinEntry] = field(default_factory=dict)
+    observations: dict[str, PinObservation] = field(default_factory=dict)
+    status: dict[str, PinStatus] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.format_version != STATE_FORMAT_VERSION:
+            msg = (
+                f"Unsupported format_version {self.format_version}; "
+                f"expected {STATE_FORMAT_VERSION}."
+            )
+            raise StateValidationError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "format_version": self.format_version,
+            "pins": {name: entry.to_dict() for name, entry in sorted(self.pins.items())},
+            "observations": {
+                name: observation.to_dict()
+                for name, observation in sorted(self.observations.items())
+            },
+            "status": {name: status.to_dict() for name, status in sorted(self.status.items())},
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ImagePins:
+        return cls(
+            format_version=_require_format_version(payload),
+            pins=_require_pin_entry_map(payload, "pins"),
+            observations=_require_pin_observation_map(payload, "observations"),
+            status=_require_pin_status_map(payload, "status"),
+        )

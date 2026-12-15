@@ -32,6 +32,7 @@ from dokploy_wizard.dokploy.compose_noop import (
     persist_compose_artifact_hash,
 )
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.image_pins import active_pinned_ref, split_repo_tag
 from dokploy_wizard.packs.docuseal import (
     DocuSealBootstrapState,
     DocuSealError,
@@ -40,7 +41,9 @@ from dokploy_wizard.packs.docuseal import (
 from dokploy_wizard.verification import ServiceVerificationResult
 
 _DEFAULT_SHARED_SERVICE_PASSWORD = "change-me"
-_DEFAULT_DOCUSEAL_IMAGE = "docuseal/docuseal:latest"
+# ADR 0032: no floating tags. The :latest the box actually ran was
+# digest-matched to 3.4.3 at pin time (Dec 15, reference box).
+_DEFAULT_DOCUSEAL_IMAGE = "docuseal/docuseal:3.4.3"
 _DEFAULT_DOCUSEAL_PORT = "3000"
 _DEFAULT_DOCUSEAL_DATA_ROOT = "/data/docuseal"
 _DEFAULT_DOCUSEAL_ACCOUNT_NAME = "Dokploy Wizard"
@@ -547,7 +550,7 @@ def _render_compose_file(
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
-        f"    image: {_DEFAULT_DOCUSEAL_IMAGE}\n"
+        f"    image: {active_pinned_ref('docuseal', *split_repo_tag(_DEFAULT_DOCUSEAL_IMAGE))}\n"
         "    restart: unless-stopped\n"
         f"    working_dir: {_DEFAULT_DOCUSEAL_DATA_ROOT}\n"
         "    environment:\n"

@@ -101,7 +101,11 @@ def test_cutover_from_measured_file_strips_trust_and_redirects() -> None:
     assert "http3:" in patched
     assert "advertisedPort: 443" in patched
     # Unrelated sections ride through verbatim.
-    assert "insecure: true" in patched
+    # ADR 0033: the api section no longer rides through — the wizard converges
+    # Dokploy's shipped `insecure: true` to false (harmless by config, not
+    # by absence of a publish).
+    assert "insecure: false" in patched
+    assert "insecure: true" not in patched
     assert "network: dokploy-network" in patched
 
 
@@ -125,9 +129,23 @@ def test_tls_floor_and_access_log_lanes() -> None:
     assert "options: wizard-tls" in patched
     assert "      minVersion: VersionTLS12" in patched
     assert "  filePath: /etc/dokploy/traefik/dynamic/wizard-access.log" in patched
-    assert '  - "401"' in patched
-    assert '  - "403"' in patched
     assert "  format: json" in patched
+    # ADR 0033: the statusCodes filter is GONE — the log carries every
+    # response (jail narrowing lives in the failregex; size in logrotate).
+    assert "statusCodes" not in patched
+    assert "filters:" not in patched
+    # ADR 0033 security-header + API lanes.
+    assert "headers:" in patched
+    assert "  stsSeconds: 63072000" in patched
+    assert "  stsIncludeSubdomains: true" in patched
+    assert "  stsPreload: true" in patched
+    assert "  contentTypeNosniff: true" in patched
+    assert "  referrerPolicy: strict-origin-when-cross-origin" in patched
+    # Deliberately unset: the ONLYOFFICE editor iframe crosses subdomains.
+    assert "frameDeny" not in patched
+    assert "  stsSeconds" in patched
+    assert "api:" in patched
+    assert "  insecure: false" in patched
 
 
 def test_staging_ca_flag_adds_then_convergence_removes_it() -> None:

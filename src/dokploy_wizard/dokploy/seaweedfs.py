@@ -24,6 +24,7 @@ from dokploy_wizard.dokploy.compose_noop import (
     persist_compose_artifact_hash_if_checkpoint_present,
 )
 from dokploy_wizard.dokploy.env_spec import DokployEnvSpec, DokployEnvVar, RenderedCompose
+from dokploy_wizard.image_pins import active_pinned_ref
 from dokploy_wizard.packs.seaweedfs import SeaweedFsError, SeaweedFsResourceRecord
 from dokploy_wizard.verification import ServiceVerificationResult, make_verification_result
 
@@ -399,7 +400,10 @@ def _render_compose_file(
     compose_file = (
         "services:\n"
         f"  {service_name}:\n"
-        "    image: chrislusf/seaweedfs:latest\n"
+        # ADR 0032: the floating :latest this lane shipped was digest-matched
+        # to 4.57 at pin time (Dec 15, reference box) — the data plane earns
+        # the pin first.
+        f"    image: {active_pinned_ref('seaweedfs', 'chrislusf/seaweedfs', '4.57')}\n"
         "    restart: unless-stopped\n"
         "    command: ['server', '-dir=/data', '-s3', '-ip.bind=0.0.0.0']\n"
         "    environment:\n"
