@@ -5,13 +5,151 @@ what the box becomes, and how to recover. The README carries the pitch; the
 per-app behavior lives in the [tour](TOUR.md); the past lives in
 [HISTORY.md](HISTORY.md).
 
+## The easy path
+
+```mermaid
+flowchart TD
+    A["Fresh Ubuntu 24.04 box"] --> B{"Which Cloudflare lane?"}
+    B -- "I have a token" --> C["CLOUDFLARE_API_TOKEN in the env file"]
+    B -- "mint it for me" --> D["CLOUDFLARE_BOOTSTRAP=1<br/>consent once in the browser<br/>(pairing screen below)"]
+    C --> E{"Contabo VPS?"}
+    D --> E
+    E -- "yes" --> F["+ Client ID/Secret and a second (sub-user)<br/>account: five CONTABO_* keys<br/>→ automated whole-VM snapshots"]
+    E -- "other VPS / local" --> G["snapshot lane stays dark<br/>(Contabo driver today; more planned)"]
+    F --> H["./bin/dokploy-wizard-remote proof …"]
+    G --> H
+    H --> I["stack live; SSH key-only;<br/>deploy key beside the env file"]
+```
+
+1. Get a **fresh Ubuntu 24.04 VPS** (the [provider table](#provider-lanes-contabo-other-vps-or-local) below) and put your **Cloudflare-managed domain**'s zone in place — create no records yourself; the wizard does all of it.
+2. Pick the **Cloudflare lane**: hand-made API token, or `CLOUDFLARE_BOOTSTRAP=1` and click through the pairing screen once (see [The Cloudflare lane](#the-cloudflare-lane)).
+3. If the box is a **Contabo** VPS, spend five minutes on the [second account](#contabo-the-second-account-automated-snapshots) — it is the identity the nightly snapshot timer uses (ADR 0034). Skip it on other providers; the lane simply stays dark.
+4. Seed the env file from the [checklist](#required-for-a-non-interactive-install) (`cp .install.env.example .install.env && chmod 0600 .install.env`).
+5. Run the proof command once:
+
+   ```bash
+   ./bin/dokploy-wizard-remote proof --host <ip> --password '<pw>' --env-file ./.install.env
+   ```
+
+   Ten to twenty minutes on a cold box (image pulls dominate) — never kill it on a short timeout. Afterwards the box is key-only SSH and every later pass runs passwordless from the deploy key saved beside your env file.
+
+Day-to-day you only need [`modify`](#day-2) (convergence-first; an unchanged box answers `noop` in seconds) and [`inspect-state`](#day-2).
+
+## Provider lanes: Contabo, other VPS, or local
+
+Everything except one lane is provider-neutral: the box owns its own TLS
+(Traefik mints ACME certs; Cloudflare is DNS-only — ADR 0029), the host cage,
+swap, alert mail, and the report lane are the same on any box. The one
+provider-shaped lane is **whole-VM snapshots** (ADR 0034):
+
+| | **Contabo VPS** | **Other VPS provider** | **Local box / VM** |
+|---|---|---|---|
+| Install, packs, day-2 lifecycle | ✓ | ✓ | ✓ (Ubuntu 24.04; the cage/SSH lanes may be excessive on a LAN-only box — `HOST_CAGE_DISABLE=true`) |
+| Whole-VM snapshots | **automated**: the `dokploy-wizard-snapshot` timer takes the provider's free manual slots daily, GFS-adaptive to your plan's cap; failures alert by mail | **manual today** — take provider images yourself; the lane is provider-swappable by design (protocol + factory in `snapshots/base.py`) and further drivers are planned | your host's own snapshots (the wizard neither drives nor needs them) |
+| Extra credentials to seed | five `CONTABO_*` keys incl. a [second account](#contabo-the-second-account-automated-snapshots) | none | none |
+| Rollback story | `snapshot --status` roster → provider rollback to any retained slot | provider panel | host tooling |
+
+The snapshot lane **defaults ON the moment the five `CONTABO_*` keys exist**
+(provider inferred — no provider-name key to remember);
+`SNAPSHOT_AUTO_BACKUP=false` is the brake, and `SNAPSHOT_MAX_SLOTS` pins the
+plan's slot cap by hand if you ever want to override what the lane learned
+from the API (cheap plans ship 1–3 slots; the lane learns your exact number
+from the first quota answer it hears).
+
+### Contabo: the second account (automated snapshots)
+
+The 2026 Contabo console gives an API **client** (Client ID + Secret) but no
+MFA-safe API password for your primary login — the legacy per-account
+API-password entry is gone, and the service-account grant is rejected for
+these clients. The MFA-safe lane, measured end to end on the reference box:
+a **sub-user** that only the wizard ever uses. Your primary account keeps
+doing human things; the sub-user is the machine identity. One-time setup:
+
+1. Panel → **Access & Security**: copy the **Client ID**; create (or copy) a
+   **Client Secret**. → `CONTABO_API_CLIENT_ID`, `CONTABO_API_CLIENT_SECRET`
+2. Panel → **Users → Create user**: role **Full access**, **"Force User To
+   Setup 2FA" OFF** (the password grant cannot dance through a prompt),
+   invoice mail off. (The restricted-permissions branch offers no
+   endpoint-scoped role today; tightening via Contabo Roles is a known
+   follow-up.)
+3. Verify the sub-user's email, sign in once, and set its password.
+4. → `CONTABO_API_USERNAME` = the sub-user's address, `CONTABO_API_PASSWORD`
+   = its password, and `CONTABO_INSTANCE_ID` = the server's numeric id (the
+   panel URL shows it; the VPS-management page URL carries it).
+
+What it is and is not: the sub-user only authenticates snapshot calls (list /
+create / delete on your own instance). Deleting the sub-user or leaving the
+keys out pauses **snapshots only** — the stack never notices. Nothing else
+in the wizard logs into the Contabo panel, and the password lives only in
+your env file (`0600`) and the box's copy of it.
+
+### The Cloudflare lane
+
+Two ways in, both first-class:
+
+- **Hand-made token**: My Profile → API Tokens → Create, Zone → Zone → Read
+  + Zone → DNS → Edit, scoped to your zone. `CLOUDFLARE_ACCOUNT_ID` and
+  `CLOUDFLARE_ZONE_ID` are **not needed** — both are resolved from the zone
+  payload the token reads (ADR 0029 addendum).
+- **Tokenless bootstrap** (`CLOUDFLARE_BOOTSTRAP=1`): the installer runs the
+  official `cf` CLI device flow and prints a one-time code and URL. Open
+  <https://dash.cloudflare.com/oauth2/device/verify> and pair:
+
+  ![Cloudflare device pairing screen](../screenshots/cloudflare/cf-device-pairing.png)
+
+  Paste the code from your terminal, Continue, sign in, and the consent card
+  lists exactly the rights the installer asks for — `Zone: Read`,
+  `User: Read`, and the one that matters: under **Sensitive scopes**, the
+  **API Tokens Write** checkbox. **Leave that single checkbox ticked**
+  (measured, ADR 0029 B5: the wizard mints its working zone token through
+  this right — uncheck it and the mint 403s and the pass stops with that
+  answer). Consent is once; the minted `{stack}-wizard` token lands in the
+  state dir at `0600`, is verified every pass (rotate-on-stale), outranks
+  any env token, and uninstall revokes it.
+
+#### What the wizard does to your zone (and when it tears down)
+
+The wizard reconciles **only its own managed set** — the A records for the
+hostnames of your enabled packs, the `*.<root>` wildcard (optional), and the
+mail TXT trio. Everything else in the zone is foreign and stays untouched:
+
+| Zone state at install | What happens |
+|---|---|
+| Subdomains unrelated to the wizard (`shop.example.com`, `mail.example.com`, MX you wrote by hand…) | **Never read, never written.** The managed set names them not; they keep resolving wherever they point |
+| A record already at a *wizard* hostname, same shape (unproxied grey A → box IP) | **Adopted** into the ownership ledger, then maintained — no delete/recreate churn |
+| Tunnel CNAME (orange cloud / proxy) at a *wizard* hostname | **Retargeted** to the grey A — the ADR 0029 direct-ingress cutover, record by record |
+| A *foreign-kind* record (MX, AAAA, proxied CNAME to elsewhere…) at a *wizard* hostname | **Hard error** — the wizard refuses to overwrite an unowned name; move or delete that record and rerun |
+| Existing `*.root` wildcard with other content | The wildcard is an **optional** spec: the pass notes the skip and proceeds; explicit wizard hostnames still get their own A records and win over the wildcard (DNS matches the most specific name) |
+
+Heads-ups before pointing the wizard at a domain that is already in service:
+
+- **Grey, not orange.** Wizard hostnames are unproxied A records on the box
+  IP; TLS is the box's own (Traefik + ACME). If a hostname you gave the
+  wizard previously served traffic behind the Cloudflare proxy, going grey
+  changes its fingerprint (no more CF edge features on those names).
+- **Email on the same zone is safe.** The mail trio is wizard-shaped TXT at
+  the names the wizard claims; your own SPF/DMARC/verification records for
+  other services are never read, and a foreign TXT at a name the wizard
+  wants raises the plan rather than being overwritten.
+- **DNSSEC / custom nameservers / zero-downtime:** none of it is touched;
+  the wizard's first pass can make previously-unused names live, so if you
+  had a parked record like `gitea.example.com` waiting for another plan,
+  expect it to answer with the wizard's Gitea after install.
+- **Teardown is ledger-bounded (ADR 0006).** `uninstall` deletes exactly the
+  records, token, and pack resources the wizard created or adopted — listed
+  in `state/ownership-ledger.json` and dumpable with `inspect-state`. Your
+  other zone records, and any subdomain that belonged to something else,
+  survive a `--destroy-data` run untouched. (Ad-hoc resources you create by
+  hand through the CLI outside the wizard are *invisible* to the ledger and
+  survive teardown too — that is the same rule pointing at you.)
+
 ## Prerequisites
 
 | What | Detail |
 |---|---|
 | A fresh Ubuntu 24.04 VPS | This is a fresh-host workflow, not a migration framework; test on a disposable box before anything you care about |
 | Root SSH to it, ports 22/80/443 reachable | :80 must answer from anywhere — ACME HTTP-01 mints the box's own TLS, and the cage verifies its panel rule by iptables probe plus a live ban proof; :3000 must be free — the Dokploy bootstrap health check holds it |
-| One Cloudflare zone, its API token in hand | Cloudflare is DNS-only here: every wizard hostname is an unproxied grey A on the box's IPv4 (ADR 0029). Zone DNS Edit is all a converged box needs — or ship no token at all and let the cf-CLI device flow mint one (below) |
+| One Cloudflare zone for your root domain | Cloudflare is DNS-only here: every wizard hostname is an unproxied grey A on the box's IPv4 (ADR 0029). Bring an API token (Zone Read + DNS Edit) or ship none and let the cf-CLI device flow mint one — see [The Cloudflare lane](#the-cloudflare-lane) for the pairing screen and the one checkbox to leave ticked |
 | The repo on the operator machine | The remote helper needs `paramiko` (a declared dependency). Where the system interpreter lacks it, run the shim through the project venv: `uv run ./bin/dokploy-wizard-remote …` |
 | Optional: a Tailscale auth key | Only for the admin host-access lane (`ENABLE_TAILSCALE`, below); the headscale pack manages its own OIDC client end to end and needs nothing from you |
 | Optional: AI provider keys | At least one of OpenRouter / OpenCode Go / NVIDIA / a private OpenAI-compatible endpoint turns LiteLLM from idle machinery into a live gateway |
@@ -53,7 +191,7 @@ planned even with no mail pack.
 | `HOST_SWAP_PERCENT` / `HOST_SWAP_MAX_GB` | OOM insurance (ADR 0028): every real pass converges `/swapfile` to a percent of RAM — 50% default, 16 GB cap, grow-only, `0` disables |
 | `WIZARD_ALERT_EMAIL` | Enables the alert lane (ADR 0033): edge-triggered `[ALERT]` / `[ALL CLEAR]` mail on disk ≥90%, pending SECURITY updates, firewall/jail/docker down, or certs <30d from expiry (read from `acme.json`, not DNS). `WIZARD_ALERT_FROM` overrides the sender — it defaults to the relay's own `CASDOOR_SMTP_FROM_ADDRESS` so the relay never rejects the message; `WIZARD_ALERT_HEARTBEAT=true` adds the daily one-line posture dump |
 | `IMAGE_PIN_AUTO_ADOPT=false` | Digest pins keep observing, never adopt (ADR 0032): quiet-period auto-adoption of drifted digests (default 3 quiet days) is the behavior this brakes; `upgrade --refresh-pins --age-days N` tunes the window per run |
-| `CONTABO_API_CLIENT_ID` / `CONTABO_API_CLIENT_SECRET` / `CONTABO_API_USERNAME` / `CONTABO_API_PASSWORD` / `CONTABO_INSTANCE_ID` | Whole-VM snapshots (ADR 0034): the box schedules the provider's **free manual snapshot slots** (count is plan-dependent — the panel shows yours). Credential shape (measured on the 2026 new panel): the account Client ID + Client Secret (Access & Security page) **plus a dedicated sub-user** (Users → Create user → Full access, 2FA *not* forced, invoice mail off, verify its email, set its password at first login) — `CONTABO_API_USERNAME` is the sub-user's address. The legacy per-account API-password entry is gone (the page's Send-link is a login reset) and the IAM client rejects client_credentials, so the sub-user is the only MFA-safe lane; the wizard passes the five values to `cntb` via `CNTB_OAUTH2-*` env (viper upper-cases the flag names and keeps the dashes), never argv; the lane DEFAULTS ON when the five keys exist (provider inferred; `SNAPSHOT_AUTO_BACKUP=false` opts out, `SNAPSHOT_PROVIDER` pins a name explicitly, `SNAPSHOT_MAX_SLOTS` pins the quota by hand) |
+| `CONTABO_API_CLIENT_ID` / `CONTABO_API_CLIENT_SECRET` / `CONTABO_API_USERNAME` / `CONTABO_API_PASSWORD` / `CONTABO_INSTANCE_ID` | Whole-VM snapshots (ADR 0034) — **Contabo only today**; panel walkthrough in [Contabo: the second account](#contabo-the-second-account-automated-snapshots). Credential shape (measured on the 2026 new panel): the account Client ID + Client Secret (Access & Security page) **plus a dedicated sub-user** (Users → Create user → Full access, 2FA *not* forced, invoice mail off, verify its email, set its password at first login) — `CONTABO_API_USERNAME` is the sub-user's address. The legacy per-account API-password entry is gone (the page's Send-link is a login reset) and the IAM client rejects client_credentials, so the sub-user is the only MFA-safe lane; the wizard passes the five values to `cntb` via `CNTB_OAUTH2-*` env (viper upper-cases the flag names and keeps the dashes), never argv; the lane DEFAULTS ON when the five keys exist (provider inferred; `SNAPSHOT_AUTO_BACKUP=false` opts out, `SNAPSHOT_PROVIDER` pins a name explicitly, `SNAPSHOT_MAX_SLOTS` pins the quota by hand) |
 | `*_SUBDOMAIN` (e.g. `ONLYOFFICE_SUBDOMAIN`, default `office`) | Per-pack hostname overrides |
 | `DOCKER_USERNAME` / `DOCKER_PAT` | Private-image mirrors |
 | `WORKSPACE_SUDO_PASSWORD`, `FILEX_SHARED_FOLDERS`, `HERMES_*` | Workspace convenience, shared-drive seeds, Hermes knobs |

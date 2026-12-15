@@ -86,13 +86,19 @@ service, runs `inspect-state`, and collects state and logs locally:
 ```
 
 A non-interactive install is fully described by a handful of keys —
-`ROOT_DOMAIN`, `VPS_HOST`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`
-(or `CLOUDFLARE_BOOTSTRAP=1` to let the cf-CLI device flow mint the zone
-token), `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD`, and `PACKS`. The
-Casdoor door is default ON; everything else is optional, defaulted, or
+`ROOT_DOMAIN`, `VPS_HOST`, `CLOUDFLARE_API_TOKEN` (account and zone IDs are
+auto-resolved from the zone payload; or `CLOUDFLARE_BOOTSTRAP=1` to let the
+cf-CLI device flow mint the zone token — one browser consent, one checkbox to
+leave ticked), `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD`, and `PACKS`.
+The Casdoor door is default ON; everything else is optional, defaulted, or
 wizard-generated (always state-backed at 0600, never written back to your env
-file). Full seeding table, both deploy paths, and the first-login SSH
-mechanics: [docs/deployment.md](docs/deployment.md).
+file). On a **Contabo** VPS, five more keys — the API client pair plus a
+dedicated [second (sub-user) account](docs/deployment.md#contabo-the-second-account-automated-snapshots) —
+turn on automated whole-VM snapshots (ADR 0034); other providers keep manual
+provider images today, and the lane is provider-swappable by design. Full
+seeding table, the five-step easy path, both Cloudflare lanes, the zone-collision
+rules, and the first-login SSH mechanics:
+[docs/deployment.md](docs/deployment.md).
 
 ## Where you sign in
 

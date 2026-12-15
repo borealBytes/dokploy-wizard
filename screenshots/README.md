@@ -3,7 +3,10 @@
 Every README gallery image is captured by this studio, from the **live box**,
 and redacted **deterministically** — no hand-drawn boxes in an editor, no
 unrepeatable manual flow. `make all` against a freshly proven box reproduces
-the whole gallery byte-comparable modulo page churn.
+the whole gallery byte-comparable modulo page churn. The single exception is
+`cloudflare/`: those shots show vendor screens (the cf-CLI device pairing
+page) that no box hosts, captured headlessly against the public URL — no
+session, hence nothing to redact.
 
 ## How it works
 
