@@ -607,6 +607,43 @@ def render_alert_cron(*, heartbeat: bool) -> str:
 # -- ADR 0033: live jail proof ------------------------------------------------
 
 
+def _post_from_source(url: str, source_ip: str) -> int:
+    """One POST bound to ``source_ip``; returns the response status.
+
+    http.client rather than curl: Ubuntu's curl 8.5 build ships WITHOUT
+    --local-ip/--local-address (box-measured: the options are rejected at
+    usage), so a curl-bound proof traffic can silently never leave the box.
+    The stdlib connection takes ``source_address`` directly, verifies the
+    edge's real certificate along the way, and hands back the status code
+    the jail is supposed to count.
+    """
+    import http.client
+    import ssl
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    context = ssl.create_default_context()
+    conn = http.client.HTTPSConnection(
+        parsed.hostname or "",
+        port=parsed.port or 443,
+        timeout=10,
+        source_address=(source_ip, 0),
+        context=context,
+    )
+    try:
+        conn.request(
+            "POST",
+            parsed.path or "/",
+            body=b"{}",
+            headers={"Host": parsed.netloc, "Content-Type": "application/json"},
+        )
+        response = conn.getresponse()
+        response.read()
+        return int(response.status)
+    finally:
+        conn.close()
+
+
 def prove_traefik_jail(
     *,
     url: str,
@@ -615,6 +652,7 @@ def prove_traefik_jail(
     requests: int = JAIL_PROOF_REQUESTS,
     sleeper: Callable[[float], None] = time.sleep,
     runner: Callable[..., Any] = subprocess.run,
+    poster: Callable[[str, str], int] = _post_from_source,
     poll_limit: int = 24,
 ) -> tuple[bool, list[str]]:
     """Drive the traefik jail end-to-end from the box itself.
@@ -647,9 +685,26 @@ def prove_traefik_jail(
         return False, [f"ip addr add failed: {add.stderr.strip() or add.stdout.strip()}"]
     receipts.append(f"source {source_ip} bound on {iface}")
     try:
+        statuses: dict[int, int] = {}
+        failures = 0
         for _ in range(requests):
-            run("curl", "-s", "-o", "/dev/null", "--local-ip", source_ip, "-X", method, url)
-        receipts.append(f"fired {requests} {method} requests at {url} from {source_ip}")
+            try:
+                status = poster(url, source_ip)
+            except OSError:
+                failures += 1
+                continue
+            statuses[status] = statuses.get(status, 0) + 1
+        eligible = sum(n for code, n in statuses.items() if code in (401, 403))
+        receipts.append(
+            f"fired {requests} {method} requests at {url} from {source_ip}: "
+            f"statuses {dict(sorted(statuses.items()))}"
+            + (f", {failures} failed" if failures else "")
+            + f" -> {eligible} ban-eligible"
+        )
+        if eligible == 0:
+            return False, receipts + [
+                "FAIL: the jail saw nothing to count — traffic carried no 401/403"
+            ]
         banned = False
         for _ in range(poll_limit):
             status = run("fail2ban-client", "status", "traefik")

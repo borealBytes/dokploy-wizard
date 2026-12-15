@@ -166,3 +166,19 @@ The recut now *deletes* its own dead static block (signature-matched; a
 foreign `headers:` section rides through). Costs: one more wizard-owned
 file in Dokploy's dynamic directory; the web→websecure 301 carries no STS
 (preload list covers the apex; measured acceptable).
+
+## Addendum — the proof fires in Python (2026-12-15, first live run)
+
+The live ban proof earned its keep before it ever passed: the first run
+bound the TEST-NET source correctly and "fired" 21 requests that never
+existed. Ubuntu's curl 8.5 build rejects both `--local-ip` and
+`--local-address` (usage exit, stderr swallowed by the silent flag trio
+`-s -o /dev/null`), so the loop was 21 immediate no-ops and the jail —
+innocently — "failed to ban". The fire lane is now `http.client` with
+`source_address`: the stdlib honors the bind, verifies the edge's real
+certificate in passing, and the receipt line carries the response-status
+histogram (`statuses {401: 21} -> 21 ban-eligible`); a proof whose traffic
+earned no 401/403 fails immediately with that exact sentence instead of
+burning the poll budget. The filter side was independently verified during
+diagnosis: `fail2ban-regex` matched 43 historical lines, so the JSON
+failregex was never the suspect.

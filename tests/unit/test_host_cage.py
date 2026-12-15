@@ -536,8 +536,6 @@ class _FakeJailRunner:
             return _Proc(stdout="1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5\n")
         if cmd[:2] == ("ip", "addr"):
             return _Proc()
-        if cmd[0] == "curl":
-            return _Proc()
         if cmd[:2] == ("fail2ban-client", "status"):
             if self.banned:
                 body = "  |- Currently banned:\t1\n  |- 198.51.100.10\n"
@@ -560,8 +558,10 @@ def test_prove_jail_passes_only_on_ban_plus_chain() -> None:
         url="https://litellm.example.invalid/v1/chat/completions",
         sleeper=lambda _s: None,
         runner=runner,
+        poster=lambda _url, _ip: 401,
     )
     assert proven is True
+    assert any("statuses {401: 21}" in r for r in receipts)
     assert any("f2b-traefik jump" in r for r in receipts)
     cleanup = [c for c in runner.calls if c[:2] == ("fail2ban-client", "set")]
     assert cleanup
@@ -577,6 +577,7 @@ def test_prove_jail_reports_ban_without_chain_as_unproven() -> None:
         url="https://litellm.example.invalid/v1/chat/completions",
         sleeper=lambda _s: None,
         runner=runner,
+        poster=lambda _url, _ip: 403,
     )
     assert proven is False
     assert any("NO f2b-traefik jump" in r for r in receipts)
@@ -588,11 +589,37 @@ def test_prove_jail_cleans_up_even_without_ban() -> None:
         url="https://litellm.example.invalid/v1/chat/completions",
         sleeper=lambda _s: None,
         runner=runner,
+        poster=lambda _url, _ip: 401,
         poll_limit=2,
     )
     assert proven is False
     assert ("ip", "addr", "del", "198.51.100.10/32", "dev", "eth0") in runner.calls
     assert any(c[:2] == ("fail2ban-client", "set") for c in runner.calls)
+
+
+def test_prove_jail_fails_loudly_when_nothing_is_ban_eligible() -> None:
+    """Box-measured lesson: Ubuntu curl 8.5 has no --local-ip, so the first
+    live proof fired 21 usage-errors and looked like an unresponsive jail.
+    A proof whose traffic earns no 401/403 must say exactly that."""
+    runner = _FakeJailRunner(banned=False, chain=False)
+    seen: list[str] = []
+
+    def poster(_url: str, _ip: str) -> int:
+        seen.append("shot")
+        return 405
+
+    proven, receipts = prove_traefik_jail(
+        url="https://litellm.example.invalid/v1/chat/completions",
+        sleeper=lambda _s: None,
+        runner=runner,
+        poster=poster,
+    )
+    assert proven is False
+    assert len(seen) == 21
+    assert any("ban-eligible" in r for r in receipts)
+    assert any("no 401/403" in r for r in receipts)
+    # Cleanup still runs (the address never leaks).
+    assert ("ip", "addr", "del", "198.51.100.10/32", "dev", "eth0") in runner.calls
 
 
 def test_goaccess_conf_is_the_measured_positional_recipe() -> None:
