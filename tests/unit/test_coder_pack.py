@@ -1056,19 +1056,27 @@ def test_retire_removed_templates_is_silent_when_nothing_retired(monkeypatch) ->
     )
 
 
-def test_readme_documents_coder_litellm_scope_boundaries() -> None:
+def test_docs_document_coder_litellm_scope_boundaries() -> None:
+    # ADR 0031: the gateway sentence lives in the deep dive; the README stays
+    # free of the names the contract forbids.
     readme = Path("README.md").read_text(encoding="utf-8")
+    gateway = " ".join(
+        Path("docs/litellm-gateway.md").read_text(encoding="utf-8").split()
+    )
 
-    assert "OpenCode Web inherits wizard-managed LiteLLM defaults" in readme
+    assert "OpenCode Web inherits wizard-managed LiteLLM defaults" in gateway
     assert "OpenWork" not in readme
     assert "Pi Web" not in readme
 
 
-def test_readme_documents_pi_and_opencode_on_every_template() -> None:
-    readme = Path("README.md").read_text(encoding="utf-8")
+def test_docs_document_pi_and_opencode_on_every_template() -> None:
+    # ADR 0031: pack specifics live in the pack deep dive.
+    pack = " ".join(
+        Path("docs/packs/coder-workspaces.md").read_text(encoding="utf-8").split()
+    )
 
-    assert "Every wizard-managed template installs the OpenCode CLI and the Pi coding agent" in readme
-    assert "pre-wired on first boot" in readme
+    assert "Every wizard-managed template installs the OpenCode CLI and the Pi coding agent" in pack
+    assert "pre-wired on first boot" in pack
 
 
 

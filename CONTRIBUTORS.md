@@ -60,12 +60,14 @@ Three cooperating pieces, all inside the template (details + diagrams: PR #13 bo
    fix, so slowness alone never restarts anything.
 
 The periphery that makes this safe: tile apps have `share = "owner"`, nothing is
-port-published, everything rides the Cloudflare Tunnel, and Coder's own login is the app
-auth at the edge.
+port-published, everything rides the direct grey-A edge with the host cage as the
+perimeter (ADR 0029), and Coder's own login is the app auth at the edge.
 
 ## Talking to the running box
 
-- SSH is root-password over `paramiko`; env values come from the local env file, never echoed.
+- SSH is key-first over `paramiko`: once the first install converges, use the deploy key saved
+  beside the env file (`.install.env` ⇒ `.install.ssh_ed25519`; ADR 0030) — root-password is
+  the first-session fallback only. Env values come from the local env file, never echoed.
 - Workspace code lives in a container named `coder-<user>-<workspace>` on the host; run things
   as `docker exec <container> sudo -u coder bash -lc '...'`.
 - Coder API from the host itself (bypasses TLS/SNI): `curl -sk -X POST
@@ -79,10 +81,10 @@ auth at the edge.
 
 ## Playwright notes (browser proofs from the workstation)
 
-- Bypass the Cloudflare edge locally with
-  `--host-resolver-rules=MAP <root>, MAP *.<root> <vps-ip>` + `ignoreHTTPSErrors` — this skips
-  Access-gated interstitials on purpose; take one real-public shot separately when the Access
-  path itself is the subject.
+- Point the browser straight at the box with
+  `--host-resolver-rules=MAP <root>, MAP *.<root> <vps-ip>` + `ignoreHTTPSErrors` — this hits
+  the Traefik direct edge and skips zone DNS; take one real-public shot separately when the
+  public DNS + TLS issuance path itself is the subject.
 - Coder's login form is `#email` + `button:has-text('Sign In')` (not `type=submit`); the
   session is the httpOnly `coder_session_token`. Persist authenticated state to a
   `storage.json` and reuse it across scripts.
@@ -91,9 +93,12 @@ auth at the edge.
 
 ## Screenshot / evidence conventions
 
-- **No binaries in the git tree, ever.** Screenshots are uploaded as GitHub **release assets**
-  (e.g. the `visual-proof-assets` release) and referenced from PR bodies/comments by their
-  download URL.
+- The **studio gallery is committed**: the frames under `screenshots/<area>/*.png` ship in the
+  tree through Git LFS and back the README strip and the tour gallery. Ad-hoc screenshots for a
+  PR body go to GitHub **release assets** (e.g. the `visual-proof-assets` release) and are
+  referenced by download URL. Stale captures are defects: re-shoot through the studio
+  (`screenshots/ && make shot SHOT=<id>`) and regenerate the tour block
+  (`python3 screenshots/tour_gallery.py`) — never hand-edit it (ADR 0031).
 - Every screenshot that could contain identity must pass the pixelate pass: capture a per-shot
   JSON manifest of sensitive DOM rects (text-node walk matching a configured identity regex —
   root-domain label, operator username, email addresses, company name, `sk-…` key shapes)
@@ -112,8 +117,8 @@ auth at the edge.
 - A shared-core code change without a rollout against a live stack is **not proven**; say so
   explicitly rather than implying it works.
 - Cloudflare safety: only the one zone/account named in your env file may be touched; the
-  Access OTP path (`/ui/` on the admin hostname is the guarded one) must keep working through
-  every pack change.
+  managed DNS set (grey A records, the `*.<root>` wildcard, the mail SPF/DMARC TXT trio) must
+  stay converged through every pack change (ADR 0029).
 
 ## Where to land things
 
@@ -121,3 +126,6 @@ auth at the edge.
 - Shared-core (litellm admin, naming, lifecycle) → include a rollout against the min stack,
   or document the gap in the plan file and the PR body.
 - Stack upgrades and pack removals travel as separate PRs on top of the merged template work.
+- Docs changes follow ADR 0031: current state in `README.md`/`docs/TOUR.md`/`docs/deployment.md`,
+  past narrative only in `docs/HISTORY.md` and ADRs; re-verify every claim the change touches
+  and re-shoot any frame it captures.

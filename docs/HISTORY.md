@@ -1,0 +1,98 @@
+# History
+
+The repo's memory, in one place. Everything else in this tree describes the
+box as it is; this page narrates how it got here, and every claim points at
+the [ADR](decisions/README.md) or commit carrying the reasoning and the
+dated receipts (doctrine: [ADR 0031](decisions/0031-docs-current-state-doctrine.md)).
+
+## Era one — bootstrap, and a production first tenant (2026-04 → 2026-11)
+
+The installer's bones were laid in April 2026: Dokploy as the control plane
+(ADR 0001), a shared core instead of per-pack infrastructure (ADR 0003),
+pin-by-digest with gated upgrades (ADR 0005), the ownership ledger as the
+sole uninstall authority (ADR 0006), convergence-first `modify` with
+`--force-phase` (ADR 0007), and one stack password for humans (ADR 0009).
+The first packs arrived with the shape they still have: one Coder template
+with a stable workspace name (ADR 0004), Gitea private by default (ADR 0013),
+model autosync by name (ADR 0011), per-workspace LiteLLM keys (ADR 0010).
+The proof culture predates the casdoor ladder — plans of record and merges
+that ride box proof are themselves an ADR (ADR 0014), and the demo user is a
+declared lifecycle fixture (ADR 0015).
+
+The first public edge was a Cloudflare Tunnel (ADR 0002): the box stayed
+HTTPS-only with an outbound-only connector, and an optional Access OTP gate
+fronted the panel. The first production box (openmerge.me) ran that era's
+pack set — Nextcloud and OpenClaw among them — and is frozen there (ADR 0025
+froze it when the reference box became the proving ground).
+
+## Era two — the door (2026-11-18 →)
+
+Casdoor joined Shared Core as the identity provider every pack federates
+against (ADR 0020, ladder rungs D+E), with declared collaborator passwords
+(ADR 0016), one-ID lanes across every surface (ADR 0008), LiteLLM keys that
+carry the full person tuple (ADR 0017), `~/private` for everyone and
+`~/shared` by opt-in (ADR 0018), and a baked toolchain with click-through
+tiles (ADR 0019). The federation rollout and the roster pivot (ADR 0021)
+moved the roster's center of gravity from Coder to the door; the
+groups-claim contract (ADR 0020 correction 15) made member lists the access
+list.
+
+Mid-ladder, the edge itself changed: ADR 0029 (2026-12-13) superseded the
+tunnel ADR. Cloudflare became DNS-only — grey A records, a zone wildcard, and
+the mail TXT trio; Traefik on the box mints its own Let's Encrypt
+certificates; and the perimeter the proxy used to provide is now a host cage
+of UFW, DOCKER-USER rules, and fail2ban jails (closing ADR 0023's pending
+clause). The Access OTP lane and the tunnel module were swept in the same
+decision's B6; the cf-CLI device flow became the tokenless bootstrap (B5).
+The staging-to-production certificate flip shipped 2026-12-14 with seven
+measured fixes at ADR 0029's addendum.
+
+Also in this era: CLI-first doctrine. The official dokploy CLI became the
+operator verification lane (ADR 0026), then the wizard's own post-bootstrap
+transport (ADR 0027), with REST surviving only at bootstrap and at measured
+flag-shape gaps. Casdoor's exception stands — its image ships no CLI; the
+2026-12-14 request to add an installer throttle there was retracted the same
+day when the product's own 3-strike lockout was measured (ADR 0020 addendum).
+
+## Era three — convergence lanes (2026-12-12 →)
+
+Three host layers now converge on every real pass, each with its brake:
+the host cage (ADR 0029), `/swapfile` sized to a percentage of RAM (ADR 0028),
+and root SSH — the box issues its own ed25519 deploy keypair, loopback
+self-tests the flip, re-verifies over the WAN before committing, and rolls
+back if the door would close (ADR 0030). After convergence the deploy key
+lives beside the env file and `--password` becomes optional.
+[docs/deployment.md](deployment.md) carries the current mechanics.
+
+## The pack graveyard
+
+- **OpenClaw, Nexa, Telly, My Farm Advisor, SurfSense** — retired in
+  `c105e03` (2026-11-17).
+- **Nextcloud + its OnlyOffice sidecar** — retired in `4770091`
+  (2026-11-19); FileX on owned SeaweedFS had replaced the file story (ADR 0012).
+  Note the live ONLYOFFICE on `office.<root-domain>` is FileX's editing
+  sidecar, unrelated to the retired Nextcloud one.
+- Ledger cleanup survives every retirement: uninstall still sheds
+  `nextcloud_service` / `nextcloud_volume` rows for older boxes that ran them
+  (ADR 0006).
+- **The `cloudflared` connector service** — swept by ADR 0029 B6: uninstall
+  drains the tunnel and removes the service.
+- **The Access OTP lane** — retired by ADR 0029; `CLOUDFLARE_ACCESS_OTP_EMAILS`
+  is a legacy field whose only job is to trigger the teardown sweep, and the
+  `cloudflare_access` phase is now always-applicable teardown.
+
+## Open ledger — what is owed, and where it is tracked
+
+- **Dokploy behind the door** — needs a machine-auth control path before the
+  panel's local form can hide (ADR 0020). Until then local auth is doctrine:
+  the door needs an anchor that is not the door.
+- **Public S3 re-exposure** — once there is an identity story.
+- **`*.coder.<root-domain>` as the app-host default** — the fee-free
+  off-tunnel TLS shipped with ADR 0029; only the default flip is left.
+- **Retiring an identity** — per-surface retire verbs, ledger-first order
+  (ADR 0008 addendum, 2026-12-14). Until it lands, removing a
+  `CODER_COLLABORATOR_PASSWORD_*` line raises a plan-classifier error; the
+  measured workaround is to delete the matching keys from the box's state
+  `raw-input.json` (done on the reference box 2026-12-14).
+- **The front door's remaining box measurements** — the §H ledger in
+  [`docs/plans/casdoor-front-door-workspec.md`](plans/casdoor-front-door-workspec.md).

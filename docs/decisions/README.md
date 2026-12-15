@@ -68,9 +68,12 @@ Rungs **A**, **B**, **C**, **D**, and **E** have landed; their records carry
 | [0022](0022-gitea-actions-and-web-deployers-gate.md) | Gitea Actions; publishing = `web-deployers` group | **H** | Extends 0013 |
 | [0023](0023-hardening-ships-in-the-installer.md) | SSH hardening in the installer | **I** | Closes the Contabo window permanently |
 | [0024](0024-baked-ready-to-go-images.md) | `bake`: env-free image bundles; baked workspace base | **J** | Extends 0005/0019 |
+| [0031](0031-docs-current-state-doctrine.md) | Docs current-state doctrine: README top-level, per-app tour, deployment page, history isolated | **G** | ✅ Accepted (2026-12-14 operator directive); ships with the full doc overhaul — every claim on the new pages measured this session, the day-2 frame re-shot from the current playbook |
 
 Ladder rungs **E** (Casdoor seeding) and **G** (docs/gallery) are implementation
-of 0020 and 0014 respectively — no separate ADR until a real choice splits.
+of 0020 and 0014 respectively — no separate ADR until a real choice splits; rung
+G's split arrived as [0031](0031-docs-current-state-doctrine.md), the docs
+current-state doctrine the README/TOUR/deployment pages now follow.
 The full design, measured facts, verification checklist (1–25), and addenda:
 [`docs/plans/casdoor-idp-pack.md`](../plans/casdoor-idp-pack.md). The
 single-front-door proposal (bounce every app to the Casdoor door) is

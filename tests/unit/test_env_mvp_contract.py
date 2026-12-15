@@ -706,35 +706,41 @@ def test_new_ai_contract_keys_are_mutable_and_sensitive() -> None:
     assert change_module._LITELLM_CONSUMER_PHASES == {"coder"}
 
 
-def test_readme_documents_litellm_core_gateway_contract() -> None:
+def test_docs_document_litellm_core_gateway_contract() -> None:
+    # ADR 0031: the gateway contract is documented across the README (the
+    # one-line pitch + lifecycle note), docs/deployment.md (env seeding), and
+    # docs/litellm-gateway.md (the deep dive). The trio must carry it.
     readme = (_repo_root() / "README.md").read_text(encoding="utf-8")
+    combined = readme + (_repo_root() / "docs/deployment.md").read_text(encoding="utf-8") + (
+        _repo_root() / "docs/litellm-gateway.md"
+    ).read_text(encoding="utf-8")
 
     assert "LiteLLM" in readme
-    assert "always installed" in readme or "core infrastructure" in readme
+    assert "always installed" in combined or "core infrastructure" in combined
     assert "optional" not in readme.lower().split("liteLLM")[0].split("litellm")[0][-200:].lower()
-    assert ".install.env" in readme
-    assert "flat" in readme.lower()
-    assert "local/unsloth-active" in readme
-    assert "OpenCode Go" in readme or "opencode" in readme.lower()
-    assert "wildcard" in readme.lower()
-    assert "explicit" in readme.lower() and "OpenRouter" in readme
-    assert "virtual key" in readme.lower()
-    assert "generated" in readme.lower()
-    assert "stable" in readme.lower()
-    assert "state" in readme.lower()
-    assert "not written back" in readme.lower() or "not written" in readme.lower()
-    assert "litellm." in readme
-    assert "Cloudflare Access" in readme
-    assert "302" in readme and "403" in readme
-    assert "docker run --rm --network" in readme
-    assert "tailscale ssh" in readme
-    assert "migration" in readme.lower() or "migrating" in readme.lower()
-    assert "direct provider" in readme.lower() or "upstream" in readme.lower()
+    assert ".install.env" in combined
+    assert "flat" in combined.lower()
+    assert "local/unsloth-active" in combined
+    assert "OpenCode Go" in combined or "opencode" in combined.lower()
+    assert "wildcard" in combined.lower()
+    assert "explicit" in combined.lower() and "OpenRouter" in combined
+    assert "virtual key" in combined.lower()
+    assert "generated" in combined.lower()
+    assert "stable" in combined.lower()
+    assert "state" in combined.lower()
+    assert "not written back" in combined.lower() or "not written" in combined.lower()
+    assert "litellm." in combined
+    assert "401" in combined
+    assert "302" in combined and "403" in combined
+    assert "docker run --rm --network" in combined
+    assert "tailscale ssh" in combined
+    assert "migration" in combined.lower() or "migrating" in combined.lower()
+    assert "direct provider" in combined.lower() or "upstream" in combined.lower()
     assert "pytest" in readme
     assert "ruff" in readme
-    assert "sk-" + "or-v1-" not in readme
-    assert "sk-" + "ant-" not in readme
-    assert "nv" + "api-" not in readme
+    assert "sk-" + "or-v1-" not in combined
+    assert "sk-" + "ant-" not in combined
+    assert "nv" + "api-" not in combined
 
 
 def test_resolve_coder_image_ref_defaults_overrides_and_blanks() -> None:

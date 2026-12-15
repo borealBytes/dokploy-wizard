@@ -387,14 +387,16 @@ def test_shared_core_plan_omits_model_sync_without_keys_or_when_disabled() -> No
     assert disabled.model_sync is None
 
 
-def test_readme_documents_model_autosync() -> None:
-    readme = Path("README.md").read_text(encoding="utf-8")
+def test_docs_document_model_autosync() -> None:
+    # ADR 0031: the autosync contract moved out of the README into the gateway
+    # deep dive, which is the page that owns it.
+    gateway = Path("docs/litellm-gateway.md").read_text(encoding="utf-8")
 
-    assert "### Model autosync" in readme
-    assert "sync/<source>-<model-id>" in readme
-    assert "LITELLM_MODEL_SYNC_ENABLED" in readme
-    assert "LITELLM_MODEL_SYNC_INTERVAL_MINUTES" in readme
-    assert "store_model_in_db" in readme
+    assert "## Model autosync" in gateway
+    assert "sync/<source>-<model-id>" in gateway
+    assert "LITELLM_MODEL_SYNC_ENABLED" in gateway
+    assert "LITELLM_MODEL_SYNC_INTERVAL_MINUTES" in gateway
+    assert "store_model_in_db" in gateway
 
 
 def _sidecar_document() -> dict:

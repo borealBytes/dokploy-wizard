@@ -121,13 +121,15 @@ def test_bin_agents_md_has_no_secret_logging() -> None:
     )
 
 
-def test_agents_md_does_not_claim_key_based_ssh() -> None:
+def test_agents_md_documents_the_ssh_key_lane() -> None:
+    # ADR 0030 inverted the old password-only doctrine: the key lane must now
+    # be documented, with the password kept as the first-session fallback.
     text = _read_lower(AGENTS_MD)
-    bad = "key-based ssh" in text or "ssh key" in text or "passwordless ssh" in text
-    assert not bad, (
-        "AGENTS.md must not claim key-based SSH is supported; "
-        "the fresh-VPS harness uses password auth"
+    assert "adr 0030" in text, (
+        "AGENTS.md must document the ADR 0030 SSH key lane (deploy key beside "
+        "the env file, root password as first-session fallback)"
     )
+    assert "deploy key" in text or "ssh_ed25519" in text
 
 
 def test_agents_md_does_not_claim_multi_host() -> None:
