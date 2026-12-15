@@ -644,6 +644,30 @@ def _post_from_source(url: str, source_ip: str) -> int:
         conn.close()
 
 
+def _latest_failure_source(run: Callable[..., Any], log_path: str, *, tail_lines: int = 64) -> str:
+    """ClientHost of the newest 401/403 line in the wizard access log.
+
+    The jail's own witness: whatever the edge LOGGED is what the jail will
+    ban, so the proof polls that subject instead of the bind it asked for
+    (box-measured: docker's blanket MASQUERADE turns every locally fired
+    connection into a bridge gateway). Empty string when the tail holds no
+    parseable failure line.
+    """
+    tail = run("tail", "-n", str(tail_lines), log_path)
+    for line in reversed(tail.stdout.splitlines()):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("DownstreamStatus") in (401, 403):
+            host = record.get("ClientHost")
+            if isinstance(host, str) and host:
+                return host
+    return ""
+
+
 def prove_traefik_jail(
     *,
     url: str,
@@ -657,15 +681,19 @@ def prove_traefik_jail(
 ) -> tuple[bool, list[str]]:
     """Drive the traefik jail end-to-end from the box itself.
 
-    A throwaway RFC 5737 TEST-NET address is bound to the box's default-route
-    interface (loopback and the tailnet are ignoreip'd, so neither can ever
-    produce a ban — the proof must arrive as a stranger). ``requests`` 4xx
-    hits through the public edge put the source in the access log; the jail
-    polls, and the run asserts the ban lands in the jail status AND the
-    f2b-traefik jump appears in DOCKER-USER (first-ban chain creation is what
-    has never been observed live). Unban and address removal always run —
-    the dummy IP is not routable, so even a leak would be cosmetic.
-    Returns (proven, step receipts).
+    The run binds a throwaway RFC 5737 TEST-NET address to the default-route
+    interface (best-effort identity) and fires ``requests`` POSTs at the
+    public edge — then, box-measured, it learns the arrival source from the
+    access log instead of trusting the bind: Docker's blanket
+    ``POSTROUTING -o br-* --src-type LOCAL -j MASQUERADE`` rewrites EVERY
+    locally-originated connection to the bridge gateway (the first live run
+    "failed to ban" while the jail had actually banned 172.18.0.1, twice).
+    Deriving the banned subject from the freshest log line keeps the proof
+    correct on host-network and bridge topologies alike, and the ban lands
+    on a docker-internal gateway at worst — never the operator, and self-
+    cleaned either way. The run asserts the ban in the jail status AND the
+    f2b-traefik jump in DOCKER-USER (first-ban chain creation was the whole
+    unknown). Returns (proven, step receipts).
     """
     receipts: list[str] = []
 
@@ -684,6 +712,8 @@ def prove_traefik_jail(
     if add.returncode != 0:
         return False, [f"ip addr add failed: {add.stderr.strip() or add.stdout.strip()}"]
     receipts.append(f"source {source_ip} bound on {iface}")
+    subject = source_ip  # may be re-learned from the log; cleanup unbans both
+    arrival = ""
     try:
         statuses: dict[int, int] = {}
         failures = 0
@@ -705,27 +735,44 @@ def prove_traefik_jail(
             return False, receipts + [
                 "FAIL: the jail saw nothing to count — traffic carried no 401/403"
             ]
+        # Which source did the edge ACTUALLY see? Docker's blanket
+        # POSTROUTING MASQUERADE rewrites local traffic to a bridge
+        # gateway; the log line we just caused is the authority, not the
+        # bind we asked for. The derivation rides the poll loop so a log
+        # flush racing the last request cannot strand the search.
         banned = False
         for _ in range(poll_limit):
             status = run("fail2ban-client", "status", "traefik")
-            if source_ip in status.stdout:
+            if subject in status.stdout:
                 banned = True
                 break
+            if not arrival:
+                arrival = _latest_failure_source(run, TRAEFIK_ACCESS_LOG_PATH)
+                if arrival and arrival != subject:
+                    receipts.append(
+                        f"edge saw the traffic as {arrival} (docker NAT rewrote the bind)"
+                    )
+                    subject = arrival
+                    if arrival in status.stdout:
+                        banned = True
+                        break
             sleeper(10)
         chains = run("iptables", "-S", "DOCKER-USER")
         chain_ok = "f2b-traefik" in chains.stdout
         if banned and chain_ok:
-            receipts.append("ban live in jail + f2b-traefik jump present in DOCKER-USER")
+            receipts.append(f"ban of {subject} live in jail + f2b-traefik jump present in DOCKER-USER")
             proven = True
         elif banned:
-            receipts.append("ban live in jail, but NO f2b-traefik jump in DOCKER-USER")
+            receipts.append(f"ban of {subject} live in jail, but NO f2b-traefik jump in DOCKER-USER")
             proven = False
         else:
-            tail = run("tail", "-n", "3", TRAEFIK_ACCESS_LOG_PATH)
-            receipts.append("no ban within the poll budget; log tail: " + tail.stdout.strip()[-200:])
+            receipts.append(
+                f"no ban of {subject} within the poll budget (arrival: {arrival or 'unknown'})"
+            )
             proven = False
     finally:
-        run("fail2ban-client", "set", "traefik", "unbanip", source_ip)
+        for candidate in sorted({source_ip, subject}):
+            run("fail2ban-client", "set", "traefik", "unbanip", candidate)
         run("ip", "addr", "del", f"{source_ip}/32", "dev", iface)
         receipts.append("unbanned and source address removed (cleanup complete)")
     return proven, receipts

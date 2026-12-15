@@ -182,3 +182,29 @@ earned no 401/403 fails immediately with that exact sentence instead of
 burning the poll budget. The filter side was independently verified during
 diagnosis: `fail2ban-regex` matched 43 historical lines, so the JSON
 failregex was never the suspect.
+
+## Addendum — the proof learns its subject (2026-12-15, MASQUERADE discovery)
+
+The http.client fix made real 401s reach the log — and the proof *still*
+failed to see a ban. The box revealed why: nat POSTROUTING carries a
+blanket ``-o br-* -m addrtype --src-type LOCAL -j MASQUERADE`` for every
+bridge, so **any** locally-originated connection to the published edge is
+rewritten to that bridge's gateway before Traefik sees it. The run that
+"failed to ban" had in fact banned 172.18.0.1 (fail2ban log, twice); the
+proof was watching for its TEST-NET bind, which no log line ever carried.
+Direct container-IP and 127.0.0.1 paths measured the same rewrite — on a
+dockerized edge there is no local source address that survives hairpinning.
+
+The proof therefore stops asserting *who it pretended to be* and reads the
+freshest 401/403 line out of the access log (the jail's own witness) to
+learn the arrival subject, polls the ban for THAT, and unbans both the bind
+and the learned subject in cleanup — self-cleaning, never the operator, and
+correct on host-network or bridge topologies alike (a host-network Traefik
+sees the bind itself, and the derivation collapses to it). The derivation
+rides the poll loop so a log flush racing the last request cannot strand
+the search. Worst case the ban lands on a docker-internal gateway: bounded
+by the jail's own 1h bantime and, for production hairpin traffic, the same
+20-failures-per-10m bar as any other subject — the proof lifts whatever it
+put there. The accidental 172.18.0.1 bans from this discovery are cleared,
+and they left behind the box-observed ``f2b-traefik`` chain + DOCKER-USER
+jump the proof exists to verify.

@@ -523,9 +523,26 @@ class _Proc:
 
 
 class _FakeJailRunner:
-    def __init__(self, *, banned: bool, chain: bool) -> None:
+    """Fake subprocess for the jail proof.
+
+    ``banned_ip`` is who the jail status shows as banned; ``log_client_host``
+    is who the access-log tail says the freshest 401 came from. Keeping them
+    apart models the box-measured docker MASQUERADE rewrite: the proof binds
+    one address, the edge LOGS another, and the ban must follow the log.
+    """
+
+    def __init__(
+        self,
+        *,
+        banned: bool,
+        chain: bool,
+        banned_ip: str = "198.51.100.10",
+        log_client_host: str = "198.51.100.10",
+    ) -> None:
         self.banned = banned
         self.chain = chain
+        self.banned_ip = banned_ip
+        self.log_client_host = log_client_host
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, *argv: str, **kwargs: object) -> _Proc:
@@ -538,7 +555,7 @@ class _FakeJailRunner:
             return _Proc()
         if cmd[:2] == ("fail2ban-client", "status"):
             if self.banned:
-                body = "  |- Currently banned:\t1\n  |- 198.51.100.10\n"
+                body = f"  |- Currently banned:\t1\n  |- {self.banned_ip}\n"
             else:
                 body = "  |- Currently banned:\t0\n"
             return _Proc(stdout=body)
@@ -548,8 +565,39 @@ class _FakeJailRunner:
         if cmd[:2] == ("fail2ban-client", "set"):
             return _Proc()
         if cmd[0] == "tail":
-            return _Proc(stdout='{"ClientHost": "198.51.100.10"}\n')
+            # A real Traefik JSON failure line: DownstreamStatus gates it,
+            # ClientHost names the subject the jail will ban.
+            return _Proc(
+                stdout=(
+                    '{"ClientHost":"unrelated.scanner","DownstreamStatus":200}\n'
+                    '{"ClientHost":"' + self.log_client_host + '","DownstreamStatus":401,'
+                    '"DownstreamContentSize":15,"requestPath":"/v1/chat/completions"}\n'
+                )
+            )
         raise AssertionError(f"unexpected command: {joined}")
+
+
+def test_prove_jail_follows_the_log_subject_when_docker_rewrites_the_bind() -> None:
+    """Box-measured: MASQUERADE turns the bind into the bridge gateway, and
+    the jail bans THAT. The proof must learn the arrival from the log, pass
+    on the ban of the REWRITTEN subject, and clean up both addresses."""
+    runner = _FakeJailRunner(
+        banned=True,
+        chain=True,
+        banned_ip="172.18.0.1",
+        log_client_host="172.18.0.1",
+    )
+    proven, receipts = prove_traefik_jail(
+        url="https://litellm.example.invalid/v1/chat/completions",
+        sleeper=lambda _s: None,
+        runner=runner,
+        poster=lambda _url, _ip: 401,
+    )
+    assert proven is True
+    assert any("172.18.0.1" in r and "docker NAT rewrote the bind" in r for r in receipts)
+    assert any("ban of 172.18.0.1 live in jail" in r for r in receipts)
+    unbans = [c for c in runner.calls if c[:4] == ("fail2ban-client", "set", "traefik", "unbanip")]
+    assert {c[4] for c in unbans} == {"198.51.100.10", "172.18.0.1"}
 
 
 def test_prove_jail_passes_only_on_ban_plus_chain() -> None:
