@@ -62,6 +62,7 @@ with a fresh bundle upload.
 ```bash
 ./bin/dokploy-wizard upgrade --env-file ./.install.env --check
 ./bin/dokploy-wizard upgrade --env-file ./.install.env --litellm v1.84.0-stable --non-interactive --confirm-file fixtures/upgrade.confirm
+./bin/dokploy-wizard upgrade --env-file ./.install.env --refresh-pins
 ```
 
 `upgrade --check` is read-only. Apply snapshots state + dumps shared-core Postgres, writes the
@@ -69,6 +70,26 @@ with a fresh bundle upload.
 reuses the modify flow. Majors (bump or downgrade) need `--allow-major`. The remote helper mirrors
 this: `./bin/dokploy-wizard-remote upgrade --host <host> --password <password> --env-file ./.install.env
 [--check | --litellm <tag> --confirm-file <file>]`.
+
+### Supply chain, telemetry, and backups (ADRs 0032-0034)
+
+`upgrade --refresh-pins [--age-days N]` runs the digest lane: every pinned tag is probed, drift
+observed, and a new digest auto-adopts only after holding unchanged for the quiet period (default
+3 days) through the snapshot+modify apply — no typed confirmation, one receipt mail per adoption,
+`IMAGE_PIN_AUTO_ADOPT=false` observes forever. The `dokploy-wizard-pins.timer` pair runs it daily;
+`state/image-pins.json` is the store and render sites read it (`image:tag@digest`).
+
+```bash
+./bin/dokploy-wizard security                        # read-only posture dump (on the box)
+./bin/dokploy-wizard-remote verify-jail --host <host> ...  # live ban proof (TEST-NET source, self-cleaning)
+./bin/dokploy-wizard snapshot --env-file ./.install.env --status   # ADR 0034 roster + GFS prune plan
+./bin/dokploy-wizard snapshot --env-file ./.install.env --now      # take one whole-VM snapshot
+```
+
+The snapshot lane needs `SNAPSHOT_PROVIDER=contabo` + the five `CONTABO_*` keys in the env file
+(panel-minted, token-scoped; see docs/deployment.md). The alert lane is opt-in via
+`WIZARD_ALERT_EMAIL` and rides the shared-core Postfix relay. All three verbs forward through the
+remote helper.
 
 ### Uninstall
 
