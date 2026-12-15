@@ -12,6 +12,7 @@ import pytest
 from dokploy_wizard.networking.edge_https import (
     ACME_STAGING_CA_URL,
     EDGE_HTTPS_FILENAME,
+    HEADERS_MIDDLEWARE_FILENAME,
     STAGING_ANCHOR_PEMS,
     STAGING_CA_BUNDLE_FILENAME,
     TRAEFIK_STATIC_FILENAME,
@@ -235,6 +236,11 @@ def test_apply_writes_and_restarts_once(tmp_path: Path) -> None:
     static = (home / TRAEFIK_STATIC_FILENAME).read_text()
     assert "email: ops@example.com" in static
     assert "filePath: /etc/dokploy/traefik/dynamic/wizard-access.log" in static
+    # ADR 0033: the middleware payload lands in the WATCHED dynamic dir —
+    # box-measured, a sibling of traefik.yml is inert and invisible.
+    middleware = (home / "dynamic" / HEADERS_MIDDLEWARE_FILENAME).read_text()
+    assert "stsSeconds: 63072000" in middleware
+    assert any("middleware file" in note for note in notes)
 
 
 def test_apply_second_pass_touches_nothing(tmp_path: Path) -> None:

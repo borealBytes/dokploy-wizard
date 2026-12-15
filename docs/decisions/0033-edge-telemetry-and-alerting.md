@@ -153,7 +153,15 @@ wizard-owned payload beside the access log) attached via
 `entryPoints.websecure.http.middlewares: [wizard-headers@file]` — probed
 live: referrer-policy and nosniff land on plain requests to the entry, and
 STS appears exactly on TLS-arrived responses, which the websecure entry is
-by definition. Frame options remain deliberately untouched (ONLYOFFICE).
+by definition. Frame options remain deliberately untouched (ONLYOFFICE). First-landing
+correction: the apply lane initially wrote the payload beside
+``traefik.yml`` (root of the config dir) instead of into the file
+provider's watched ``dynamic/`` subdirectory — the attach then shipped
+live while the middleware sat undefined (Traefik logs
+``middleware \"wizard-headers@file\" does not exist`` per router and the
+edge serves WITHOUT the posture, loudly only in the container log).
+Fixed to compose ``TRAEFIK_DYNAMIC_SUBDIR``, with the apply test
+asserting the watched path.
 The recut now *deletes* its own dead static block (signature-matched; a
 foreign `headers:` section rides through). Costs: one more wizard-owned
 file in Dokploy's dynamic directory; the web→websecure 301 carries no STS

@@ -722,13 +722,14 @@ def apply_direct_edge_config(
         # ADR 0033 headers lane: the middleware file must stand BEFORE the
         # restart that ships the static attach, or Traefik starts with an
         # undefined `wizard-headers@file` reference.
-        headers_file = traefik_dir / HEADERS_MIDDLEWARE_FILENAME
+        headers_file = traefik_dir / TRAEFIK_DYNAMIC_SUBDIR / HEADERS_MIDDLEWARE_FILENAME
         desired_middleware = render_headers_middleware_file()
         middleware_missing = (
             not headers_file.is_file()
             or headers_file.read_text(encoding="utf-8") != desired_middleware
         )
         if middleware_missing and not dry_run:
+            headers_file.parent.mkdir(parents=True, exist_ok=True)
             headers_file.write_text(desired_middleware, encoding="utf-8")
             notes.append(f"Installed the edge headers middleware file {headers_file}.")
         elif middleware_missing and dry_run:
