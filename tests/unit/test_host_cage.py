@@ -501,8 +501,13 @@ def test_alert_script_is_bash_valid_and_edge_triggered() -> None:
     assert "[ALERT]" in rendered
     assert "--heartbeat" in rendered
     assert '"$mode" = "--send"' in rendered
-    # mail rides the relay container; no host MTA assumption anywhere
-    assert "com.docker.compose.service=postfix" in rendered
+    # mail rides the relay container; no host MTA assumption anywhere.
+    # Selector is the `<stack>-shared-postfix` service-name SUFFIX (box-
+    # measured: the bare `service=postfix` label filter matched nothing —
+    # the planner names it after the stack — so every mail skipped silently).
+    assert '*shared-postfix)' in rendered
+    assert 'com.docker.compose.service' in rendered
+    assert "'label=com.docker.compose.service=postfix'" not in rendered
     assert "/usr/sbin/sendmail -t -i" in rendered
     # cert truth reads the ACME store, not a rendered host list
     assert "/etc/dokploy/traefik/acme.json" in rendered

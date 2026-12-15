@@ -531,8 +531,14 @@ PYEOF
 fi
 
 send_mail() {
-  local subject="$1" body="$2" cid
-  cid=$(docker ps --format '{{.ID}}' --filter 'label=com.docker.compose.service=postfix' 2>/dev/null | head -n1)
+  local subject="$1" body="$2" cid="" candidate svc
+  # The shared-core relay service is named `<stack>-shared-postfix` (the
+  # planner owns the suffix; box-measured: an exact `postfix` label filter
+  # matched nothing and every mail skipped silently).
+  for candidate in $(docker ps -q 2>/dev/null); do
+    svc=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$candidate" 2>/dev/null)
+    case "$svc" in *shared-postfix) cid="$candidate"; break;; esac
+  done
   if [ -z "$cid" ]; then
     logger -t dokploy-wizard-alert "no relay container; skipped mail: $subject"
     return

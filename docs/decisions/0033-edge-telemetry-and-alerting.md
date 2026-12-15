@@ -208,3 +208,16 @@ by the jail's own 1h bantime and, for production hairpin traffic, the same
 put there. The accidental 172.18.0.1 bans from this discovery are cleared,
 and they left behind the box-observed ``f2b-traefik`` chain + DOCKER-USER
 jump the proof exists to verify.
+
+## Addendum — the relay selector was a no-op (2026-12-15, first mail test)
+
+The first `--send` exited 0 while journalctl said ``no relay container;
+skipped mail`` — the script selected the shared-core relay with an exact
+``label=com.docker.compose.service=postfix`` filter, but the planner names
+that service ``<stack>-shared-postfix`` (same suffix every env-metadata
+injection already targets), so the filter matched nothing and *every* lane
+skipped — including the 17:45 posture-red alert the probe had already
+earned. ``SEND-OK`` was hollow because skip-exit-0 is correct behavior for
+a headless box with no mail pack; the fix selects by the service-name
+suffix instead, and the unit assertion now pins the selector shape (and
+forbids the dead exact-label filter).
