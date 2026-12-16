@@ -4,6 +4,15 @@ from dokploy_wizard.tailscale.models import (
     TailscalePhase,
     TailscaleResult,
 )
+from dokploy_wizard.tailscale.netns import (
+    NetNames,
+    NetnsNodeProvisioner,
+    ShellNetnsProvisioner,
+    net_names,
+    node_plan,
+    read_stored_tailnet_key,
+    store_tailnet_key,
+)
 from dokploy_wizard.tailscale.reconciler import (
     TAILSCALE_INSTALL_COMMAND,
     TAILSCALE_NODE_RESOURCE_TYPE,
@@ -17,6 +26,9 @@ from dokploy_wizard.tailscale.reconciler import (
 
 __all__ = [
     "CommandResult",
+    "NetNames",
+    "NetnsNodeProvisioner",
+    "ShellNetnsProvisioner",
     "ShellTailscaleBackend",
     "TAILSCALE_INSTALL_COMMAND",
     "TAILSCALE_NODE_RESOURCE_TYPE",
@@ -27,5 +39,9 @@ __all__ = [
     "TailscalePhase",
     "TailscaleResult",
     "build_tailscale_ledger",
+    "net_names",
+    "node_plan",
+    "read_stored_tailnet_key",
     "reconcile_tailscale",
+    "store_tailnet_key",
 ]

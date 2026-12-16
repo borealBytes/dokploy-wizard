@@ -48,6 +48,9 @@ class TailscaleResult:
     subnet_routes: tuple[str, ...]
     status: TailscaleNodeStatus | None
     notes: tuple[str, ...]
+    # ADR 0036: one row per lane (host-daemon + every namespace node) for the
+    # phase report; dict-shaped on purpose so the JSON summary stays stable.
+    tailnets: tuple[dict[str, object], ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -60,6 +63,7 @@ class TailscaleResult:
             "status": None if self.status is None else self.status.to_dict(),
             "subnet_routes": list(self.subnet_routes),
             "tags": list(self.tags),
+            "tailnets": [dict(row) for row in self.tailnets],
         }
 
 
@@ -67,3 +71,5 @@ class TailscaleResult:
 class TailscalePhase:
     result: TailscaleResult
     node_resource_id: str | None
+    # ADR 0036: (net_id, resource_id) for every namespace lane to ledger.
+    net_resource_entries: tuple[tuple[str, str], ...] = ()

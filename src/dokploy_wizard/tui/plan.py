@@ -16,12 +16,16 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dokploy_wizard.core.models import COLLABORATOR_PASSWORD_PREFIX
 from dokploy_wizard.packs.catalog import iter_pack_catalog
 from dokploy_wizard.packs.prompts import PromptSelection, apply_prompt_selection
 from dokploy_wizard.state.env import derive_stack_name_from_root_domain, parse_env_file
 from dokploy_wizard.state.models import RawEnvInput
+
+if TYPE_CHECKING:
+    from dokploy_wizard.state.models import Tailnet
 
 MODES: tuple[str, ...] = (
     "install",
@@ -75,6 +79,117 @@ class FieldError:
 
 
 @dataclass
+class TailnetRow:
+    """One tailnet in the plan (ADR 0036): the widget-backed mutable row."""
+
+    net_id: str
+    mode: str  # join | hosted
+    label: str = ""
+    control_plane: bool = True
+    hostname: str = ""
+    auth_key: str = ""  # join mode; empty = hydrated value absent and none typed
+    tags: str = ""  # raw csv typed by the operator ("tag:a,tag:b")
+    enable_ssh: bool = False
+
+    def env_entry(self, *, stack_name: str) -> "Tailnet":
+        """The state-layer entry for this row (shared vocabulary, no copy)."""
+        from dokploy_wizard.state.models import Tailnet  # noqa: F811 (runtime import)
+
+        tags = tuple(sorted(item.strip() for item in self.tags.split(",") if item.strip()))
+        return Tailnet(
+            net_id=self.net_id,
+            mode=self.mode,
+            label=self.label or self.net_id,
+            control_plane=self.control_plane,
+            hostname=self.hostname or f"{stack_name}-{self.net_id}",
+            auth_key=self.auth_key or None,
+            tags=tags,
+            enable_ssh=self.enable_ssh,
+        )
+
+
+def rows_for_private_network(value: str) -> list[TailnetRow]:
+    """The preset rows a private-network radio answer selects (ADR 0036)."""
+    if value == "headscale":
+        return [TailnetRow(net_id="headscale", mode="hosted", label="Hosted tailnet")]
+    if value == "tailscale":
+        return [TailnetRow(net_id="tailscale", mode="join", label="My tailnet")]
+    if value == "both":
+        return [
+            TailnetRow(net_id="tailscale", mode="join", label="My tailnet"),
+            TailnetRow(net_id="headscale", mode="hosted", label="Hosted tailnet"),
+        ]
+    return []
+
+
+def _hydrate_tailnet_rows(values: dict[str, str]) -> list[TailnetRow]:
+    """Pop the tailnet env keys (either format) back into editable rows."""
+    from dokploy_wizard.tailnets import env_field_for, normalize_net_id
+
+    legacy = {
+        key: values.pop(key, "")
+        for key in (
+            "TAILSCALE_AUTH_KEY",
+            "TAILSCALE_HOSTNAME",
+            "TAILSCALE_ENABLE_SSH",
+            "TAILSCALE_TAGS",
+            "TAILSCALE_SUBNET_ROUTES",
+        )
+    }
+    raw_list = values.pop("TAILNETS", "")
+    per_net: dict[str, dict[str, str]] = {}
+    for key in [key for key in values if key.startswith("TAILNET_")]:
+        parts = key.split("_")
+        suffix = "_".join(parts[2:])
+        # ids map to env segments via the same replace; re-derive from the
+        # list rather than guess-splitting ambiguous underscores.
+        matched = False
+        for candidate in raw_list.split(","):
+            candidate = candidate.strip()
+            if candidate and env_field_for(candidate, suffix) == key:
+                per_net.setdefault(candidate, {})[suffix] = values.pop(key)
+                matched = True
+                break
+        if not matched:
+            values.pop(key, None)  # orphan key from a dropped id
+    rows: list[TailnetRow] = []
+    for raw_id in raw_list.split(","):
+        try:
+            net_id = normalize_net_id(raw_id)
+        except Exception:  # noqa: BLE001 - a broken id lands as an editable row, not a crash
+            continue
+        fields = per_net.get(net_id, {})
+        rows.append(
+            TailnetRow(
+                net_id=net_id,
+                mode=fields.get("MODE", "join"),
+                label=fields.get("LABEL", ""),
+                control_plane=fields.get("CONTROL_PLANE", "true").lower() != "false",
+                hostname=fields.get("HOSTNAME", ""),
+                auth_key=fields.get("AUTH_KEY", ""),
+                tags=fields.get("TAGS", ""),
+                enable_ssh=fields.get("ENABLE_SSH", "false").lower() == "true",
+            )
+        )
+    if not rows and (legacy["TAILSCALE_AUTH_KEY"] or legacy["TAILSCALE_HOSTNAME"]):
+        # ADR 0036 compatibility: a pre-list env file hydrates to the one
+        # joined row its legacy block describes — rerunning the TUI over a
+        # live box moves it onto the list model without losing the key.
+        rows.append(
+            TailnetRow(
+                net_id="tailscale",
+                mode="join",
+                label="My tailnet",
+                hostname=legacy["TAILSCALE_HOSTNAME"],
+                auth_key=legacy["TAILSCALE_AUTH_KEY"],
+                tags=legacy["TAILSCALE_TAGS"],
+                enable_ssh=legacy["TAILSCALE_ENABLE_SSH"].lower() == "true",
+            )
+        )
+    return rows
+
+
+@dataclass
 class InstallPlan:
     """Every answer the TUI collects, plus the env-file location it writes.
 
@@ -108,12 +223,12 @@ class InstallPlan:
     cloudflare_zone_id: str = ""
 
     # --- private network ------------------------------------------------------
+    # ADR 0036: the radio answer stays as a preset selector; ``tailnets`` is
+    # the live list (one row per network, ``[]`` = "preset, not edited").
+    # ``effective_tailnets()`` folds the two into the single truth screens
+    # and the env writer use.
     private_network: str = "headscale"
-    tailscale_auth_key: str = ""
-    tailscale_hostname: str = ""
-    tailscale_enable_ssh: bool = False
-    tailscale_tags: tuple[str, ...] = ()
-    tailscale_subnet_routes: tuple[str, ...] = ()
+    tailnets: list[TailnetRow] = field(default_factory=list)
 
     # --- packs & people --------------------------------------------------------
     packs: set[str] = field(default_factory=lambda: set(DEFAULT_PACKS))
@@ -165,6 +280,20 @@ class InstallPlan:
             generated_secrets=dict(sorted(secrets_map.items())),
         )
 
+    def effective_tailnets(self) -> list[TailnetRow]:
+        """The live list, or the radio's preset when untouched (ADR 0036)."""
+        if self.tailnets:
+            return list(self.tailnets)
+        return rows_for_private_network(self.private_network)
+
+    def set_tailnets(self, rows: list[TailnetRow]) -> None:
+        # An emptied list reads back as the radio preset; when the operator
+        # deletes every row, sync the radio to "none" so the preset can't
+        # resurrect what was just removed.
+        self.tailnets = list(rows)
+        if not rows:
+            self.private_network = "none"
+
     def seaweedfs_credentials(self) -> dict[str, str]:
         """Generated when storage is selected and no key exists yet.
 
@@ -195,8 +324,9 @@ class InstallPlan:
 
     def build_raw_env(self) -> RawEnvInput:
         """The env mapping, produced through the engine's own pack lane."""
-        enable_headscale = self.private_network in ("headscale", "both")
-        enable_tailscale = self.private_network in ("tailscale", "both")
+        rows = self.effective_tailnets()
+        enable_headscale = any(row.mode == "hosted" for row in rows)
+        enable_tailscale = any(row.mode == "join" for row in rows)
         admin_password = self.dokploy_admin_password or generate_credential(prefix="dw")
         self.dokploy_admin_password = admin_password
 
@@ -222,26 +352,27 @@ class InstallPlan:
             "CLOUDFLARE_ZONE_ID": self.cloudflare_zone_id,
         }
         values.update({key: value for key, value in optional.items() if value})
-        if enable_tailscale:
-            if self.tailscale_auth_key:
-                values["TAILSCALE_AUTH_KEY"] = self.tailscale_auth_key
-            if self.tailscale_hostname:
-                values["TAILSCALE_HOSTNAME"] = self.tailscale_hostname
-            values["TAILSCALE_ENABLE_SSH"] = "true" if self.tailscale_enable_ssh else "false"
-            if self.tailscale_tags:
-                values["TAILSCALE_TAGS"] = ",".join(self.tailscale_tags)
-            if self.tailscale_subnet_routes:
-                values["TAILSCALE_SUBNET_ROUTES"] = ",".join(self.tailscale_subnet_routes)
-        elif "TAILSCALE_AUTH_KEY" in values:  # switching tailscale off drops the block
-            # switching tailscale off drops the whole tailscale block
-            for key in (
-                "TAILSCALE_AUTH_KEY",
-                "TAILSCALE_HOSTNAME",
-                "TAILSCALE_ENABLE_SSH",
-                "TAILSCALE_TAGS",
-                "TAILSCALE_SUBNET_ROUTES",
-            ):
-                values.pop(key, None)
+        # ADR 0036: the legacy TAILSCALE_* block is never emitted by the TUI
+        # anymore — the per-net keys are the writer — but it is always
+        # dropped, so a plan that once joined via the legacy keys rewrites
+        # cleanly onto the list model.
+        for key in (
+            "TAILSCALE_AUTH_KEY",
+            "TAILSCALE_HOSTNAME",
+            "TAILSCALE_ENABLE_SSH",
+            "TAILSCALE_TAGS",
+            "TAILSCALE_SUBNET_ROUTES",
+        ):
+            values.pop(key, None)
+        for key in [key for key in values if key.startswith("TAILNET")]:
+            values.pop(key, None)
+        if rows:
+            from dokploy_wizard.tailnets import tailnet_env_lines
+
+            entries = [
+                row.env_entry(stack_name=self.resolved_stack_name or "stack") for row in rows
+            ]
+            values.update(tailnet_env_lines(tuple(entries)))
         if self.ai_default_api_key:
             values["AI_DEFAULT_API_KEY"] = self.ai_default_api_key
         if self.alert_email:
@@ -299,26 +430,39 @@ class InstallPlan:
         plan.cloudflare_zone_id = values.pop("CLOUDFLARE_ZONE_ID", "")
         enable_headscale = values.pop("ENABLE_HEADSCALE", "false").lower() == "true"
         enable_tailscale = values.pop("ENABLE_TAILSCALE", "false").lower() == "true"
-        plan.private_network = (
-            "both"
-            if enable_tailscale and enable_headscale
-            else "tailscale"
-            if enable_tailscale
-            else "headscale"
-            if enable_headscale
-            else "none"
-        )
-        plan.tailscale_auth_key = values.pop("TAILSCALE_AUTH_KEY", "")
-        plan.tailscale_hostname = values.pop("TAILSCALE_HOSTNAME", "")
-        plan.tailscale_enable_ssh = values.pop("TAILSCALE_ENABLE_SSH", "false").lower() == "true"
-        raw_tags = values.pop("TAILSCALE_TAGS", "")
-        plan.tailscale_tags = tuple(
-            sorted(item.strip() for item in raw_tags.split(",") if item.strip())
-        )
-        raw_routes = values.pop("TAILSCALE_SUBNET_ROUTES", "")
-        plan.tailscale_subnet_routes = tuple(
-            sorted(item.strip() for item in raw_routes.split(",") if item.strip())
-        )
+        plan.tailnets = _hydrate_tailnet_rows(values)
+        # ADR 0036: the pack flags hydrate into rows so the next write keeps
+        # every network the box runs — a flag with no row means that network
+        # exists (server-only headscale, or a join whose key sits in the key
+        # lane) and gets a row on the list model.
+        if enable_headscale and not any(row.mode == "hosted" for row in plan.tailnets):
+            plan.tailnets.append(
+                TailnetRow(net_id="headscale", mode="hosted", label="Hosted tailnet")
+            )
+        if enable_tailscale and not any(row.mode == "join" for row in plan.tailnets):
+            plan.tailnets.append(TailnetRow(net_id="tailscale", mode="join", label="My tailnet"))
+        if plan.tailnets:
+            hosted = any(row.mode == "hosted" for row in plan.tailnets)
+            joined = any(row.mode == "join" for row in plan.tailnets)
+            plan.private_network = (
+                "both"
+                if hosted and joined
+                else "tailscale"
+                if joined
+                else "headscale"
+                if hosted
+                else "none"
+            )
+        else:
+            plan.private_network = (
+                "both"
+                if enable_tailscale and enable_headscale
+                else "tailscale"
+                if enable_tailscale
+                else "headscale"
+                if enable_headscale
+                else "none"
+            )
         packs_csv = values.pop("PACKS", "")
         packs = {item.strip() for item in packs_csv.split(",") if item.strip()}
         if enable_headscale:
@@ -412,15 +556,48 @@ class InstallPlan:
                 add("identity", "dokploy_admin_email", "Expected a valid email address.")
         if self.private_network not in PRIVATE_NETWORKS:
             add("network", "private_network", f"Expected one of {PRIVATE_NETWORKS}.")
-        if self.private_network in ("tailscale", "both") and self.mode == "install":
-            if not self.tailscale_auth_key:
+        rows = self.effective_tailnets()
+        seen_ids: set[str] = set()
+        for index, row in enumerate(rows):
+            field = f"tailnet-{index}"
+            try:
+                from dokploy_wizard.tailnets import normalize_net_id
+
+                normalize_net_id(row.net_id)
+            except Exception:  # noqa: BLE001 - StateValidationError travels as text
                 add(
                     "network",
-                    "tailscale_auth_key",
-                    "A Tailscale auth key (admin console → Keys) is required to join the tailnet.",
+                    f"{field}-id",
+                    "Ids are lowercase letters/digits with inner dashes, max 24 chars.",
                 )
-            if not self.tailscale_hostname:
-                add("network", "tailscale_hostname", "Pick the name this node joins as.")
+            if row.net_id in seen_ids:
+                add("network", f"{field}-id", f"Duplicate tailnet id {row.net_id!r}.")
+            seen_ids.add(row.net_id)
+            if row.mode not in ("join", "hosted"):
+                add("network", f"{field}-mode", f"Unknown tailnet mode {row.mode!r}.")
+            if row.mode == "join":
+                if self.mode in ("install", "proof") and not row.auth_key:
+                    add(
+                        "network",
+                        f"{field}-auth-key",
+                        "An auth key (admin console → Keys; reusable keys let the "
+                        "wizard re-login unattended) is required to join.",
+                    )
+                if not row.hostname:
+                    add("network", f"{field}-hostname", "Pick the name this node joins as.")
+        if sum(1 for row in rows if row.mode == "hosted") > 1:
+            add(
+                "network",
+                "tailnets",
+                "One hosted tailnet max — the headscale pack is a single server.",
+            )
+        if rows and not any(row.control_plane for row in rows):
+            add(
+                "network",
+                "tailnets",
+                "At least one network must carry the control plane (SSH, panel, "
+                "report) or nothing is left to get into the box.",
+            )
         unknown = self.packs - {pack.name for pack in iter_pack_catalog()}
         if unknown:
             add("packs", "packs", f"Unknown pack(s): {sorted(unknown)}.")

@@ -8,6 +8,12 @@ from hashlib import sha256
 from typing import Any
 
 from dokploy_wizard.core.models import SharedCorePlan
+from dokploy_wizard.tailnets import (
+    LEGACY_TAILNET_ID,
+    NET_ID_PATTERN,
+    TAILNET_MODES,
+    validate_tailnet_set,
+)
 
 STATE_FORMAT_VERSION = 1
 LEGACY_LIFECYCLE_CHECKPOINT_CONTRACT_VERSION = 1
@@ -384,6 +390,76 @@ class RawEnvInput:
 
 
 @dataclass(frozen=True)
+class Tailnet:
+    """One resolved tailnet membership (ADR 0036).
+
+    ``auth_key`` is deliberately excluded from the serialized document: the
+    secret rides the env file or the ``tailnet-keys/`` file lane, never the
+    state doc, exactly like the legacy ``TAILSCALE_AUTH_KEY``.
+    """
+
+    net_id: str
+    mode: str
+    label: str
+    control_plane: bool
+    hostname: str | None
+    auth_key: str | None = None
+    tags: tuple[str, ...] = ()
+    subnet_routes: tuple[str, ...] = ()
+    enable_ssh: bool = False
+
+    def __post_init__(self) -> None:
+        if not NET_ID_PATTERN.match(self.net_id):
+            msg = f"Tailnet id {self.net_id!r} must match {NET_ID_PATTERN.pattern}."
+            raise StateValidationError(msg)
+        if self.mode not in TAILNET_MODES:
+            msg = f"Tailnet {self.net_id!r} has unknown mode {self.mode!r}."
+            raise StateValidationError(msg)
+        if self.hostname is not None and self.hostname == "":
+            msg = f"Tailnet {self.net_id!r} hostname cannot be an empty string."
+            raise StateValidationError(msg)
+        if sorted(self.tags) != list(self.tags):
+            msg = f"Tailnet {self.net_id!r} tags must be stored in sorted order."
+            raise StateValidationError(msg)
+        if sorted(self.subnet_routes) != list(self.subnet_routes):
+            msg = f"Tailnet {self.net_id!r} subnet routes must be stored in sorted order."
+            raise StateValidationError(msg)
+
+    @property
+    def is_join(self) -> bool:
+        return self.mode == "join"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "net_id": self.net_id,
+            "mode": self.mode,
+            "label": self.label,
+            "control_plane": self.control_plane,
+            "hostname": self.hostname,
+            "tags": list(self.tags),
+            "subnet_routes": list(self.subnet_routes),
+            "enable_ssh": self.enable_ssh,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "Tailnet":
+        hostname = payload.get("hostname")
+        if hostname is not None and not isinstance(hostname, str):
+            msg = "Tailnet hostname must be a string or null."
+            raise StateValidationError(msg)
+        return cls(
+            net_id=_require_string(payload, "net_id"),
+            mode=_require_string(payload, "mode"),
+            label=_require_string(payload, "label"),
+            control_plane=_require_bool(payload, "control_plane"),
+            hostname=hostname,
+            tags=_require_string_list(payload, "tags"),
+            subnet_routes=_require_string_list(payload, "subnet_routes"),
+            enable_ssh=_optional_bool(payload, "enable_ssh", default=False),
+        )
+
+
+@dataclass(frozen=True)
 class DesiredState:
     """Deterministic desired configuration resolved from raw input."""
 
@@ -418,6 +494,13 @@ class DesiredState:
     # state so flipping it is drift by construction: modify plans it, the
     # fingerprint moves, no special-casing in the classifier's equality).
     casdoor_front_door: bool = False
+    # ADR 0036 multi-tailnet model. Empty tuple is a legal state: "no
+    # networks". Legacy docs without the key synthesize one join net from
+    # the mirror fields (below), so an env file that never mentions
+    # TAILNETS resolves to exactly the posture it shipped with. The
+    # enable_tailscale/tailscale_* mirror fields stay populated for the
+    # host-daemon lane so every pre-ADR-0036 reader keeps working.
+    tailnets: tuple[Tailnet, ...] = ()
 
     def __post_init__(self) -> None:
         if self.format_version != STATE_FORMAT_VERSION:
@@ -473,6 +556,36 @@ class DesiredState:
         if any(value == "" for value in self.hostnames.values()):
             msg = "Desired hostnames must be non-empty strings."
             raise StateValidationError(msg)
+        # ADR 0036: the tailnet list is the truth when present; the legacy
+        # mirror fields must describe the same first join network, never a
+        # different one. An EMPTY list is the pre-ADR-0036 convention (the
+        # mirrors alone are truth) so manual constructions and old fixtures
+        # keep loading without the field.
+        if self.tailnets:
+            validate_tailnet_set(self.tailnets, enabled_packs=self.enabled_packs)
+            first_join = next((net for net in self.tailnets if net.mode == "join"), None)
+            joined = any(net.mode == "join" for net in self.tailnets)
+            if joined != self.enable_tailscale:
+                msg = "enable_tailscale must mirror the joined tailnet list."
+                raise StateValidationError(msg)
+            if first_join is None:
+                if self.tailscale_hostname is not None:
+                    msg = "Tailscale hostname requires a joined tailnet."
+                    raise StateValidationError(msg)
+            elif first_join.hostname != self.tailscale_hostname:
+                msg = "tailscale_hostname must mirror the first joined tailnet's hostname."
+                raise StateValidationError(msg)
+            if first_join is not None and first_join.tags != self.tailscale_tags:
+                msg = "tailscale_tags must mirror the first joined tailnet's tags."
+                raise StateValidationError(msg)
+            if first_join is not None and first_join.subnet_routes != self.tailscale_subnet_routes:
+                msg = (
+                    "tailscale_subnet_routes must mirror the first joined tailnet's routes."
+                )
+                raise StateValidationError(msg)
+            if first_join is not None and first_join.enable_ssh != self.tailscale_enable_ssh:
+                msg = "tailscale_enable_ssh must mirror the first joined tailnet."
+                raise StateValidationError(msg)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -490,6 +603,7 @@ class DesiredState:
             "litellm_model_access_allow_new_users": self.litellm_model_access_allow_new_users,
             "litellm_model_access_allowed_users": list(self.litellm_model_access_allowed_users),
             "casdoor_front_door": self.casdoor_front_door,
+            "tailnets": [net.to_dict() for net in self.tailnets],
             "enabled_features": list(self.enabled_features),
             "selected_packs": list(self.selected_packs),
             "enabled_packs": list(self.enabled_packs),
@@ -535,6 +649,7 @@ class DesiredState:
             # docs written before the flag load unchanged and re-serialize as
             # OFF, exactly the posture they were born in.
             casdoor_front_door=_optional_bool(payload, "casdoor_front_door", default=False),
+            tailnets=_resolve_tailnets_payload(payload),
             enabled_features=_require_string_list(payload, "enabled_features"),
             selected_packs=_require_string_list(payload, "selected_packs"),
             enabled_packs=_require_string_list(payload, "enabled_packs"),
@@ -554,6 +669,42 @@ def _require_shared_core(payload: dict[str, Any], key: str) -> SharedCorePlan:
         return SharedCorePlan.from_dict(value)
     except ValueError as error:
         raise StateValidationError(str(error)) from error
+
+
+def _resolve_tailnets_payload(payload: dict[str, Any]) -> tuple[Tailnet, ...]:
+    value = payload.get("tailnets")
+    if value is None:
+        # ADR 0036 compatibility: a doc written before the field carries its
+        # tailnet posture in the legacy mirror fields; synthesize the exact
+        # single-entry list resolve_desired_state produces for them, so an
+        # upgrade never re-plans a converged box (mirror checks in
+        # DesiredState.__post_init__ then hold by construction).
+        if not _require_bool(payload, "enable_tailscale"):
+            return ()
+        return (
+            Tailnet(
+                net_id=LEGACY_TAILNET_ID,
+                mode="join",
+                label="Tailscale",
+                control_plane=True,
+                hostname=_require_optional_string(payload, "tailscale_hostname"),
+                tags=_require_string_list(payload, "tailscale_tags"),
+                subnet_routes=_require_string_list(payload, "tailscale_subnet_routes"),
+                enable_ssh=_optional_bool(payload, "tailscale_enable_ssh", default=False),
+            ),
+        )
+    if not isinstance(value, list):
+        msg = "Desired state 'tailnets' must be a list."
+        raise StateValidationError(msg)
+    return tuple(
+        Tailnet.from_dict(dict(item)) if isinstance(item, dict) else _bad_tailnet_item(item)
+        for item in value
+    )
+
+
+def _bad_tailnet_item(item: Any) -> Tailnet:
+    msg = f"Desired state tailnet entries must be objects, got {type(item).__name__}."
+    raise StateValidationError(msg)
 
 
 def _require_optional_string(payload: dict[str, Any], key: str) -> str | None:

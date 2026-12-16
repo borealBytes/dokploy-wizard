@@ -315,8 +315,13 @@ audit trail.
 
 ## The tailnet
 
-The box joins your tailnet when `ENABLE_TAILSCALE=true` — private host
-access, and private model servers become reachable. A tailnet
+The box may live on more than one WireGuard network at once (ADR 0036).
+`ENABLE_TAILSCALE=true` is the single-net shape: the box joins your tailnet
+for private host access, and private model servers become reachable. The
+`TAILNETS=` list is the multi-net shape: additional joins and the box's own
+hosted headscale tailnet each run a namespace-local node, and every network
+carries its own control-plane toggle (SSH, panel, report) — at least one on.
+A tailnet
 vLLM/Ollama endpoint is a first-class sync source: models register under the
 serving host's name.
 
@@ -391,7 +396,7 @@ applicable federated pack into one plan.
 ```mermaid
 graph TB
     B["person's browser"] --> CF["Cloudflare DNS — grey A, unproxied"]
-    N["tailscale node login"] -->|grey-cloud direct| EDGE["Traefik edge — HTTPS-only"]
+    N["tailnet node login — one daemon per network (ADR 0036)"] -->|grey-cloud direct| EDGE["Traefik edge — HTTPS-only"]
     CF --> EDGE
     EDGE --> DP["Dokploy — local auth, the anchor"]
     EDGE --> CD["Coder"]

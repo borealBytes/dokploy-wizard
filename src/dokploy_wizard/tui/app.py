@@ -55,6 +55,8 @@ from dokploy_wizard.tui.plan import (
     Collaborator,
     FieldError,
     InstallPlan,
+    TailnetRow,
+    rows_for_private_network,
 )
 from dokploy_wizard.uninstall.confirm import (
     UninstallConfirmationError,
@@ -363,7 +365,7 @@ class CloudflareScreen(FormScreen):
 
 class NetworkScreen(FormScreen):
     SCREEN = "network"
-    TITLE = "Private network"
+    TITLE = "Networks (ADR 0036)"
     NEXT = "packs"
 
     def fields(self) -> Iterator[Widget]:
@@ -371,27 +373,155 @@ class NetworkScreen(FormScreen):
             "private_network",
             PRIVATE_NETWORKS,
             self.plan.private_network,
-            labels=("headscale", "tailscale", "none", "headscale + tailscale"),
+            labels=("hosted tailnet", "join a tailnet", "none", "hosted + joined"),
         )
         yield _hint("private_network")
-        yield HintInput("Tailscale auth key", "tailscale_auth_key", value="", password=True)
-        yield HintInput(
-            "Tailscale hostname", "tailscale_hostname", value=self.plan.tailscale_hostname
+        yield Label("Tailnets", classes="section")
+        with Vertical(id="tailnet-rows"):
+            yield from ()
+        with Horizontal(id="tailnet-add"):
+            yield Button("+ joined network", id="tailnet-add-join")
+            yield Button("+ hosted tailnet", id="tailnet-add-hosted")
+
+    async def on_mount(self) -> None:
+        if not self.query("#tailnet-rows Input"):
+            self.plan.set_tailnets(self.plan.effective_tailnets())
+            await self._remount_rows()
+
+    # -- rows ------------------------------------------------------------------
+
+    def _row_widgets(self, index: int, row: "TailnetRow") -> Iterator[Widget]:
+        from dokploy_wizard.tui.plan import TailnetRow  # noqa: F401 (typing clarity)
+
+        yield Label(
+            f"[bold]network {index + 1}[/bold] — {row.label or row.net_id}",
+            classes="field-label",
+        )
+        yield HintInput("Network id", f"tailnet{index}id", value=row.net_id,
+                        hint_field="tailnet_id")
+        yield HintInput("Label (optional)", f"tailnet{index}label", value=row.label)
+        yield _radio(
+            f"tailnet{index}mode",
+            ("join", "hosted"),
+            row.mode,
+            labels=("join an existing tailnet", "hosted by this box (headscale)"),
         )
         yield Checkbox(
-            "Enable tailscale SSH",
-            value=self.plan.tailscale_enable_ssh,
-            id="check-tailscale_enable_ssh",
+            "Control plane reachable from this network (SSH, panel, report)",
+            value=row.control_plane,
+            id=f"check-tailnet{index}cp",
         )
-        yield _hint("tailscale_enable_ssh")
+        yield _hint("tailnet_control_plane")
+        yield HintInput("Node hostname", f"tailnet{index}hostname", value=row.hostname,
+                        hint_field="tailscale_hostname")
+        yield HintInput("Auth key (joined networks)", f"tailnet{index}key",
+                        value=row.auth_key, password=True, hint_field="tailnet_auth_key")
+        yield HintInput("Advertise tags (csv, tag:…)", f"tailnet{index}tags", value=row.tags,
+                        hint_field="tailscale_tags")
+        yield Checkbox(
+            "Enable Tailscale SSH (joined networks, host daemon only)",
+            value=row.enable_ssh,
+            id=f"check-tailnet{index}ssh",
+        )
+        yield Button("Remove network", id=f"tailnet-{index}-remove")
+
+    async def _remount_rows(self) -> None:
+        container = self.query_one("#tailnet-rows", Vertical)
+        # Textual prunes through the message pump: await the removal or the
+        # fresh mount collides with the still-registered ids (DuplicateIds).
+        await container.remove_children()
+        for index, row in enumerate(self.plan.tailnets):
+            container.mount(*list(self._row_widgets(index, row)))
+
+    def _read_rows(self) -> list["TailnetRow"]:
+        rows: list[TailnetRow] = []
+        for index in range(len(self.plan.tailnets)):
+            try:
+                rows.append(
+                    TailnetRow(
+                        net_id=self.text(f"tailnet{index}id"),
+                        mode=self.radio_value(f"tailnet{index}mode", "join"),
+                        label=self.text(f"tailnet{index}label"),
+                        control_plane=self.checked(f"tailnet{index}cp"),
+                        hostname=self.text(f"tailnet{index}hostname"),
+                        auth_key=self.query_one(
+                            f"#input-tailnet{index}key", Input
+                        ).value.strip(),
+                        tags=self.text(f"tailnet{index}tags"),
+                        enable_ssh=self.checked(f"tailnet{index}ssh"),
+                    )
+                )
+            except Exception:  # noqa: BLE001 - widgets may already be gone mid-edit
+                continue
+        return rows
+
+    # -- events ------------------------------------------------------------------
+
+    @on(Button.Pressed, "#tailnet-add-join")
+    async def _add_join(self) -> None:
+        await self._mutate_rows(
+            lambda rows: rows.append(TailnetRow(net_id=_free_id(rows, "tailnet"), mode="join"))
+        )
+
+    @on(Button.Pressed, "#tailnet-add-hosted")
+    async def _add_hosted(self) -> None:
+        await self._mutate_rows(
+            lambda rows: rows.append(
+                TailnetRow(net_id=_free_id(rows, "headscale"), mode="hosted",
+                           label="Hosted tailnet")
+            )
+        )
+
+    @on(Button.Pressed)
+    async def _remove_row(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        if not button_id.endswith("-remove"):
+            return
+        index = int(button_id.removeprefix("tailnet-").removesuffix("-remove"))
+        await self._mutate_rows(
+            lambda rows: rows.pop(index) if index < len(rows) else None
+        )
+
+    @on(RadioSet.Changed, "#radio-private_network")
+    async def _preset_changed(self, event: RadioSet.Changed) -> None:
+        button = getattr(event, "button", None)
+        if button is None or button.id is None:
+            return
+        value = button.id.removeprefix("radio-private_network-")
+        old = self._read_rows() or list(self.plan.tailnets)
+        preset = rows_for_private_network(value)
+        for row in preset:  # carry typed credentials from the matching old row
+            prior = next((item for item in old if item.mode == row.mode), None)
+            if prior is not None:
+                row.auth_key, row.hostname = prior.auth_key, prior.hostname
+                row.tags, row.enable_ssh = prior.tags, prior.enable_ssh
+                row.control_plane, row.label = prior.control_plane, prior.label
+        self.plan.private_network = value
+        self.plan.set_tailnets(preset)
+        await self._remount_rows()
+
+    async def _mutate_rows(self, edit: "Callable[[list[TailnetRow]], object]") -> None:
+        rows = self._read_rows() or list(self.plan.tailnets)
+        edit(rows)
+        self.plan.set_tailnets(rows)
+        await self._remount_rows()
 
     def collect(self) -> None:
-        self.plan.private_network = self.radio_value("private_network", self.plan.private_network)
-        key = self.text("tailscale_auth_key")
-        if key:
-            self.plan.tailscale_auth_key = key
-        self.plan.tailscale_hostname = self.text("tailscale_hostname")
-        self.plan.tailscale_enable_ssh = self.checked("tailscale_enable_ssh")
+        self.plan.private_network = self.radio_value(
+            "private_network", self.plan.private_network
+        )
+        rows = self._read_rows()
+        self.plan.set_tailnets(rows if rows else self.plan.tailnets)
+
+
+def _free_id(existing_rows: list["TailnetRow"], base: str) -> str:
+    taken = {row.net_id for row in existing_rows}
+    if base not in taken:
+        return base
+    suffix = 2
+    while f"{base}-{suffix}" in taken:
+        suffix += 1
+    return f"{base}-{suffix}"
 
 
 class PacksScreen(FormScreen):
@@ -418,7 +548,7 @@ class PacksScreen(FormScreen):
 
     def collect(self) -> None:
         selected: set[str] = set()
-        if self.plan.private_network in ("headscale", "both"):
+        if any(row.mode == "hosted" for row in self.plan.effective_tailnets()):
             selected.add("headscale")
         for checkbox in self.query(Checkbox):
             if checkbox.id is not None and checkbox.id.startswith("pack-") and checkbox.value:
@@ -1142,6 +1272,8 @@ class WizardApp(App[None]):
     .field-hint { color: $text-muted; height: auto; }
     #fields { height: auto; }
     #actions { align-horizontal: right; padding: 1 0; }
+    #tailnet-rows { height: auto; }
+    #tailnet-add { height: auto; }
     #env-preview, #run-log { height: 1fr; border: round $primary; }
     #run-note { padding: 0 0 1 0; }
     RadioSet { height: auto; }

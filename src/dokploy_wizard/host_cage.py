@@ -177,18 +177,57 @@ class HostCageBackend(Protocol):
     def apply_cage(self) -> None: ...
 
 
-def ufw_pre_enable_commands(*, tailscale_enabled: bool) -> tuple[tuple[str, ...], ...]:
+def ufw_pre_enable_commands(
+    *,
+    tailscale_enabled: bool,
+    tailscale0_control_plane: bool = True,
+    tailnet_ifaces: tuple[tuple[str, bool], ...] = (),
+) -> tuple[tuple[str, ...], ...]:
     """Lockout-safe ordering (man ufw(8) REMOTE MANAGEMENT): every allow
     lands BEFORE enable, so the default-deny flip can never strand the
-    session that is doing the work."""
+    session that is doing the work.
+
+    ADR 0036 per-network control-plane toggles: the host-daemon interface
+    keeps the blanket allow only when its network carries the control plane;
+    otherwise the management trio (22, 3000, 8124) is DENIED interface-wide
+    (guarded inserts, idempotent across re-runs). Namespace lanes add the
+    blanket allow on their host-side veth when — only when — they carry the
+    control plane; the DNAT side of that toggle lives in the netns setup
+    script (tailscale/netns.py).
+    """
     commands: list[tuple[str, ...]] = [
         ("ufw", "allow", "22/tcp"),
         ("ufw", "limit", "22/tcp"),  # 6 connections / 30s, documented
     ]
     if tailscale_enabled:
-        commands.append(("ufw", "allow", "in", "on", "tailscale0"))
+        if tailscale0_control_plane:
+            commands.append(("ufw", "allow", "in", "on", "tailscale0"))
+        else:
+            commands.extend(tailnet_management_deny_commands(iface="tailscale0"))
+    for iface, control_plane in tailnet_ifaces:
+        if control_plane:
+            commands.append(("ufw", "allow", "in", "on", iface))
+        else:
+            commands.extend(tailnet_management_deny_commands(iface=iface))
     commands.append(("ufw", "--force", "enable"))
     return tuple(commands)
+
+
+def tailnet_management_deny_commands(*, iface: str) -> tuple[tuple[str, ...], ...]:
+    """Idempotent guarded deny inserts for the management trio on one iface."""
+    guards: list[tuple[str, ...]] = []
+    for port in (22, 3000, 8124):
+        guards.append(
+            (
+                "sh",
+                "-c",
+                (
+                    f"ufw status | grep -qE '{port}/tcp[[:space:]].*DENY IN[[:space:]]+{iface}$'"
+                    f" || ufw insert 1 deny in on {iface} to any port {port} proto tcp"
+                ),
+            )
+        )
+    return tuple(guards)
 
 
 def ufw_edge_commands() -> tuple[tuple[str, ...], ...]:

@@ -45,7 +45,7 @@ from dokploy_wizard.tui.app import (
     UninstallConfirmScreen,
     WizardApp,
 )
-from dokploy_wizard.tui.plan import Collaborator, InstallPlan
+from dokploy_wizard.tui.plan import Collaborator, InstallPlan, TailnetRow
 
 OUT = Path(tempfile.gettempdir())
 
@@ -79,9 +79,20 @@ def _plan(**overrides: object) -> InstallPlan:
         contabo_client_secret="cs",
         contabo_username="snapshots@example.com",
         contabo_password="cpw",
-        tailscale_auth_key="tskey-example",
-        tailscale_hostname="openmerge",
     )
+    # ADR 0036: the network screen renders one block per tailnet row.
+    rows = [
+        TailnetRow(
+            net_id="tailscale",
+            mode="join",
+            label="My tailnet",
+            hostname="openmerge",
+            auth_key="tskey-example",
+        )
+    ]
+    if overrides.get("private_network") == "both":
+        rows.append(TailnetRow(net_id="headscale", mode="hosted", label="Hosted tailnet"))
+    plan.set_tailnets(rows)
     plan.packs = {"seaweedfs", "coder", "gitea"}
     plan.collaborators = [
         Collaborator(login="ana"),                    # rides the stack password

@@ -37,9 +37,9 @@ def test_the_traps_are_in_the_copy() -> None:
     assert "API Tokens Write" in hints["cloudflare_pairing"]  # the measured 403
     assert "deploy key" in hints["ssh_password"].lower()  # ADR 0030
     assert "used once" in hints["dokploy_admin_password"]
-    assert "headscale = self-hosted tailnet" in hints["private_network"]
-    assert "tailscale = hosted SaaS" in hints["private_network"]
+    assert "hosted = the box runs headscale" in hints["private_network"]  # ADR 0036
+    assert "join = enroll in a tailnet" in hints["private_network"]
     assert "none = no overlay network" in hints["private_network"]
-    assert "headscale + tailscale" in hints["private_network"]  # the both-lane shape
+    assert "both = joined + hosted" in hints["private_network"]
     assert "API section" in hints["cloudflare_account_id"]
     assert "0600" in hints["dry_run"]  # the artifact keeps the env-file hygiene

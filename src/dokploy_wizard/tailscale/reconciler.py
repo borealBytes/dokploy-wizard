@@ -8,15 +8,26 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
-from dokploy_wizard.state.models import DesiredState, OwnedResource, OwnershipLedger, RawEnvInput
+from dokploy_wizard.state.models import (
+    DesiredState,
+    OwnedResource,
+    OwnershipLedger,
+    RawEnvInput,
+    Tailnet,
+)
+from dokploy_wizard.tailnets import LEGACY_TAILNET_ID
 from dokploy_wizard.tailscale.models import (
     TailscaleManagedResource,
     TailscaleNodeStatus,
     TailscalePhase,
     TailscaleResult,
 )
+
+if TYPE_CHECKING:
+    from dokploy_wizard.tailscale.netns import NetnsNodeProvisioner
 
 TAILSCALE_NODE_RESOURCE_TYPE = "tailscale_node"
 TAILSCALE_INSTALL_COMMAND = "curl -fsSL https://tailscale.com/install.sh | sh"
@@ -274,8 +285,19 @@ def reconcile_tailscale(
     desired_state: DesiredState,
     ownership_ledger: OwnershipLedger,
     backend: TailscaleBackend,
+    provisioner: "NetnsNodeProvisioner | None" = None,
+    state_dir: "Path | None" = None,
 ) -> TailscalePhase:
-    if not desired_state.enable_tailscale:
+    """Reconcile every ADR 0036 tailnet lane on this host.
+
+    The first ``join`` network rides the host daemon (pre-0036 behavior,
+    lane-for-lane); every other network — additional joins and the box's own
+    node on a tailnet it hosts — rides a namespace-local daemon through the
+    provisioner. Ledger bookkeeping moves from one row to one row per lane,
+    and lanes that disappear from the desired list are torn down.
+    """
+    nets = desired_state.tailnets or _synthesize_from_mirrors(desired_state)
+    if not nets:
         return TailscalePhase(
             result=TailscaleResult(
                 outcome="skipped",
@@ -290,14 +312,130 @@ def reconcile_tailscale(
             ),
             node_resource_id=None,
         )
-    hostname = desired_state.tailscale_hostname
+    _teardown_missing_lanes(
+        dry_run=dry_run,
+        desired_state=desired_state,
+        ownership_ledger=ownership_ledger,
+        provisioner=provisioner,
+        nets=nets,
+    )
+    net_rows: list[dict[str, object]] = []
+    entries: list[tuple[str, str]] = []
+    primary = next((net for net in nets if net.mode == "join"), None)
+    node_resource_id: str | None = None
+    primary_phase: TailscalePhase | None = None
+    if primary is not None:
+        primary_phase = _reconcile_host_daemon(
+            dry_run=dry_run,
+            raw_env=raw_env,
+            desired_state=desired_state,
+            ownership_ledger=ownership_ledger,
+            backend=backend,
+            net=primary,
+            state_dir=state_dir,
+        )
+        node_resource_id = primary_phase.node_resource_id
+        net_rows.append(
+            {
+                "net_id": primary.net_id,
+                "mode": primary.mode,
+                "label": primary.label,
+                "lane": "host-daemon",
+                "hostname": primary.hostname,
+                "control_plane": primary.control_plane,
+                "online": bool(
+                    primary_phase.result.status is not None and primary_phase.result.status.online
+                ),
+                "outcome": primary_phase.result.outcome,
+            }
+        )
+    for net in nets:
+        if primary is not None and net.net_id == primary.net_id:
+            continue
+        row = _reconcile_namespace_lane(
+            dry_run=dry_run,
+            raw_env=raw_env,
+            desired_state=desired_state,
+            ownership_ledger=ownership_ledger,
+            provisioner=provisioner,
+            state_dir=state_dir,
+            net=net,
+        )
+        if row["resource_id"] is not None:
+            entries.append((net.net_id, str(row.pop("resource_id"))))
+        net_rows.append({key: value for key, value in row.items() if key != "resource_id"})
+    if dry_run:
+        outcome = "plan_only"
+    else:
+        outcome = "applied"
+    base = primary_phase.result if primary_phase is not None else None
+    result = TailscaleResult(
+        outcome=outcome,
+        enabled=True,
+        hostname=None if base is None else base.hostname,
+        node=None if base is None else base.node,
+        ssh_enabled=False if base is None else base.ssh_enabled,
+        tags=() if base is None else base.tags,
+        subnet_routes=() if base is None else base.subnet_routes,
+        status=None if base is None else base.status,
+        notes=_merge_notes(
+            () if base is None else base.notes,
+            tuple(
+                f"Tailnet '{row['net_id']}' ({row['mode']}, lane {row['lane']}): {row['outcome']}."
+                for row in net_rows
+                if row["lane"] == "namespace"
+            ),
+        ),
+        tailnets=tuple(net_rows),
+    )
+    return TailscalePhase(
+        result=result, node_resource_id=node_resource_id, net_resource_entries=tuple(entries)
+    )
+
+
+def _merge_notes(*groups: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(item for group in groups for item in group)
+
+
+def _synthesize_from_mirrors(desired_state: DesiredState) -> tuple["Tailnet", ...]:
+    """Manual/legacy DesiredState constructions carry the mirrors alone."""
+    from dokploy_wizard.state.models import Tailnet
+
+    if not desired_state.enable_tailscale:
+        return ()
+    return (
+        Tailnet(
+            net_id=LEGACY_TAILNET_ID,
+            mode="join",
+            label="Tailscale",
+            control_plane=True,
+            hostname=desired_state.tailscale_hostname,
+            tags=desired_state.tailscale_tags,
+            subnet_routes=desired_state.tailscale_subnet_routes,
+            enable_ssh=desired_state.tailscale_enable_ssh,
+        ),
+    )
+
+
+def _reconcile_host_daemon(
+    *,
+    dry_run: bool,
+    raw_env: RawEnvInput,
+    desired_state: DesiredState,
+    ownership_ledger: OwnershipLedger,
+    backend: TailscaleBackend,
+    net: "Tailnet",
+    state_dir: "Path | None",
+) -> TailscalePhase:
+    """The pre-ADR-0036 single-node flow, verbatim, for the first join net."""
+    hostname = net.hostname
     if hostname is None:
         raise TailscaleError(
             "Desired state is missing tailscale_hostname while Tailscale is enabled."
         )
-    auth_key = raw_env.values.get("TAILSCALE_AUTH_KEY")
+    auth_key = _auth_key_for(net, raw_env, state_dir)
     if auth_key is None:
-        raise TailscaleError("TAILSCALE_AUTH_KEY is required when Tailscale is enabled.")
+        raise TailscaleError(_missing_key_message(net))
     owned_resource = _find_owned_resource(ownership_ledger, desired_state.stack_name)
     if owned_resource is not None:
         existing = backend.get_node(owned_resource.resource_id)
@@ -320,9 +458,9 @@ def reconcile_tailscale(
                     enabled=True,
                     hostname=hostname,
                     node=existing,
-                    ssh_enabled=desired_state.tailscale_enable_ssh,
-                    tags=desired_state.tailscale_tags,
-                    subnet_routes=desired_state.tailscale_subnet_routes,
+                    ssh_enabled=net.enable_ssh,
+                    tags=net.tags,
+                    subnet_routes=net.subnet_routes,
                     status=status,
                     notes=("Tailscale configuration is already present and would be preserved.",),
                 ),
@@ -331,9 +469,9 @@ def reconcile_tailscale(
         applied = backend.apply(
             resource_name=hostname,
             auth_key=auth_key,
-            enable_ssh=desired_state.tailscale_enable_ssh,
-            tags=desired_state.tailscale_tags,
-            subnet_routes=desired_state.tailscale_subnet_routes,
+            enable_ssh=net.enable_ssh,
+            tags=net.tags,
+            subnet_routes=net.subnet_routes,
         )
         status = backend.get_status(hostname)
         if status is None:
@@ -344,9 +482,9 @@ def reconcile_tailscale(
                 enabled=True,
                 hostname=hostname,
                 node=applied,
-                ssh_enabled=desired_state.tailscale_enable_ssh,
-                tags=desired_state.tailscale_tags,
-                subnet_routes=desired_state.tailscale_subnet_routes,
+                ssh_enabled=net.enable_ssh,
+                tags=net.tags,
+                subnet_routes=net.subnet_routes,
                 status=status,
                 notes=("Tailscale host access is configured and verified.",),
             ),
@@ -367,9 +505,9 @@ def reconcile_tailscale(
                     resource_id=planned_id,
                     resource_name=hostname,
                 ),
-                ssh_enabled=desired_state.tailscale_enable_ssh,
-                tags=desired_state.tailscale_tags,
-                subnet_routes=desired_state.tailscale_subnet_routes,
+                ssh_enabled=net.enable_ssh,
+                tags=net.tags,
+                subnet_routes=net.subnet_routes,
                 status=None,
                 notes=("Tailscale would be installed if needed and enrolled with tailscale up.",),
             ),
@@ -378,9 +516,9 @@ def reconcile_tailscale(
     applied = backend.apply(
         resource_name=hostname,
         auth_key=auth_key,
-        enable_ssh=desired_state.tailscale_enable_ssh,
-        tags=desired_state.tailscale_tags,
-        subnet_routes=desired_state.tailscale_subnet_routes,
+        enable_ssh=net.enable_ssh,
+        tags=net.tags,
+        subnet_routes=net.subnet_routes,
     )
     status = backend.get_status(hostname)
     if status is None:
@@ -391,9 +529,9 @@ def reconcile_tailscale(
             enabled=True,
             hostname=hostname,
             node=applied,
-            ssh_enabled=desired_state.tailscale_enable_ssh,
-            tags=desired_state.tailscale_tags,
-            subnet_routes=desired_state.tailscale_subnet_routes,
+            ssh_enabled=net.enable_ssh,
+            tags=net.tags,
+            subnet_routes=net.subnet_routes,
             status=status,
             notes=("Tailscale host access is configured and verified.",),
         ),
@@ -401,15 +539,166 @@ def reconcile_tailscale(
     )
 
 
+def _reconcile_namespace_lane(
+    *,
+    dry_run: bool,
+    raw_env: RawEnvInput,
+    desired_state: DesiredState,
+    ownership_ledger: OwnershipLedger,
+    provisioner: "NetnsNodeProvisioner | None",
+    state_dir: "Path | None",
+    net: "Tailnet",
+) -> dict[str, object]:
+    """One namespace-local node: hosted join or additional joined network."""
+    from dokploy_wizard.tailscale.netns import node_plan
+
+    login_server: str | None = None
+    identity: dict[str, object] = {
+        "net_id": net.net_id,
+        "mode": net.mode,
+        "label": net.label,
+        "hostname": net.hostname,
+        "control_plane": net.control_plane,
+    }
+    if net.mode == "hosted":
+        headscale_hostname = desired_state.hostnames.get("headscale")
+        if headscale_hostname is None:
+            raise TailscaleError(
+                f"Hosted tailnet '{net.net_id}' has no headscale hostname in desired state."
+            )
+        login_server = f"https://{headscale_hostname}"
+    if dry_run:
+        plan = node_plan(net.net_id, control_plane=net.control_plane)
+        return {**identity, **plan, "outcome": "plan_only", "resource_id": None}
+    if provisioner is None:
+        raise TailscaleError(
+            f"Tailnet '{net.net_id}' needs the namespace lane but no provisioner is wired."
+        )
+    auth_key = _auth_key_for(net, raw_env, state_dir)
+    if auth_key is None and net.mode == "hosted":
+        auth_key = _ensure_hosted_key(
+            provisioner=provisioner,
+            desired_state=desired_state,
+            net=net,
+            state_dir=state_dir,
+        )
+    if auth_key is None:
+        raise TailscaleError(_missing_key_message(net))
+    status = provisioner.status(net_id=net.net_id, hostname=str(net.hostname))
+    if status is None or not status.online:
+        status = provisioner.ensure(
+            net_id=net.net_id,
+            hostname=str(net.hostname),
+            login_server=login_server,
+            auth_key=auth_key,
+            tags=net.tags,
+            subnet_routes=net.subnet_routes,
+            enable_ssh=net.enable_ssh,
+            control_plane=net.control_plane,
+        )
+    plan = node_plan(net.net_id, control_plane=net.control_plane)
+    return {
+        **identity,
+        **plan,
+        "outcome": "applied" if status.online else "applied-offline",
+        "online": status.online,
+        "resource_id": f"{net.hostname}@{net.net_id}",
+    }
+
+
+def _ensure_hosted_key(
+    *,
+    provisioner: "NetnsNodeProvisioner | None",
+    desired_state: DesiredState,
+    net: "Tailnet",
+    state_dir: "Path | None",
+) -> str | None:
+    from dokploy_wizard.tailscale.netns import ShellNetnsProvisioner
+
+    if state_dir is None or not isinstance(provisioner, ShellNetnsProvisioner):
+        return None
+    service_name = f"{desired_state.stack_name}-headscale"
+    return provisioner.ensure_hosted_key(
+        net_id=net.net_id,
+        service_name=service_name,
+        user_login=f"{desired_state.stack_name}-node",
+    )
+
+
+def _teardown_missing_lanes(
+    *,
+    dry_run: bool,
+    desired_state: DesiredState,
+    ownership_ledger: OwnershipLedger,
+    provisioner: "NetnsNodeProvisioner | None",
+    nets: tuple["Tailnet", ...],
+) -> None:
+    """Ledger rows for lanes the desired list dropped stop their netns."""
+    wanted = {net.net_id for net in nets}
+    stack_scope_prefix = f"stack:{desired_state.stack_name}:tailscale:"
+    stale: list[str] = []
+    for resource in ownership_ledger.resources:
+        if resource.resource_type != TAILSCALE_NODE_RESOURCE_TYPE:
+            continue
+        if resource.scope.startswith(stack_scope_prefix):
+            net_id = resource.scope[len(stack_scope_prefix) :]
+            if net_id not in wanted:
+                stale.append(net_id)
+    if not stale or dry_run or provisioner is None:
+        return
+    for net_id in stale:
+        provisioner.teardown(net_id=net_id)
+
+
+def _auth_key_for(net: "Tailnet", raw_env: RawEnvInput, state_dir: "Path | None") -> str | None:
+    from dokploy_wizard.tailnets import env_field_for
+    from dokploy_wizard.tailscale.netns import read_stored_tailnet_key
+
+    for key in (env_field_for(net.net_id, "AUTH_KEY"),):
+        value = (raw_env.values.get(key) or "").strip()
+        if value:
+            return value
+    if net.net_id == LEGACY_TAILNET_ID:
+        value = (raw_env.values.get("TAILSCALE_AUTH_KEY") or "").strip()
+        if value:
+            return value
+    if state_dir is not None:
+        return read_stored_tailnet_key(state_dir, net.net_id)
+    return None
+
+
+def _missing_key_message(net: "Tailnet") -> str:
+    from dokploy_wizard.tailnets import env_field_for
+
+    if net.mode == "hosted":
+        return (
+            f"No join key for hosted tailnet '{net.net_id}': the key lane "
+            "(tailnet-keys/<id>.key) was empty and the headscale CLI mint "
+            "could not run (no state directory or provisioner lane)."
+        )
+    return (
+        f"{env_field_for(net.net_id, 'AUTH_KEY')} is required to join tailnet "
+        f"'{net.net_id}' (or write the key to tailnet-keys/{net.net_id}.key "
+        "in the state directory)."
+    )
+
+
 def build_tailscale_ledger(
-    *, existing_ledger: OwnershipLedger, stack_name: str, node_resource_id: str | None
+    *,
+    existing_ledger: OwnershipLedger,
+    stack_name: str,
+    node_resource_id: str | None,
+    net_resource_entries: tuple[tuple[str, str], ...] = (),
 ) -> OwnershipLedger:
     resources = [
         resource
         for resource in existing_ledger.resources
         if not (
             resource.resource_type == TAILSCALE_NODE_RESOURCE_TYPE
-            and resource.scope == _node_scope(stack_name)
+            and (
+                resource.scope == _node_scope(stack_name)
+                or resource.scope.startswith(f"{_node_scope(stack_name)}:")
+            )
         )
     ]
     if node_resource_id is not None:
@@ -418,6 +707,14 @@ def build_tailscale_ledger(
                 resource_type=TAILSCALE_NODE_RESOURCE_TYPE,
                 resource_id=node_resource_id,
                 scope=_node_scope(stack_name),
+            )
+        )
+    for net_id, resource_id in net_resource_entries:
+        resources.append(
+            OwnedResource(
+                resource_type=TAILSCALE_NODE_RESOURCE_TYPE,
+                resource_id=resource_id,
+                scope=_tailnet_scope(stack_name, net_id),
             )
         )
     return OwnershipLedger(
@@ -444,6 +741,10 @@ def _find_owned_resource(
 
 def _node_scope(stack_name: str) -> str:
     return f"stack:{stack_name}:tailscale"
+
+
+def _tailnet_scope(stack_name: str, net_id: str) -> str:
+    return f"stack:{stack_name}:tailscale:{net_id}"
 
 
 def _command_stdout_or_none(result: CommandResult) -> str | None:

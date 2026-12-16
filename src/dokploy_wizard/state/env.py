@@ -8,7 +8,12 @@ from pathlib import Path
 from urllib import parse
 
 from dokploy_wizard.core.planner import build_shared_core_plan
-from dokploy_wizard.state.models import DesiredState, RawEnvInput, StateValidationError
+from dokploy_wizard.state.models import (
+    DesiredState,
+    RawEnvInput,
+    StateValidationError,
+    Tailnet,
+)
 
 _ENV_KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
@@ -57,17 +62,49 @@ def resolve_desired_state(raw_env: RawEnvInput) -> DesiredState:
     pack_selection = resolve_pack_selection(values, root_domain=root_domain)
     hostnames.update(pack_selection.hostnames)
 
+    tailnet_mirrors = _resolve_tailnet_mirrors(values)
+    if tailnet_mirrors is not None:
+        tailnets, enable_tailscale, ts_hostname, ts_ssh, ts_tags, ts_routes = tailnet_mirrors
+    else:
+        # Legacy block: synthesize the one-entry list it means (same shape
+        # DesiredState.from_dict applies to old docs) so a converged box
+        # compares equal across the upgrade instead of phantom-planning.
+        from dokploy_wizard.tailnets import _legacy_tailnet
+
+        enable_tailscale = _resolve_tailscale_enabled(values)
+        ts_hostname = _resolve_tailscale_hostname(values)
+        ts_ssh = _resolve_tailscale_enable_ssh(values)
+        ts_tags = _resolve_tailscale_csv(values, key="TAILSCALE_TAGS")
+        ts_routes = _resolve_tailscale_csv(values, key="TAILSCALE_SUBNET_ROUTES")
+        tailnets = _legacy_tailnet(values, stack_name=stack_name)
+        if tailnets:
+            net = tailnets[0]
+            tailnets = (
+                Tailnet(
+                    net_id=net.net_id,
+                    mode=net.mode,
+                    label=net.label,
+                    control_plane=net.control_plane,
+                    hostname=ts_hostname,
+                    auth_key=net.auth_key,
+                    tags=ts_tags,
+                    subnet_routes=ts_routes,
+                    enable_ssh=ts_ssh,
+                ),
+            )
+
     return DesiredState(
         format_version=1,
         stack_name=stack_name,
         root_domain=root_domain,
         dokploy_url=f"https://{hostnames['dokploy']}",
         dokploy_api_url=_resolve_dokploy_api_url(values),
-        enable_tailscale=_resolve_tailscale_enabled(values),
-        tailscale_hostname=_resolve_tailscale_hostname(values),
-        tailscale_enable_ssh=_resolve_tailscale_enable_ssh(values),
-        tailscale_tags=_resolve_tailscale_csv(values, key="TAILSCALE_TAGS"),
-        tailscale_subnet_routes=_resolve_tailscale_csv(values, key="TAILSCALE_SUBNET_ROUTES"),
+        enable_tailscale=enable_tailscale,
+        tailscale_hostname=ts_hostname,
+        tailscale_enable_ssh=ts_ssh,
+        tailscale_tags=ts_tags,
+        tailscale_subnet_routes=ts_routes,
+        tailnets=tailnets,
         cloudflare_access_otp_emails=_resolve_access_otp_emails(values),
         litellm_model_access_allow_new_users=_resolve_litellm_model_access_flag(values),
         casdoor_front_door=casdoor_front_door_enabled(values),
@@ -337,7 +374,42 @@ def _resolve_tailscale_csv(values: dict[str, str], *, key: str) -> tuple[str, ..
     return items
 
 
+def _resolve_tailnet_mirrors(
+    values: dict[str, str],
+) -> "tuple[tuple[Tailnet, ...], bool, str | None, bool, tuple[str, ...], tuple[str, ...]] | None":
+    """New-format (TAILNETS) mirror values, or None when the legacy block rules."""
+    from dokploy_wizard.tailnets import resolve_tailnets
+
+    if not (values.get("TAILNETS") or "").strip():
+        return None
+    stack_name = _get_configured_value(values, "STACK_NAME") or derive_stack_name_from_root_domain(
+        _require_value(values, "ROOT_DOMAIN")
+    )
+    tailnets = resolve_tailnets(values, stack_name=stack_name)
+    first_join = next((net for net in tailnets if net.mode == "join"), None)
+    derived = any(net.mode == "join" for net in tailnets)
+    declared = _get_configured_value(values, "ENABLE_TAILSCALE")
+    if declared is not None and _parse_bool(declared, key="ENABLE_TAILSCALE") != derived:
+        raise StateValidationError(
+            "ENABLE_TAILSCALE contradicts the joined TAILNETS list: drop the flag "
+            "or fix the list (the flag mirrors the join-mode entries)."
+        )
+    return (
+        tailnets,
+        derived,
+        None if first_join is None else first_join.hostname,
+        False if first_join is None else first_join.enable_ssh,
+        () if first_join is None else first_join.tags,
+        () if first_join is None else first_join.subnet_routes,
+    )
+
+
 def _validate_tailscale_env(*, enabled: bool, values: dict[str, str]) -> None:
+    if (values.get("TAILNETS") or "").strip():
+        # ADR 0036: with the list keys present the per-net validation in
+        # resolve_tailnets owns the posture; the legacy block was already
+        # rejected there if anything was carried.
+        return
     tailscale_keys = {
         "TAILSCALE_AUTH_KEY",
         "TAILSCALE_HOSTNAME",

@@ -66,7 +66,17 @@ _SUPPORTED_TAILSCALE_KEYS = {
     "TAILSCALE_ENABLE_SSH",
     "TAILSCALE_TAGS",
     "TAILSCALE_SUBNET_ROUTES",
+    # ADR 0036: the list key. The per-net keys (TAILNET_<ID>_* ) are matched
+    # by prefix wherever this set is used — see _touches_tailnets().
+    "TAILNETS",
 }
+
+
+def _touches_tailnets(changed_keys: set[str]) -> bool:
+    """True when any ADR 0036 list key moved (exact set plus the prefix lane)."""
+    return "TAILNETS" in changed_keys or any(
+        key.startswith("TAILNET_") for key in changed_keys
+    )
 _SUPPORTED_ACCESS_KEYS = {"CLOUDFLARE_ACCESS_OTP_EMAILS"}
 # ADR 0029: the cutover-only ACME staging knob must survive a modify pass —
 # it is the edge's static-config posture, read straight from raw env by the
@@ -471,7 +481,9 @@ def applicable_phases_for(desired_state: DesiredState) -> tuple[str, ...]:
         phases.add("seaweedfs")
     if "headscale" in desired_state.selected_packs:
         phases.add("headscale")
-    if desired_state.enable_tailscale:
+    if desired_state.enable_tailscale or desired_state.tailnets:
+        # ADR 0036: a hosted-only posture (namespace-local node, no host
+        # daemon join) still needs the tailscale phase to own the node lane.
         phases.add("tailscale")
     if "matrix" in desired_state.enabled_packs:
         phases.add("matrix")
@@ -588,6 +600,8 @@ def classify_modify_request(
         # so the guard matches the prefix; the coder identity lane — and the
         # standalone sync-identities verb — converge declared passwords.
         if not key.startswith(COLLABORATOR_PASSWORD_PREFIX)
+        # ADR 0036: per-net tailnet keys are dynamic (one block per network).
+        and not key.startswith("TAILNET_")
     )
     if existing_desired.stack_name != requested_desired.stack_name:
         reasons.append("STACK_NAME changes are unsupported in Task 11.")
@@ -612,7 +626,13 @@ def classify_modify_request(
     tailscale_disable_only = (
         existing_desired.enable_tailscale and not requested_desired.enable_tailscale
     )
-    if effective_changed_keys & _SUPPORTED_TAILSCALE_KEYS and requested_desired.enable_tailscale:
+    if (
+        effective_changed_keys & _SUPPORTED_TAILSCALE_KEYS
+        or _touches_tailnets(effective_changed_keys)
+    ) and (
+        requested_desired.enable_tailscale
+        or any(net.mode == "hosted" for net in requested_desired.tailnets)
+    ):
         phases_to_run.add("tailscale")
     if effective_changed_keys & {"DOKPLOY_ADMIN_EMAIL", "DOKPLOY_ADMIN_PASSWORD"}:
         # The admin credentials are runtime inputs, not just bootstrap ones:

@@ -127,3 +127,16 @@ rides the private-network answer; the tailscale choice skips it, and the legacy
 `PACKS` line naming it was rewritten out); the 12-entry drift roster after the
 first inspect is Dokploy's task-hash runtime-name churn — label-backed,
 uninstall-safe, cosmetic ledger freshness.
+
+## Addendum — 2026-12-16 (multi-tailnet rows, ADR 0036)
+
+The network screen's single tailscale field group was replaced by the ADR
+0036 row list: the four-way radio stays as a **preset selector** and the
+rows are truth. Hydration turns a legacy `TAILSCALE_*` block *and* the pack
+flags into rows so re-running the TUI over a live box rewrites it onto the
+list model without dropping a network; the writer emits `TAILNETS=` plus the
+per-net keys and always pops the legacy block. The pilot happy path now
+writes the list model (`TAILNETS=headscale`), and the screen's rows section
+mounts through an awaited `remove_children()` re-render (Textual prunes on
+the message pump — mounting over pending removals raises `DuplicateIds`,
+caught by the pilot test the day the rows landed).

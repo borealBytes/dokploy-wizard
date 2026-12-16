@@ -49,7 +49,10 @@ def test_pilot_happy_path_writes_the_env_file(tmp_path: Path) -> None:
     async def drive() -> None:
         plan = InstallPlan(env_path=tmp_path / ".install.env")
         app = WizardApp(plan)
-        async with app.run_test(size=(120, 100)) as pilot:
+        # ADR 0036 made the network screen taller (one block per row); the
+        # pilot window must fit the whole form so #next clicks hit the
+        # button, not the footer bar (an operator scrolls the real thing).
+        async with app.run_test(size=(120, 160)) as pilot:
             assert _screen_name(app.screen) == "ModeScreen"
             await pilot.click("#next")
             assert _screen_name(app.screen) == "TargetScreen"
@@ -85,6 +88,8 @@ def test_pilot_happy_path_writes_the_env_file(tmp_path: Path) -> None:
             await pilot.click("#next")
             assert _screen_name(app.screen) == "ReviewScreen"
 
+            app.screen.query_one("#save", Button).scroll_visible(animate=False)
+            await pilot.pause()
             await pilot.click("#save")
             await pilot.pause()
 
@@ -92,6 +97,7 @@ def test_pilot_happy_path_writes_the_env_file(tmp_path: Path) -> None:
 
     written = parse_env_file(tmp_path / ".install.env")
     assert written.values["ROOT_DOMAIN"] == "example.com"
+    assert written.values["TAILNETS"] == "headscale"  # ADR 0036 default answer
     assert written.values["PACKS"] == "coder,gitea,matrix,seaweedfs"
     assert written.values["CODER_COLLABORATOR_PASSWORD_ANA"] == "secretpw"
     assert written.values["WIZARD_ALERT_EMAIL"] == "ops@example.com"

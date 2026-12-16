@@ -215,8 +215,19 @@ class UbuntuAptHostPrerequisiteBackend:
         self._ssh_lane_disabled = bool(_optional_bool(values, "SSH_KEY_DISABLE")) or bool(
             _optional_bool(values, "HOST_PREREQ_HOST_SSH_READY")
         )
-        self._tailscale_enabled = (values.get("ENABLE_TAILSCALE", "false").lower()
-                                   in {"1", "true", "yes", "on"})
+        # ADR 0036: the whole per-network ufw posture comes from one resolver
+        # so the legacy flag and the new list keys can never disagree here.
+        from dokploy_wizard.state.env import derive_stack_name_from_root_domain
+        from dokploy_wizard.tailnets import cage_posture
+
+        _posture = cage_posture(
+            values,
+            stack_name=(values.get("STACK_NAME") or "").strip()
+            or derive_stack_name_from_root_domain(values.get("ROOT_DOMAIN") or ""),
+        )
+        self._tailscale_enabled = _posture.tailscale_enabled
+        self._tailscale0_control_plane = _posture.tailscale0_control_plane
+        self._tailnet_ifaces = _posture.tailnet_ifaces
         # ADR 0033 alert lane: opt-in by mail target (no address, no lane).
         # The sender defaults to the relay's own authenticated from-address
         # so the shared-core Postfix relay never rejects our own mail.
@@ -606,7 +617,11 @@ class UbuntuAptHostPrerequisiteBackend:
         if self._cage_disabled:
             return
         # Lockout ordering (man ufw(8)): every allow lands BEFORE enable.
-        for command in ufw_pre_enable_commands(tailscale_enabled=self._tailscale_enabled):
+        for command in ufw_pre_enable_commands(
+            tailscale_enabled=self._tailscale_enabled,
+            tailscale0_control_plane=self._tailscale0_control_plane,
+            tailnet_ifaces=self._tailnet_ifaces,
+        ):
             self._run_privileged_command(command, failure_detail=f"applying {' '.join(command)}")
         # Edge allows BEFORE daemon surgery: the rollout measured that a
         # failed docker restart between enable and the edge allows strands

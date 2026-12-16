@@ -176,7 +176,15 @@ def _validate_phase(
             ).result
             if tailscale.outcome == "skipped":
                 return DriftEntry(phase=phase, status="ok", detail="Tailscale remains skipped.")
-            if tailscale.node is None or tailscale.node.action != "reuse_owned":
+            # ADR 0036: the host-daemon lane must still be owned-reuse when a
+            # join network rides it. Namespace-only postures (hosted tailnet
+            # without a host-daemon join) carry their proof in the ledger
+            # rows; live netns health is verified by the phase itself, not
+            # this dry-run pass.
+            host_lane = any(row.get("lane") == "host-daemon" for row in tailscale.tailnets)
+            if host_lane and (
+                tailscale.node is None or tailscale.node.action != "reuse_owned"
+            ):
                 action = None if tailscale.node is None else tailscale.node.action
                 return DriftEntry(
                     phase=phase,

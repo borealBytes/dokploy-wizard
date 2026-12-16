@@ -70,8 +70,10 @@ what the fail2ban jail is there to punish.
 
 - **Where it listens.** The httpd binds `0.0.0.0` on purpose, but UFW never
   gets an allow rule for `:8124`, so the public path dies at the default-deny.
-  You reach it on the tailnet (`http://<tailscale-ip>:8124/`, the blanket
-  `tailscale0` allow covers it) and on the box itself (loopback). There is no
+  You reach it on the tailnet (`http://<tailscale-ip>:8124/` — whichever
+  networks carry the control plane: the blanket `tailscale0` allow on the
+  host-daemon net, DNAT plus veth allow on namespace lanes, per ADR 0036)
+  and on the box itself (loopback). There is no
   public URL and no auth page — the tailnet *is* the access control.
 - **Refresh it now.** The page is regenerated hourly-ish. To force it:
   `systemctl start dokploy-wizard-report` (then reload the page). The `security`

@@ -164,7 +164,12 @@ from dokploy_wizard.state import (
 )
 from dokploy_wizard.state.inspection import build_live_drift_report
 from dokploy_wizard.state.models import LITELLM_WORKSPACE_ISSUER_CONSUMER
-from dokploy_wizard.tailscale import ShellTailscaleBackend, TailscaleBackend, TailscaleError
+from dokploy_wizard.tailscale import (
+    ShellNetnsProvisioner,
+    ShellTailscaleBackend,
+    TailscaleBackend,
+    TailscaleError,
+)
 from dokploy_wizard.uninstall import (
     ShellUninstallBackend,
     UninstallBackend,
@@ -2328,6 +2333,7 @@ def _run_lifecycle_flow(
     raw_env: RawEnvInput | None,
     bootstrap_backend: DokployBootstrapBackend | None,
     tailscale_backend: TailscaleBackend | None,
+    tailscale_netns_backend: Any | None = None,
     networking_backend: Any | None,
     shared_core_backend: SharedCoreBackend | None,
     headscale_backend: HeadscaleBackend | None,
@@ -2587,6 +2593,9 @@ def _run_lifecycle_flow(
     if not dry_run and lifecycle_plan.mode != "noop":
         write_target_state(state_dir, persistable_raw_env, desired_state)
     tailscale_phase_backend = tailscale_backend or ShellTailscaleBackend(raw_env)
+    tailscale_netns_phase_backend = tailscale_netns_backend or ShellNetnsProvisioner(
+        raw_env.values, state_dir=state_dir
+    )
     cloudflare_backend = networking_backend or CloudflareApiBackend(raw_env)
     dokploy_session_client = _build_dokploy_session_client(
         raw_env=raw_env,
@@ -2675,6 +2684,7 @@ def _run_lifecycle_flow(
         seaweedfs=seaweedfs_phase_backend,
         coder=coder_phase_backend,
         dokploy=dokploy_token_client,
+        tailscale_netns=tailscale_netns_phase_backend,
     )
 
     try:

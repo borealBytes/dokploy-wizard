@@ -49,10 +49,22 @@ HINTS: dict[str, str] = {
     "a scoped token automatically: keep API Tokens Write ticked under Sensitive "
     "scopes — unchecking it 403s the mint.",
     # --- private network ------------------------------------------------------------
-    "private_network": "headscale = self-hosted tailnet behind the door (pack); "
-    "tailscale = hosted SaaS (needs an auth key); none = no overlay network; "
-    "headscale + tailscale = both lanes at once (the shape an env file may "
-    "already carry — the modifier keeps what the box runs).",
+    "private_network": "quick shapes (ADR 0036): hosted = the box runs headscale and "
+    "joins its own tailnet; join = enroll in a tailnet that already exists (SaaS or "
+    "any headscale); none = no overlay network; both = joined + hosted together. "
+    "The rows below are "
+    "the truth — add, rename, and toggle as many networks as you want; the "
+    "preset only reseeds when you change this answer.",
+    "tailnet_id": "lowercase name for this network (used in env keys and the key "
+    "file name: tailnet-keys/<id>.key). The FIRST joined network owns the host "
+    "daemon; every other network gets its own namespace node.",
+    "tailnet_auth_key": "SaaS: console.tailscale.com/admin → Keys → generate (a "
+    "REUSABLE key lets the wizard re-login unattended — one-shot keys log the "
+    "node out on every re-auth, measured). Hosted rows mint their own preauth "
+    "key on apply and save it to the key lane, 0600, like the deploy key.",
+    "tailnet_control_plane": "on = SSH :22, the Dokploy panel :3000, and the report "
+    ":8124 answer on this network. At least one network must be on or the box "
+    "locks its operator out; more than one may be on.",
     "tailscale_auth_key": "tsc.io/admin → Keys → generate (ephemeral or reusable + the "
     "tags this host should carry); lets the box join your tailnet unattended.",
     "tailscale_hostname": "the node name on your tailnet — becomes the report URL host "

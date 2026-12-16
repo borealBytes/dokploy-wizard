@@ -80,6 +80,9 @@ class LifecycleBackends:
     # ADR 0029 fix 9: the networking phase speaks the Dokploy settings env
     # lane (traefik DNS-01 token); the session client rides along here.
     dokploy: Any | None = None
+    # ADR 0036: the namespace lane for additional/hosted tailnets. Optional
+    # so single-tailnet (pre-0036) wiring keeps constructing backends as-is.
+    tailscale_netns: Any | None = None
 
 
 def execute_lifecycle_plan(
@@ -149,6 +152,8 @@ def execute_lifecycle_plan(
                 desired_state=desired_state,
                 ownership_ledger=current_ledger,
                 backend=backends.tailscale,
+                provisioner=backends.tailscale_netns,
+                state_dir=state_dir,
             )
             phase_results[phase] = tailscale.result.to_dict()
             if not dry_run:
@@ -156,6 +161,7 @@ def execute_lifecycle_plan(
                     existing_ledger=current_ledger,
                     stack_name=desired_state.stack_name,
                     node_resource_id=tailscale.node_resource_id,
+                    net_resource_entries=tailscale.net_resource_entries,
                 )
                 write_ownership_ledger(state_dir, current_ledger)
         elif phase == "networking":
@@ -479,6 +485,8 @@ def _preserved_result(
             desired_state=desired_state,
             ownership_ledger=ownership_ledger,
             backend=backends.tailscale,
+            provisioner=backends.tailscale_netns,
+            state_dir=state_dir,
         ).result.to_dict()
         if result["outcome"] != "skipped":
             result["outcome"] = "already_present"

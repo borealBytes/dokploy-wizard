@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from dokploy_wizard.state.env import parse_env_file
+from dokploy_wizard.state.env import parse_env_file, resolve_desired_state
 from dokploy_wizard.tui.hints import HINTS
-from dokploy_wizard.tui.plan import Collaborator, InstallPlan
+from dokploy_wizard.tui.plan import Collaborator, InstallPlan, TailnetRow
 
 
 def _plan(**overrides: object) -> InstallPlan:
@@ -45,6 +45,13 @@ def test_plan_builds_the_guided_flow_env_shape() -> None:
         "DOKPLOY_ADMIN_PASSWORD": "pw-1",
         "ENABLE_HEADSCALE": "true",
         "ENABLE_TAILSCALE": "false",
+        # ADR 0036: the default answer ("hosted tailnet") writes the list
+        # model, not the legacy block.
+        "TAILNETS": "headscale",
+        "TAILNET_HEADSCALE_MODE": "hosted",
+        "TAILNET_HEADSCALE_LABEL": "Hosted tailnet",
+        "TAILNET_HEADSCALE_CONTROL_PLANE": "true",
+        "TAILNET_HEADSCALE_HOSTNAME": "example-com-headscale",
         "CLOUDFLARE_API_TOKEN": "cf-token",
         "CLOUDFLARE_ACCOUNT_ID": "acct-1",
         "PACKS": "coder,gitea,seaweedfs",
@@ -173,26 +180,69 @@ def test_contabo_lane_is_all_four_or_silence() -> None:
 
 
 def test_tailscale_network_swaps_the_flag_block() -> None:
-    plan = _plan(
-        private_network="tailscale",
-        tailscale_auth_key="tskey-1",
-        tailscale_hostname="openmerge",
-        tailscale_enable_ssh=True,
-        tailscale_tags=("tag:box",),
-    )
+    plan = _plan(private_network="tailscale")
+    plan.tailnets = [
+        TailnetRow(
+            net_id="tailscale",
+            mode="join",
+            hostname="openmerge",
+            auth_key="tskey-1",
+            tags="tag:box",
+            enable_ssh=True,
+        )
+    ]
     assert not plan.screen_errors("network")
     values = plan.build_raw_env().values
     assert values["ENABLE_HEADSCALE"] == "false"
     assert values["ENABLE_TAILSCALE"] == "true"
-    assert values["TAILSCALE_AUTH_KEY"] == "tskey-1"
-    assert values["TAILSCALE_HOSTNAME"] == "openmerge"
-    assert values["TAILSCALE_ENABLE_SSH"] == "true"
-    assert values["TAILSCALE_TAGS"] == "tag:box"
+    # ADR 0036: the list keys are the writer; the legacy block never rides.
+    assert "TAILSCALE_AUTH_KEY" not in values
+    assert values["TAILNETS"] == "tailscale"
+    assert values["TAILNET_TAILSCALE_AUTH_KEY"] == "tskey-1"
+    assert values["TAILNET_TAILSCALE_HOSTNAME"] == "openmerge"
+    assert values["TAILNET_TAILSCALE_ENABLE_SSH"] == "true"
+    assert values["TAILNET_TAILSCALE_TAGS"] == "tag:box"
 
 
 def test_tailscale_without_a_key_is_a_network_error() -> None:
     plan = _plan(private_network="tailscale")
-    assert any(error.field == "tailscale_auth_key" for error in plan.screen_errors("network"))
+    assert any(
+        error.field == "tailnet-0-auth-key" for error in plan.screen_errors("network")
+    )
+
+
+def test_multiple_tailnets_one_hosted_write_the_list_model() -> None:
+    # ADR 0036: two joined nets + the box's own hosted net; the control
+    # plane rides exactly one of them.
+    plan = _plan(private_network="both")
+    plan.tailnets = [
+        TailnetRow(net_id="personal", mode="join", hostname="box-a", auth_key="tskey-1"),
+        TailnetRow(net_id="work", mode="join", hostname="box-b", auth_key="tskey-2"),
+        TailnetRow(
+            net_id="headscale", mode="hosted", hostname="box-h", control_plane=False
+        ),
+    ]
+    assert not plan.screen_errors("network")
+    values = plan.build_raw_env().values
+    assert values["TAILNETS"] == "personal,work,headscale"
+    assert values["ENABLE_TAILSCALE"] == "true"  # mirror of "has a join"
+    assert values["ENABLE_HEADSCALE"] == "true"  # the pack flag
+    assert values["TAILNET_WORK_AUTH_KEY"] == "tskey-2"
+    assert values["TAILNET_HEADSCALE_MODE"] == "hosted"
+    assert values["TAILNET_HEADSCALE_CONTROL_PLANE"] == "false"
+    resolved = resolve_desired_state(plan.build_raw_env())
+    assert [net.net_id for net in resolved.tailnets] == ["personal", "work", "headscale"]
+
+
+def test_all_control_planes_off_is_a_network_error() -> None:
+    plan = _plan(private_network="both")
+    plan.tailnets = [
+        TailnetRow(net_id="a", mode="join", hostname="h", auth_key="k", control_plane=False),
+        TailnetRow(net_id="b", mode="hosted", control_plane=False),
+    ]
+    assert any(
+        "control plane" in error.message for error in plan.screen_errors("network")
+    )
 
 
 def test_collaborator_login_rules() -> None:
@@ -347,9 +397,13 @@ def test_both_networks_shape_survives_the_modifier(tmp_path: Path) -> None:
 
 
 def test_both_networks_is_valid_everywhere_it_must_be() -> None:
-    plan = _plan(
-        private_network="both", tailscale_auth_key="tskey-1", tailscale_hostname="box"
-    )
+    plan = _plan(private_network="both")
+    plan.tailnets = [
+        TailnetRow(net_id="tailscale", mode="join", hostname="box", auth_key="tskey-1"),
+        TailnetRow(net_id="headscale", mode="hosted"),
+    ]
     assert not plan.screen_errors("network")
     values = plan.build_raw_env().values
     assert values["ENABLE_HEADSCALE"] == "true" and values["ENABLE_TAILSCALE"] == "true"
+    assert values["TAILNETS"] == "tailscale,headscale"
+    assert values["TAILNET_TAILSCALE_AUTH_KEY"] == "tskey-1"

@@ -184,7 +184,7 @@ Heads-ups before pointing the wizard at a domain that is already in service:
 | Root SSH to it, ports 22/80/443 reachable | :80 must answer from anywhere — ACME HTTP-01 mints the box's own TLS, and the cage verifies its panel rule by iptables probe plus a live ban proof; :3000 must be free — the Dokploy bootstrap health check holds it |
 | One Cloudflare zone for your root domain | Cloudflare is DNS-only here: every wizard hostname is an unproxied grey A on the box's IPv4 (ADR 0029). Bring an API token (Zone Read + DNS Edit) or ship none and let the cf-CLI device flow mint one — see [The Cloudflare lane](#the-cloudflare-lane) for the pairing screen and the one checkbox to leave ticked |
 | The repo on the operator machine | The remote helper needs `paramiko` (a declared dependency). Where the system interpreter lacks it, run the shim through the project venv: `uv run ./bin/dokploy-wizard-remote …` |
-| Optional: a Tailscale auth key | Only for the admin host-access lane (`ENABLE_TAILSCALE`, below); the headscale pack manages its own OIDC client end to end and needs nothing from you |
+| Optional: a Tailscale auth key | Only for joined tailnets (`ENABLE_TAILSCALE`, or `TAILNETS` + `TAILNET_<ID>_AUTH_KEY`, below); mint it **reusable** — a one-shot key is consumed by the first login and the next re-auth logs the node out (ADR 0036, measured); the headscale pack manages its own OIDC client end to end and needs nothing from you |
 | Optional: AI provider keys | At least one of OpenRouter / OpenCode Go / NVIDIA / a private OpenAI-compatible endpoint turns LiteLLM from idle machinery into a live gateway |
 
 ## Seed the env file
@@ -215,7 +215,8 @@ planned even with no mail pack.
 | Key | When |
 |---|---|
 | `VPS_ROOT_PASSWORD` | Remote-helper only, and only for the FIRST session — see the SSH lane below; plan-neutral either way |
-| `ENABLE_TAILSCALE=true` + `TAILSCALE_AUTH_KEY` + `TAILSCALE_HOSTNAME` | Admin host access; optional `TAILSCALE_ENABLE_SSH` / `_TAGS` / `_SUBNET_ROUTES`. (The headscale pack's door login uses its own wizard-managed OIDC client — file-sourced secret, nothing to seed) |
+| `ENABLE_TAILSCALE=true` + `TAILSCALE_AUTH_KEY` + `TAILSCALE_HOSTNAME` | Single-tailnet (legacy) form of admin host access; optional `TAILSCALE_ENABLE_SSH` / `_TAGS` / `_SUBNET_ROUTES`. (The headscale pack's door login uses its own wizard-managed OIDC client — file-sourced secret, nothing to seed) |
+| `TAILNETS=<id>[,<id>…]` + `TAILNET_<ID>_MODE/_LABEL/_CONTROL_PLANE/_HOSTNAME/_AUTH_KEY/_TAGS/_SUBNET_ROUTES/_ENABLE_SSH` | Multi-tailnet form (ADR 0036): the first `join` net owns the host daemon (today's `tailscale0` lane); every additional join and the box's own `hosted` (headscale) net rides a namespace-local node. The per-net `_CONTROL_PLANE` toggle is the SSH/panel/report DNAT + ufw plumbing — at least one net on. Join keys may instead sit in `tailnet-keys/<id>.key` (0600) under the state dir; a hosted net mints its reusable preauth key through the headscale CLI on apply and stores it there. Cannot be mixed with the legacy `TAILSCALE_*` values |
 | `OUTBOUND_SMTP_*` | An external relay instead of the internal postfix lane |
 | `LITELLM_OPENROUTER_API_KEY`, `LITELLM_OPENCODE_GO_API_KEY`, `LITELLM_NVIDIA_API_KEY` (+`_BASE_URL`), `LITELLM_LOCAL_BASE_URL` | At least one makes the gateway live; none still installs it idle. Tuning: `LITELLM_MODEL_SYNC_*`, `AI_DEFAULT_MODEL_PATTERN` |
 | `CODER_COLLABORATOR_PASSWORD_<LOGIN>` | Declared joiners; the password lands in Casdoor and is never reset |

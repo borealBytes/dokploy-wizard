@@ -1,0 +1,648 @@
+# ADR 0036: the namespace lane — deterministic names, idempotent setup script,
+# the subprocess provisioner (fake runner, injected roots), the headscale key
+# mint, and the multi-lane reconciler with its per-net ledger rows.
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from dokploy_wizard.state.env import resolve_desired_state
+from dokploy_wizard.state.models import (
+    DesiredState,
+    OwnedResource,
+    OwnershipLedger,
+    RawEnvInput,
+)
+from dokploy_wizard.tailscale import CommandResult, TailscaleError
+from dokploy_wizard.tailscale.models import (
+    TailscaleManagedResource,
+    TailscaleNodeStatus,
+)
+from dokploy_wizard.tailscale.netns import (
+    ShellNetnsProvisioner,
+    find_headscale_container,
+    net_names,
+    read_stored_tailnet_key,
+    render_setup_script,
+    render_unit,
+    store_tailnet_key,
+)
+from dokploy_wizard.tailscale.reconciler import (
+    TAILSCALE_NODE_RESOURCE_TYPE,
+    build_tailscale_ledger,
+    reconcile_tailscale,
+)
+
+# -- names ---------------------------------------------------------------------------
+
+
+def test_net_names_are_deterministic_and_disjoint() -> None:
+    a = net_names("personal")
+    b = net_names("work")
+    assert a == net_names("personal")  # stable across passes
+    assert a.netns == "dw-personal"
+    assert a.veth_ns == "ts0"
+    assert a.veth_host == f"v-{a.token}h" and len(a.token) == 6
+    assert a.tun == f"dw{a.token}"
+    # 169.254.<B>.0/30: B divisible by 4, inside 4..248, host .1 / node .2.
+    octet = a.octet
+    assert octet % 4 == 0 and 4 <= octet <= 248
+    assert (a.host_ip, a.ns_ip) == (f"169.254.{octet}.1", f"169.254.{octet}.2")
+    # A list reorder never moves plumbing: names derive from the id alone.
+    assert b.netns == "dw-work" and a.octet != b.octet
+
+
+def test_net_names_roots_are_injectable() -> None:
+    roots = {
+        "unit_root": "/tmp/u",
+        "lib_root": "/tmp/l",
+        "state_root": "/tmp/s",
+        "run_root": "/tmp/r",
+    }
+    names = net_names("hosted", **roots)
+    assert names.unit_path == "/tmp/u/dokploy-wizard-tailnet-hosted.service"
+    assert names.script_path == "/tmp/l/hosted/setup.sh"
+    assert names.statedir == "/tmp/s/hosted"
+    assert names.socket_path == "/tmp/r/hosted/tailscaled.sock"
+
+
+# -- setup script / unit -------------------------------------------------------------
+
+
+def test_setup_script_deletes_then_adds_so_toggle_off_converges() -> None:
+    names = net_names("hosted")
+    on = render_setup_script(names, dnat_ports=(22, 3000, 8124))
+    # Every management port gets an unconditional delete loop first…
+    for port in (22, 3000, 8124):
+        assert f"iptables -t nat -D PREROUTING -i {names.tun} -p tcp --dport {port}" in on
+    # …and an add only for the ports the toggle selected.
+    adds = [line for line in on.splitlines() if " -A PREROUTING " in line]
+    assert len(adds) == 3
+    assert all("--to-destination" in line and names.host_ip in line for line in adds)
+    # Off: same deletes, zero DNAT adds — the stale doors close on re-apply.
+    off = render_setup_script(names, dnat_ports=())
+    assert any(" -D PREROUTING " in line for line in off.splitlines())
+    assert not any(" -A PREROUTING " in line for line in off.splitlines())
+    # Always-on plumbing: netns, veth, MASQUERADE, forwarding, default route.
+    for needle in ("ip netns add", "type veth", "MASQUERADE", "ip route replace default"):
+        assert needle in off
+
+
+def test_render_unit_runs_script_then_namespace_daemon() -> None:
+    names = net_names("hosted")
+    unit = render_unit(names)
+    assert f"ExecStartPre=/usr/bin/env bash {names.script_path}" in unit
+    assert f"ip netns exec {names.netns}" in unit
+    assert f"--statedir={names.statedir}" in unit
+    assert f"--socket={names.socket_path}" in unit
+    assert f"--tun-name={names.tun}" in unit
+    assert "Restart=always" in unit
+
+
+# -- provisioner (fake runner, injected roots) ---------------------------------------
+
+VALUES = {
+    "TAILSCALE_MOCK_INSTALLED": "true",
+    "TAILSCALE_STATUS_RETRY_ATTEMPTS": "1",
+    "TAILSCALE_STATUS_RETRY_INTERVAL_SECONDS": "0",
+}
+
+
+def _roots(tmp_path: Path) -> dict[str, str]:
+    return {
+        "unit_root": str(tmp_path / "system"),
+        "lib_root": str(tmp_path / "lib"),
+        "state_root": str(tmp_path / "state"),
+        "run_root": str(tmp_path / "run"),
+    }
+
+
+@dataclass
+class Runner:
+    """Responds to every command the namespace lane issues; records the calls."""
+
+    calls: list[list[str]] = field(default_factory=list)
+    online_after_up: bool = True
+    upped: bool = False
+    self_hostname: str = "box-h"
+    json_flag_ok: bool = True
+    users: str = '[{"Name": "dw-node"}]'
+    preauth_json: str = '{"Secret": "pak-abc123"}'
+    users_created: list[str] = field(default_factory=list)
+
+    def __call__(self, command: list[str]) -> CommandResult:
+        self.calls.append(command)
+        if command[:2] == ["systemctl", "daemon-reload"]:
+            return CommandResult(0, "", "")
+        if command[:2] == ["systemctl", "enable"]:
+            return CommandResult(0, "", "")
+        if command[:2] == ["systemctl", "restart"]:
+            return CommandResult(0, "", "")
+        if command[:2] == ["systemctl", "disable"]:
+            return CommandResult(0, "", "")
+        if command[:2] == ["ip", "netns"]:
+            return CommandResult(0, "", "")
+        if command[:1] == ["ufw"] or command[:2] == ["sh", "-c"]:
+            return CommandResult(0, "", "")
+        if command[:2] == ["tailscale", "up"] or (
+            command[:2][0] == "tailscale" and "up" in command
+        ):
+            if self.online_after_up:
+                self.upped = True
+                return CommandResult(0, "", "")
+            return CommandResult(1, "", "never connected")
+        if "status" in command:
+            if not self.online_after_up or not self.upped:
+                return CommandResult(1, "", "stopped")
+            payload = {
+                "Self": {
+                    "HostName": self.self_hostname,
+                    "Online": True,
+                    "LoginName": "svc@hosted",
+                    "TailscaleIPs": ["100.64.0.7", "fd7a::7"],
+                }
+            }
+            return CommandResult(0, json.dumps(payload), "")
+        if command[:2] == ["docker", "ps"]:
+            return CommandResult(0, "abc123\n", "")
+        if command[:5] == ["docker", "exec", "abc123", "headscale", "users"]:
+            if "create" in command:
+                self.users_created.append(command[-1])
+                return CommandResult(0, "", "")
+            if not self.json_flag_ok and "--format" in command:
+                return CommandResult(2, "", "unknown flag")
+            return CommandResult(0, self.users, "")
+        if command[:5] == ["docker", "exec", "abc123", "headscale", "preauthkeys"]:
+            if not self.json_flag_ok and "--format" in command:
+                return CommandResult(2, "", "unknown flag")
+            return CommandResult(0, self.preauth_json, "")
+        return CommandResult(0, "", "")
+
+
+def _provisioner(tmp_path: Path, runner: Runner) -> ShellNetnsProvisioner:
+    return ShellNetnsProvisioner(
+        VALUES,
+        runner,
+        state_dir=tmp_path / "state-dir",
+        roots=_roots(tmp_path),
+    )
+
+
+def test_ensure_writes_lane_and_joins_with_control_plane(tmp_path: Path) -> None:
+    runner = Runner()
+    provisioner = _provisioner(tmp_path, runner)
+    status = provisioner.ensure(
+        net_id="hosted",
+        hostname="box-h",
+        login_server="https://head.example.com",
+        auth_key="pak-abc123",
+        tags=("tag:dokploy",),
+        subnet_routes=("10.77.0.0/16",),
+        enable_ssh=False,
+        control_plane=True,
+    )
+    assert status.online and status.ipv4 == "100.64.0.7"
+    names = net_names("hosted", **_roots(tmp_path))
+    unit = Path(names.unit_path).read_text(encoding="utf-8")
+    assert names.unit_path.endswith("dokploy-wizard-tailnet-hosted.service")
+    assert "Description=Dokploy Wizard tailnet node hosted" in unit
+    script = Path(names.script_path).read_text(encoding="utf-8")
+    assert " -A PREROUTING " in script  # cp on: the trio is DNAT-ed
+    assert Path(names.script_path).stat().st_mode & 0o777 == 0o755
+    up = next(call for call in runner.calls if "up" in call and call[0] == "tailscale")
+    assert "--login-server=https://head.example.com" in up
+    assert "--auth-key=pak-abc123" in up
+    assert "--advertise-tags=tag:dokploy" in up
+    assert "--advertise-routes=10.77.0.0/16" in up
+    assert ["ufw", "allow", "in", "on", names.veth_host] in runner.calls
+    assert ["systemctl", "enable", "--now", "dokploy-wizard-tailnet-hosted.service"] in runner.calls
+
+
+def test_ensure_control_plane_off_denies_the_trio(tmp_path: Path) -> None:
+    runner = Runner(self_hostname="box-q")
+    provisioner = _provisioner(tmp_path, runner)
+    provisioner.ensure(
+        net_id="quiet",
+        hostname="box-q",
+        login_server=None,
+        auth_key="tskey-q",
+        tags=(),
+        subnet_routes=(),
+        enable_ssh=False,
+        control_plane=False,
+    )
+    names = net_names("quiet", **_roots(tmp_path))
+    script = Path(names.script_path).read_text(encoding="utf-8")
+    assert " -A PREROUTING " not in script  # no DNAT doors
+    assert not any(call[:1] == ["ufw"] for call in runner.calls)
+    denies = [call for call in runner.calls if call[:2] == ["sh", "-c"]]
+    assert len(denies) == 3
+    assert all(names.veth_host in call[2] for call in denies)
+    ups = [c for c in runner.calls if c[0] == "tailscale" and "up" in c]
+    assert not any("--login-server" in " ".join(c) for c in ups)
+
+
+def test_ensure_surfaces_tailscale_up_failure(tmp_path: Path) -> None:
+    runner = Runner(online_after_up=False)
+    provisioner = _provisioner(tmp_path, runner)
+    with pytest.raises(TailscaleError, match="tailnet 'hosted'"):
+        provisioner.ensure(
+            net_id="hosted",
+            hostname="box-h",
+            login_server=None,
+            auth_key="k",
+            tags=(),
+            subnet_routes=(),
+            enable_ssh=False,
+            control_plane=True,
+        )
+
+
+def test_status_requires_matching_hostname(tmp_path: Path) -> None:
+    provisioner = _provisioner(tmp_path, Runner(self_hostname="other"))
+    assert provisioner.status(net_id="hosted", hostname="box-h") is None
+
+
+def test_teardown_disables_and_removes_files(tmp_path: Path) -> None:
+    runner = Runner()
+    provisioner = _provisioner(tmp_path, runner)
+    provisioner.ensure(
+        net_id="hosted",
+        hostname="box-h",
+        login_server=None,
+        auth_key="k",
+        tags=(),
+        subnet_routes=(),
+        enable_ssh=False,
+        control_plane=True,
+    )
+    names = net_names("hosted", **_roots(tmp_path))
+    provisioner.teardown(net_id="hosted")
+    assert not Path(names.unit_path).exists()
+    assert not Path(names.script_path).exists()
+    disable = ["systemctl", "disable", "--now", "dokploy-wizard-tailnet-hosted.service"]
+    assert disable in runner.calls
+    assert ["ip", "netns", "rm", "dw-hosted"] in runner.calls
+
+
+# -- headscale key lane ---------------------------------------------------------------
+
+
+def test_ensure_hosted_key_mints_once_and_stores_0600(tmp_path: Path) -> None:
+    runner = Runner()
+    provisioner = _provisioner(tmp_path, runner)
+    key = provisioner.ensure_hosted_key(
+        net_id="hosted", service_name="st-headscale", user_login="dw-node"
+    )
+    assert key == "pak-abc123"
+    path = tmp_path / "state-dir" / "tailnet-keys" / "hosted.key"
+    assert path.read_text(encoding="utf-8").strip() == "pak-abc123"
+    assert path.stat().st_mode & 0o777 == 0o600
+    # Second call reads the file lane: no docker traffic, key stays reusable.
+    runner.calls.clear()
+    assert (
+        provisioner.ensure_hosted_key(
+            net_id="hosted", service_name="st-headscale", user_login="dw-node"
+        )
+        == "pak-abc123"
+    )
+    assert not any(call[:1] == ["docker"] for call in runner.calls)
+
+
+def test_ensure_hosted_key_creates_the_missing_user(tmp_path: Path) -> None:
+    runner = Runner(users="[]")
+    provisioner = _provisioner(tmp_path, runner)
+    provisioner.ensure_hosted_key(
+        net_id="hosted", service_name="st-headscale", user_login="dw-node"
+    )
+    creates = [
+        c
+        for c in runner.calls
+        if c[:5] == ["docker", "exec", "abc123", "headscale", "users"]
+        and c[5:] == ["create", "dw-node"]
+    ]
+    assert creates
+
+
+def test_key_mint_falls_back_when_the_json_flag_is_rejected(tmp_path: Path) -> None:
+    runner = Runner(json_flag_ok=False, preauth_json="pak-table-shape-0123456789")
+    runner.users = "ID  NAME\n1   dw-node\n"  # table fallback sees the user
+    provisioner = _provisioner(tmp_path, runner)
+    key = provisioner.ensure_hosted_key(
+        net_id="hosted", service_name="st-headscale", user_login="dw-node"
+    )
+    assert key == "pak-table-shape-0123456789"
+    preauth_calls = [c for c in runner.calls if "preauthkeys" in c]
+    assert preauth_calls[0][-1] == "json"  # JSON was tried first…
+    assert "--format" not in preauth_calls[-1]  # …and the table fallback answered
+
+
+def test_find_headscale_container_requires_a_running_service(tmp_path: Path) -> None:
+    runner = Runner()
+    assert (
+        find_headscale_container(runner, service_name="st-headscale") == "abc123"
+    )
+
+    def empty(command: list[str]) -> CommandResult:
+        runner.calls.append(command)
+        return CommandResult(0, "", "")
+
+    with pytest.raises(TailscaleError, match="not running"):
+        find_headscale_container(empty, service_name="st-headscale")
+
+
+def test_store_and_read_key_lane(tmp_path: Path) -> None:
+    store_tailnet_key(tmp_path, "personal", "tskey-p")
+    assert read_stored_tailnet_key(tmp_path, "personal") == "tskey-p"
+    assert read_stored_tailnet_key(tmp_path, "absent") is None
+
+
+# -- reconciler multi-lane ------------------------------------------------------------
+
+
+class FakeBackend:
+    """Host-daemon lane backend: apply, then reuse the row it handed back."""
+
+    def __init__(self) -> None:
+        self.applied: list[str] = []
+        self._node: TailscaleManagedResource | None = None
+
+    def apply(
+        self,
+        *,
+        resource_name: str,
+        auth_key: str,
+        enable_ssh: bool = False,
+        tags: tuple[str, ...] = (),
+        subnet_routes: tuple[str, ...] = (),
+    ) -> TailscaleManagedResource:
+        del auth_key, enable_ssh, tags, subnet_routes
+        self.applied.append(resource_name)
+        self._node = TailscaleManagedResource(
+            action="reuse_owned", resource_id=f"node-{resource_name}", resource_name=resource_name
+        )
+        return self._node
+
+    def get_node(self, resource_id: str) -> TailscaleManagedResource | None:
+        if self._node is not None and self._node.resource_id == resource_id:
+            return self._node
+        return None
+
+    def find_node_by_name(self, resource_name: str) -> TailscaleManagedResource | None:
+        del resource_name
+        return None
+
+    def get_status(self, hostname: str) -> TailscaleNodeStatus | None:
+        return TailscaleNodeStatus(
+            hostname=hostname, online=True, login_name=None, ipv4=None, ipv6=None
+        )
+
+    def disconnect(self) -> None:
+        return None
+
+
+@dataclass
+class FakeProvisioner:
+    ensured: list[dict[str, object]] = field(default_factory=list)
+    torn: list[str] = field(default_factory=list)
+
+    def ensure(self, **kwargs: object) -> TailscaleNodeStatus:
+        self.ensured.append(kwargs)
+        return TailscaleNodeStatus(
+            hostname=str(kwargs["hostname"]),
+            online=True,
+            login_name=None,
+            ipv4="100.64.0.9",
+            ipv6=None,
+        )
+
+    def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None:
+        del net_id, hostname
+        return None
+
+    def teardown(self, *, net_id: str) -> None:
+        self.torn.append(net_id)
+
+
+def _three_net_state() -> DesiredState:
+    return resolve_desired_state(
+        RawEnvInput(
+            format_version=1,
+            values={
+                "ROOT_DOMAIN": "example.com",
+                "STACK_NAME": "st",
+                "ENABLE_HEADSCALE": "true",
+                "TAILNETS": "personal,work,hosted",
+                "TAILNET_PERSONAL_AUTH_KEY": "tskey-p",
+                "TAILNET_PERSONAL_HOSTNAME": "box-p",
+                "TAILNET_WORK_AUTH_KEY": "tskey-w",
+                "TAILNET_WORK_HOSTNAME": "box-w",
+                "TAILNET_HOSTED_MODE": "hosted",
+                "TAILNET_HOSTED_AUTH_KEY": "pak-abc123",
+                "TAILNET_HOSTED_HOSTNAME": "st-hosted",
+                "TAILNET_HOSTED_CONTROL_PLANE": "false",
+            },
+        )
+    )
+
+
+def test_three_lanes_join_their_own_rows_and_ledger() -> None:
+    state = _three_net_state()
+    backend, provisioner = FakeBackend(), FakeProvisioner()
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=_three_raw(),
+        desired_state=state,
+        ownership_ledger=OwnershipLedger(
+            format_version=1,
+            resources=(
+                OwnedResource(
+                    resource_type=TAILSCALE_NODE_RESOURCE_TYPE,
+                    resource_id="node-gone",
+                    scope="stack:st:tailscale:gone",
+                ),
+            ),
+        ),
+        backend=backend,
+        provisioner=provisioner,
+        state_dir=None,
+    )
+    # First join net rides the host daemon (applied exactly once)…
+    assert backend.applied == ["box-p"]
+    # …every other net through its own namespace daemon.
+    assert [kwargs["net_id"] for kwargs in provisioner.ensured] == ["work", "hosted"]
+    hosted = provisioner.ensured[1]
+    assert hosted["login_server"] == "https://headscale.example.com"
+    assert hosted["control_plane"] is False
+    # Lanes report per-net, and the vanished lane got torn down.
+    rows = {row["net_id"]: row for row in phase.result.tailnets}
+    assert rows["personal"]["lane"] == "host-daemon"
+    assert rows["work"]["lane"] == "namespace" and rows["work"]["online"] is True
+    assert rows["hosted"]["dnat_ports"] == []
+    assert provisioner.torn == ["gone"]
+    # Ledger: one row per lane, per-net scopes.
+    ledger = build_tailscale_ledger(
+        existing_ledger=OwnershipLedger(format_version=1, resources=()),
+        stack_name="st",
+        node_resource_id=phase.node_resource_id,
+        net_resource_entries=phase.net_resource_entries,
+    )
+    scopes = {resource.scope: resource.resource_id for resource in ledger.resources}
+    assert scopes == {
+        "stack:st:tailscale": "node-box-p",
+        "stack:st:tailscale:work": "box-w@work",
+        "stack:st:tailscale:hosted": "st-hosted@hosted",
+    }
+
+
+def _three_raw() -> RawEnvInput:
+    return RawEnvInput(
+        format_version=1,
+        values={
+            "ROOT_DOMAIN": "example.com",
+            "STACK_NAME": "st",
+            "ENABLE_HEADSCALE": "true",
+            "TAILNETS": "personal,work,hosted",
+            "TAILNET_PERSONAL_AUTH_KEY": "tskey-p",
+            "TAILNET_WORK_AUTH_KEY": "tskey-w",
+            "TAILNET_HOSTED_MODE": "hosted",
+            "TAILNET_HOSTED_AUTH_KEY": "pak-abc123",
+        },
+    )
+
+
+def test_dry_run_plans_every_lane_without_a_provisioner() -> None:
+    state = _three_net_state()
+    phase = reconcile_tailscale(
+        dry_run=True,
+        raw_env=_three_raw(),
+        desired_state=state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=FakeBackend(),
+        provisioner=None,
+        state_dir=None,
+    )
+    assert phase.result.outcome == "plan_only"
+    lanes = {row["net_id"]: row["lane"] for row in phase.result.tailnets}
+    assert lanes == {
+        "personal": "host-daemon",
+        "work": "namespace",
+        "hosted": "namespace",
+    }
+
+
+def test_missing_join_key_names_its_own_env_field() -> None:
+    raw = _three_raw()
+    raw.values.pop("TAILNET_WORK_AUTH_KEY")
+    provisioner = FakeProvisioner()
+    with pytest.raises(TailscaleError, match="TAILNET_WORK_AUTH_KEY"):
+        reconcile_tailscale(
+            dry_run=False,
+            raw_env=raw,
+            desired_state=_three_net_state(),
+            ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+            backend=FakeBackend(),
+            provisioner=provisioner,
+            state_dir=None,
+        )
+    # The lane that already joined applied; only the keyless one failed.
+    assert [kwargs["net_id"] for kwargs in provisioner.ensured] == []
+
+
+def test_key_file_lane_feeds_the_join(tmp_path: Path) -> None:
+    raw = _three_raw()
+    raw.values.pop("TAILNET_WORK_AUTH_KEY")
+    store_tailnet_key(tmp_path, "work", "tskey-file-lane")
+    provisioner = FakeProvisioner()
+    reconcile_tailscale(
+        dry_run=False,
+        raw_env=raw,
+        desired_state=_three_net_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=FakeBackend(),
+        provisioner=provisioner,
+        state_dir=tmp_path,
+    )
+    work = next(k for k in provisioner.ensured if k["net_id"] == "work")
+    assert work["auth_key"] == "tskey-file-lane"
+
+
+def test_legacy_mirrors_still_reconcile_the_single_host_lane() -> None:
+    from dokploy_wizard.core.models import SharedCorePlan
+    from dokploy_wizard.state.models import DesiredState
+
+    manual = DesiredState(
+        format_version=1,
+        stack_name="st",
+        root_domain="example.com",
+        dokploy_url="https://dokploy.example.com",
+        dokploy_api_url=None,
+        enable_tailscale=True,
+        tailscale_hostname="box-legacy",
+        tailscale_enable_ssh=False,
+        tailscale_tags=(),
+        tailscale_subnet_routes=(),
+        cloudflare_access_otp_emails=(),
+        enabled_features=(),
+        selected_packs=(),
+        enabled_packs=(),
+        hostnames={},
+        seaweedfs_access_key=None,
+        seaweedfs_secret_key=None,
+        shared_core=SharedCorePlan(
+            network_name="st-shared", postgres=None, redis=None, allocations=()
+        ),
+        tailnets=(),
+    )
+    backend = FakeBackend()
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=RawEnvInput(
+            format_version=1,
+            values={
+                "ROOT_DOMAIN": "example.com",
+                "STACK_NAME": "st",
+                "ENABLE_TAILSCALE": "true",
+                "TAILSCALE_HOSTNAME": "box-legacy",
+                "TAILSCALE_AUTH_KEY": "tskey-legacy",
+            },
+        ),
+        desired_state=manual,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+        provisioner=None,
+        state_dir=None,
+    )
+    assert backend.applied == ["box-legacy"]
+    assert phase.result.tailnets[0]["lane"] == "host-daemon"
+
+
+def test_hosted_lane_without_headscale_hostname_is_fatal() -> None:
+    broken = resolve_desired_state(
+        RawEnvInput(
+            format_version=1,
+            values={
+                "ROOT_DOMAIN": "example.com",
+                "STACK_NAME": "st",
+                "ENABLE_HEADSCALE": "true",
+                "TAILNETS": "hosted",
+                "TAILNET_HOSTED_MODE": "hosted",
+                "TAILNET_HOSTED_HOSTNAME": "st-hosted",
+            },
+        )
+    )
+    broken.hostnames.pop("headscale")
+    with pytest.raises(TailscaleError, match="no headscale hostname"):
+        reconcile_tailscale(
+            dry_run=False,
+            raw_env=_three_raw(),
+            desired_state=broken,
+            ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+            backend=FakeBackend(),
+            provisioner=FakeProvisioner(),
+            state_dir=None,
+        )
