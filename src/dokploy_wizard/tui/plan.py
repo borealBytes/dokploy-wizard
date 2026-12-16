@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import secrets
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dokploy_wizard.core.models import COLLABORATOR_PASSWORD_PREFIX
@@ -30,7 +31,7 @@ MODES: tuple[str, ...] = (
     "uninstall",
 )
 TRAFFIC_MODES: tuple[str, ...] = ("remote", "local")
-PRIVATE_NETWORKS: tuple[str, ...] = ("headscale", "tailscale", "none")
+PRIVATE_NETWORKS: tuple[str, ...] = ("headscale", "tailscale", "none", "both")
 SNAPSHOT_VERBS: tuple[str, ...] = ("status", "now")
 UNINSTALL_MODES: tuple[str, ...] = ("retain", "destroy")
 
@@ -128,6 +129,7 @@ class InstallPlan:
     snapshot_opt_out: bool = False
 
     # --- verb options ------------------------------------------------------------
+    dry_run: bool = False  # review: write the env file only, run nothing
     strict_idempotency: bool = False  # proof
     snapshot_verb: str = "status"  # snapshot
     uninstall_mode: str = "retain"  # uninstall
@@ -193,8 +195,8 @@ class InstallPlan:
 
     def build_raw_env(self) -> RawEnvInput:
         """The env mapping, produced through the engine's own pack lane."""
-        enable_headscale = self.private_network == "headscale"
-        enable_tailscale = self.private_network == "tailscale"
+        enable_headscale = self.private_network in ("headscale", "both")
+        enable_tailscale = self.private_network in ("tailscale", "both")
         admin_password = self.dokploy_admin_password or generate_credential(prefix="dw")
         self.dokploy_admin_password = admin_password
 
@@ -230,7 +232,7 @@ class InstallPlan:
                 values["TAILSCALE_TAGS"] = ",".join(self.tailscale_tags)
             if self.tailscale_subnet_routes:
                 values["TAILSCALE_SUBNET_ROUTES"] = ",".join(self.tailscale_subnet_routes)
-        elif "TAILSCALE_AUTH_KEY" in values:
+        elif "TAILSCALE_AUTH_KEY" in values:  # switching tailscale off drops the block
             # switching tailscale off drops the whole tailscale block
             for key in (
                 "TAILSCALE_AUTH_KEY",
@@ -298,7 +300,13 @@ class InstallPlan:
         enable_headscale = values.pop("ENABLE_HEADSCALE", "false").lower() == "true"
         enable_tailscale = values.pop("ENABLE_TAILSCALE", "false").lower() == "true"
         plan.private_network = (
-            "tailscale" if enable_tailscale else "headscale" if enable_headscale else "none"
+            "both"
+            if enable_tailscale and enable_headscale
+            else "tailscale"
+            if enable_tailscale
+            else "headscale"
+            if enable_headscale
+            else "none"
         )
         plan.tailscale_auth_key = values.pop("TAILSCALE_AUTH_KEY", "")
         plan.tailscale_hostname = values.pop("TAILSCALE_HOSTNAME", "")
@@ -327,7 +335,10 @@ class InstallPlan:
                 packs.discard(pack.name)
         plan.packs = packs
         plan.ai_default_api_key = values.pop("AI_DEFAULT_API_KEY", "")
-        values.pop("AI_DEFAULT_BASE_URL", None)  # derived downstream; not modeled
+        # AI_DEFAULT_BASE_URL is derived downstream when absent, but a typed
+        # value stays verbatim in extra — the modifier drops nothing it has
+        # no widget for (measured: the proof env carries provider keys, SMTP
+        # lines, TZ, and the alert heartbeat that no screen owns).
         plan.alert_email = values.pop("WIZARD_ALERT_EMAIL", "")
         plan.host = values.pop("VPS_HOST", "")
         plan.ssh_password = values.pop("VPS_ROOT_PASSWORD", "")
@@ -401,7 +412,7 @@ class InstallPlan:
                 add("identity", "dokploy_admin_email", "Expected a valid email address.")
         if self.private_network not in PRIVATE_NETWORKS:
             add("network", "private_network", f"Expected one of {PRIVATE_NETWORKS}.")
-        if self.private_network == "tailscale" and self.mode == "install":
+        if self.private_network in ("tailscale", "both") and self.mode == "install":
             if not self.tailscale_auth_key:
                 add(
                     "network",
@@ -475,6 +486,31 @@ class InstallPlan:
             if self.uninstall_confirm_path is not None:
                 argv += ["--confirm-file", str(self.uninstall_confirm_path)]
         return argv
+
+    def dry_run_env_path(self, *, now: datetime | None = None) -> Path:
+        """The dry-run artifact's name: domain + run timestamp + tui provenance.
+
+        ``install-<domain>-<UTC compact timestamp>-tui.env`` (e.g.
+        ``install-openmerge.me-20261215T193020Z-tui.env``), written beside the
+        env path so a dry run never overwrites a live env file.
+        """
+        stamp = (now or datetime.now(tz=UTC)).strftime("%Y%m%dT%H%M%SZ")
+        domain = re.sub(r"[^A-Za-z0-9.-]+", "-", self.root_domain or "no-domain")
+        return self.env_path.parent / f"install-{domain}-{stamp}-tui.env"
+
+    def write_dry_run_env(self, *, now: datetime | None = None) -> Path:
+        """The same env, the same 0600, a name that says where it came from."""
+        path = self.dry_run_env_path(now=now)
+        stamp = (now or datetime.now(tz=UTC)).isoformat(timespec="seconds")
+        lines = [
+            f"# written by dokploy-wizard tui (dry run) at {stamp}",
+            f"# domain {self.root_domain} · stack {self.resolved_stack_name} · nothing executed",
+            *self.env_lines(),
+        ]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        path.chmod(0o600)
+        return path
 
     def uninstall_confirm_file_path(self) -> Path:
         """The typed confirmations ride beside the env file (0600)."""

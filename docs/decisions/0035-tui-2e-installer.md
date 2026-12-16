@@ -71,3 +71,28 @@ A `dokploy-wizard tui` subcommand running a Textual app, shipped as an
 
 Full design, screen flow, hint table, build order, and the parity checklist:
 [`docs/plans/tui-installer-2e.md`](../plans/tui-installer-2e.md).
+
+## Addendum (2026-12-15, build day): dry-run artifact, the status pass, and the both-lane shape
+
+Three things the first real drives surfaced, landed the same day:
+
+- **Dry-run artifact.** The review screen's dry-run checkbox writes
+  `install-<domain>-<UTC timestamp>-tui.env` (0600, header comment naming the
+  run) beside the env path and executes nothing. The name itself is the
+  provenance: domain, timestamp, and TUI origin, so a directory of candidate
+  envs stays legible and the live `.install.env` is never clobbered by an
+  experiment.
+- **Status pass.** Success on install/proof/modify leads into a read-only
+  `inspect-state` pass — remote lane through `remote.main`, local through
+  `cli.main` — rendering the applied roster (packs, every hostname as a URL,
+  the control-plane login, drift if any) straight into the same log, plus a
+  re-runnable *Show box status* button. The operator sees what the box **is**
+  after the verb, not what the plan hoped; after a teardown the pass reports
+  "no persisted state to read" as the polite non-failure it is.
+- **Both-lane shape.** The engine accepts `ENABLE_HEADSCALE` and
+  `ENABLE_TAILSCALE` true at once (the reference box runs both), but the
+  single-choice private-network model would have silently dropped one on any
+  modifier re-emit. The radio gained the honest fourth label —
+  *headscale + tailscale* — parsed from such env files and re-emitted intact.
+  A modifier that cannot represent a state loses it silently; this one now
+  says it out loud.

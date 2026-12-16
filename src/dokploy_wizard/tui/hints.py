@@ -50,7 +50,9 @@ HINTS: dict[str, str] = {
     "scopes — unchecking it 403s the mint.",
     # --- private network ------------------------------------------------------------
     "private_network": "headscale = self-hosted tailnet behind the door (pack); "
-    "tailscale = hosted SaaS (needs an auth key); none = no overlay network.",
+    "tailscale = hosted SaaS (needs an auth key); none = no overlay network; "
+    "headscale + tailscale = both lanes at once (the shape an env file may "
+    "already carry — the modifier keeps what the box runs).",
     "tailscale_auth_key": "tsc.io/admin → Keys → generate (ephemeral or reusable + the "
     "tags this host should carry); lets the box join your tailnet unattended.",
     "tailscale_hostname": "the node name on your tailnet — becomes the report URL host "
@@ -77,6 +79,10 @@ HINTS: dict[str, str] = {
     "discovered from the box IP — nothing to type.",
     "snapshot_opt_out": "credentials are here but the nightly timer is not wanted: "
     "writes SNAPSHOT_AUTO_BACKUP=false (manual `snapshot --now` still works).",
+    # --- review / dry run -------------------------------------------------------------------
+    "dry_run": "writes install-<domain>-<UTC timestamp>-tui.env beside the env "
+    "path (0600, same keys, nothing executed) — a named artifact to review, "
+    "diff, or hand to the real run later.",
     # --- verb options ----------------------------------------------------------------------
     "strict_idempotency": "reruns install after verification and asserts a healthy "
     "unchanged stack answers noop — the strict version of the second-pass proof.",

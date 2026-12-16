@@ -62,6 +62,9 @@ from dokploy_wizard.uninstall.confirm import (
 )
 from dokploy_wizard.verification import redact_text
 
+# modes whose success leads into a read-only inspect-state status pass
+_STATUS_MODES = frozenset({"install", "proof", "modify"})
+
 # keys whose *values* are secrets: review renders their shape, never contents
 _SECRET_MARKERS = ("PASSWORD", "TOKEN", "SECRET", "KEY")
 _GENERATED_PREFIXES = ("seaweed-secret-", "seaweed-", "dw-")  # longest first
@@ -121,10 +124,13 @@ class HintInput(Vertical):
             yield Label(hint, classes="field-hint")
 
 
-def _radio(field: str, values: Sequence[str], current: str) -> RadioSet:
+def _radio(
+    field: str, values: Sequence[str], current: str, labels: Sequence[str] | None = None
+) -> RadioSet:
+    shown = labels or values
     buttons = [
-        RadioButton(value, value=value == current, id=f"radio-{field}-{value}")
-        for value in values
+        RadioButton(label, value=value == current, id=f"radio-{field}-{value}")
+        for value, label in zip(values, shown, strict=True)
     ]
     return RadioSet(*buttons, id=f"radio-{field}")
 
@@ -361,7 +367,12 @@ class NetworkScreen(FormScreen):
     NEXT = "packs"
 
     def fields(self) -> Iterator[Widget]:
-        yield _radio("private_network", PRIVATE_NETWORKS, self.plan.private_network)
+        yield _radio(
+            "private_network",
+            PRIVATE_NETWORKS,
+            self.plan.private_network,
+            labels=("headscale", "tailscale", "none", "headscale + tailscale"),
+        )
         yield _hint("private_network")
         yield HintInput("Tailscale auth key", "tailscale_auth_key", value="", password=True)
         yield HintInput(
@@ -407,7 +418,7 @@ class PacksScreen(FormScreen):
 
     def collect(self) -> None:
         selected: set[str] = set()
-        if self.plan.private_network == "headscale":
+        if self.plan.private_network in ("headscale", "both"):
             selected.add("headscale")
         for checkbox in self.query(Checkbox):
             if checkbox.id is not None and checkbox.id.startswith("pack-") and checkbox.value:
@@ -531,6 +542,11 @@ class ReviewScreen(FormScreen):
             yield Static(self._crumb(), id="screen-crumb")
             yield Static("", id="screen-errors")
             yield RichLog(id="env-preview", markup=True, wrap=True)
+            yield Checkbox(
+                "Dry run — write the timestamped env file only; run nothing on any box",
+                value=self.plan.dry_run,
+                id="check-dry_run",
+            )
             with Horizontal(id="actions"):
                 yield Button("Back", id="back", disabled=not self.can_pop())
                 yield Button("Save .install.env", id="save", variant="success")
@@ -549,6 +565,10 @@ class ReviewScreen(FormScreen):
         for line in masked_env_lines(self.plan.build_raw_env().values):
             preview.write(line)
         preview.write("")
+        if self.plan.dry_run:
+            preview.write(
+                f"[dim]dry run — writes {self.plan.dry_run_env_path().name}, runs nothing[/dim]"
+            )
         preview.write(f"[dim]$ {self.plan.argv_preview()}[/dim]")
 
     @on(Button.Pressed, "#save")
@@ -564,9 +584,18 @@ class ReviewScreen(FormScreen):
 
     @on(Button.Pressed, "#run")
     def run_plan(self) -> None:
+        self.plan.dry_run = self.query_one("#check-dry_run", Checkbox).value
         errors = self.plan.validate()
         if errors:
             self.show_errors(errors)
+            self._refresh_preview()
+            return
+        if self.plan.dry_run:
+            artifact = self.plan.write_dry_run_env()
+            self.notify(
+                f"dry run: wrote {artifact} (0600) — nothing executed",
+                severity="information",
+            )
             self._refresh_preview()
             return
         path = self.plan.write_env_file()
@@ -884,6 +913,7 @@ class RunScreen(_ThreadUiMixin, Screen[None]):
             )
             yield RichLog(id="run-log", markup=True, wrap=True)
             with Horizontal(id="actions"):
+                yield Button("Show box status", id="status", disabled=True)
                 yield Button("Back to review", id="back", disabled=True)
         yield Footer()
 
@@ -949,26 +979,125 @@ class RunScreen(_ThreadUiMixin, Screen[None]):
                 "the deploy key beside the env file owns SSH now (ADR 0030): "
                 "the root password became optional",
             )
-        self._finish(rc, hints)
+        status_rc: int | None = None
+        if rc == 0 and self.plan.mode in _STATUS_MODES:
+            status_rc = self._status_pass()
+        self._finish(rc, hints, status_rc)
 
-    def _finish(self, rc: int, hints: Sequence[str]) -> None:
+    @on(Button.Pressed, "#status")
+    def show_status(self) -> None:
+        self.run_worker(self._status_pass, thread=True, exclusive=True, group="status")
+
+    def _inspect_argv(self) -> list[str]:
+        if self.plan.traffic_mode == "remote":
+            argv = ["inspect-state", str(self.env_path)]
+            if self.plan.host:
+                argv += ["--host", self.plan.host]
+            if self.plan.ssh_password:
+                argv += ["--password", self.plan.ssh_password]
+            return argv + ["--user", self.plan.ssh_user, "--remote-path", self.plan.remote_path]
+        return [
+            "inspect-state",
+            "--env-file",
+            str(self.env_path),
+            "--state-dir",
+            str(self.plan.state_dir),
+        ]
+
+    def _status_pass(self) -> int:
+        """Read the box back through the engine's own read-only verb.
+
+        The roster is the result of an install: what exists now, at which
+        URL, per the ownership ledger and the applied state — not what the
+        plan hoped for.
+        """
+        out: list[str] = []
+        writer = _RunWriter(self, collect=out)
+        err = _RunWriter(self)
+        self.log_line("")
+        self.log_line("[b]box status[/b] (inspect-state, read-only)")
+        rc = 1
+        try:
+            with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(err):
+                if self.plan.traffic_mode == "remote":
+                    from dokploy_wizard import remote
+
+                    rc = remote.main(self._inspect_argv())
+                else:
+                    from dokploy_wizard import cli
+
+                    rc = cli.main(self._inspect_argv())
+        except SystemExit as exit_error:
+            code = exit_error.code
+            rc = code if isinstance(code, int) else (0 if code is None else 2)
+        except Exception as error:  # noqa: BLE001 - the log shows the failure
+            writer.flush()
+            err.flush()
+            self.log_line(f"[red]{redact_text(str(error))}[/red]")
+            return rc
+        writer.flush()
+        err.flush()
+        if rc == 0:
+            self._render_status("".join(out))
+        else:
+            self.log_line(
+                "[dim]no persisted state to read (a teardown answer, not a failure)[/dim]"
+            )
+        return rc
+
+    def _render_status(self, raw: str) -> None:
+        try:
+            payload = json.loads(raw[raw.index("{") : raw.rindex("}") + 1])
+        except ValueError:
+            self.log_line("[dim](status output is in the log above)[/dim]")
+            return
+        hostnames = payload.get("hostnames")
+        packs = payload.get("enabled_packs")
+        if isinstance(packs, list) and packs:
+            self.log_line(f"  packs: {', '.join(sorted(str(pack) for pack in packs))}")
+        if isinstance(hostnames, dict):
+            for name in sorted(hostnames):
+                value = str(hostnames[name])
+                url = value if value.startswith("http") else f"https://{value}"
+                self.log_line(f"  {name}: {url}")
+        dokploy = payload.get("dokploy_url")
+        if isinstance(dokploy, str):
+            self.log_line(f"  dokploy (control plane): {dokploy}")
+        drift = payload.get("live_drift")
+        if isinstance(drift, dict) and drift:
+            changed = drift.get("changed") or drift.get("drifted") or drift
+            self.log_line(f"  live drift: {json.dumps(changed, sort_keys=True)[:160]}")
+
+    def _finish(self, rc: int, hints: Sequence[str], status_rc: int | None = None) -> None:
         def apply() -> None:
             self.log_line(f"[b]exit code {rc}[/b]")
             for hint in hints:
                 self.log_line(f"[dim]{hint}[/dim]")
             self.query_one("#back", Button).disabled = False
+            success = status_rc == 0 or (
+                status_rc is None and rc == 0 and self.plan.mode in _STATUS_MODES
+            )
+            if success:
+                self.query_one("#status", Button).disabled = False
 
         self._ui(apply)
 
 
 class _RunWriter:
-    """File-like newline splitter feeding the run log from the worker."""
+    """File-like newline splitter feeding the run log from the worker.
 
-    def __init__(self, screen: RunScreen) -> None:
+    With ``collect`` the raw stream is remembered too (the status pass parses
+    the inspect-state JSON out of it).
+    """
+
+    def __init__(self, screen: RunScreen, collect: list[str] | None = None) -> None:
         self._screen = screen
+        self._collect = collect
         self._buffer = ""
 
     def write(self, text: str) -> int:
+        if self._collect is not None:
+            self._collect.append(text)
         self._buffer += text
         while "\n" in self._buffer:
             line, self._buffer = self._buffer.split("\n", 1)

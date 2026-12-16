@@ -300,3 +300,56 @@ def test_argv_preview_masks_the_password_but_argv_keeps_it() -> None:
     assert "rootpw" not in plan.argv_preview()
     assert "<6 chars>" in plan.argv_preview()
     assert "rootpw" in " ".join(plan.remote_argv())  # the engine still gets the real value
+
+
+# -- dry-run artifact ---------------------------------------------------------------------
+
+from datetime import UTC, datetime  # noqa: E402
+
+_STAMP = datetime(2026, 12, 15, 19, 30, 20, tzinfo=UTC)
+
+
+def test_dry_run_name_carries_domain_timestamp_and_provenance(tmp_path: Path) -> None:
+    plan = _plan(env_path=tmp_path / ".install.env")
+    path = plan.dry_run_env_path(now=_STAMP)
+    assert path.name == "install-example.com-20261215T193020Z-tui.env"
+    assert path.parent == tmp_path  # beside the env path, never over it
+
+
+def test_dry_run_writes_the_same_env_and_touches_nothing_else(tmp_path: Path) -> None:
+    plan = _plan(env_path=tmp_path / ".install.env")
+    path = plan.write_dry_run_env(now=_STAMP)
+    assert not (tmp_path / ".install.env").exists()  # the live env stays untouched
+    assert path.stat().st_mode & 0o777 == 0o600
+    reparsed = parse_env_file(path)
+    assert reparsed.values == plan.build_raw_env().values
+    head = path.read_text(encoding="utf-8").splitlines()[0]
+    assert head.startswith("# written by dokploy-wizard tui (dry run) at 2026-12-15T19:30:20")
+
+
+def test_both_networks_shape_survives_the_modifier(tmp_path: Path) -> None:
+    """The proof box runs headscale AND tailscale; neither may be dropped."""
+    source = tmp_path / ".install.env"
+    source.write_text(
+        "ROOT_DOMAIN=example.com\nENABLE_HEADSCALE=true\nENABLE_TAILSCALE=true\n"
+        "TAILSCALE_AUTH_KEY=tskey-1\nTAILSCALE_HOSTNAME=box\nTAILSCALE_ENABLE_SSH=false\n"
+        "CLOUDFLARE_API_TOKEN=t\nCLOUDFLARE_ACCOUNT_ID=a\nDOKPLOY_ADMIN_PASSWORD=p\n"
+        "PACKS=coder\nAI_DEFAULT_BASE_URL=https://gateway.example.test/v1\n",
+        encoding="utf-8",
+    )
+    plan = InstallPlan.from_env_file(source)
+    assert plan.private_network == "both"
+    values = plan.build_raw_env().values
+    assert values["ENABLE_HEADSCALE"] == "true"
+    assert values["ENABLE_TAILSCALE"] == "true"
+    assert values["AI_DEFAULT_BASE_URL"] == "https://gateway.example.test/v1"
+    assert "headscale" not in values["PACKS"]  # rides the flag, as everywhere
+
+
+def test_both_networks_is_valid_everywhere_it_must_be() -> None:
+    plan = _plan(
+        private_network="both", tailscale_auth_key="tskey-1", tailscale_hostname="box"
+    )
+    assert not plan.screen_errors("network")
+    values = plan.build_raw_env().values
+    assert values["ENABLE_HEADSCALE"] == "true" and values["ENABLE_TAILSCALE"] == "true"

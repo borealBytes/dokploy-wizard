@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -346,6 +347,9 @@ def test_run_screen_executes_remote_via_remote_main(
 
     def fake_main(argv: list[str]) -> int:
         seen.append(list(argv))
+        if argv[0] == "inspect-state":
+            print(_SNAPSHOT_JSON)
+            return 0
         print("uploading repo…")
         return 0
 
@@ -369,8 +373,11 @@ def test_run_screen_executes_remote_via_remote_main(
             assert "exit code 0" in rendered
             assert "rootpw" not in rendered  # argv preview masks the password
             assert app.screen.query_one("#back", Button).disabled is False
-        assert seen and seen[0][0] == "modify"
+            assert "coder: https://coder.example.com" in rendered  # the results roster
+            assert app.screen.query_one("#status", Button).disabled is False
+        assert seen[0][0] == "modify"
         assert "--password" in seen[0]  # the real argv carries it unmasked
+        assert seen[1][0] == "inspect-state"  # success leads into the status pass
 
     asyncio.run(drive())
 
@@ -387,6 +394,7 @@ def test_run_screen_executes_local_via_run_install_flow(
         return {"status": "completed"}
 
     monkeypatch.setattr(cli_module, "run_install_flow", fake_flow)
+    monkeypatch.setattr(cli_module, "main", lambda argv: print(_SNAPSHOT_JSON) or 0)
 
     async def drive() -> None:
         plan = _valid_plan(tmp_path)
@@ -453,5 +461,72 @@ def test_device_stream_parses_url_and_code_from_stderr(
             assert "https://dash.cloudflare.com/oauth2/device/verify" in content
             assert "WDJB-XSGT-QKLM" in content
             assert str(screen.query_one("#reopen", Button).disabled) == "False"
+
+    asyncio.run(drive())
+
+
+# -- dry run + status pass --------------------------------------------------------------
+
+import re  # noqa: E402
+
+_SNAPSHOT_JSON = (
+    '{"stack_name": "example-com", "enabled_packs": ["coder", "gitea", "headscale"],'
+    ' "hostnames": {"coder": "coder.example.com", "gitea": "gitea.example.com"},'
+    ' "dokploy_url": "https://dokploy.example.com"}'
+)
+
+
+def test_review_dry_run_writes_the_named_env_and_runs_nothing(tmp_path: Path) -> None:
+    plan = _valid_plan(tmp_path)
+
+    async def drive() -> None:
+        app = WizardApp(plan)
+        async with app.run_test(size=(120, 100)) as pilot:
+            from dokploy_wizard.tui.app import ReviewScreen
+
+            app.push_screen(ReviewScreen(plan))
+            await pilot.pause()
+            app.screen.query_one("#check-dry_run", Checkbox).value = True
+            await pilot.pause()
+            await pilot.click("#run")
+            await pilot.pause()
+            assert isinstance(app.screen, ReviewScreen)  # no RunScreen for a dry run
+
+    asyncio.run(drive())
+    artifacts = list(tmp_path.glob("install-example.com-*-tui.env"))
+    assert len(artifacts) == 1
+    assert re.search(r"-\d{8}T\d{6}Z-", artifacts[0].name)
+    assert not (tmp_path / ".install.env").exists()
+
+
+def test_status_pass_survives_a_stateless_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a teardown there is no state to inspect: the pass says so, politely."""
+    import dokploy_wizard.remote as remote_module
+
+    def fake_main(argv: list[str]) -> int:
+        if argv[0] == "inspect-state":
+            print("error: Cannot inspect before a successful install.", file=sys.stderr)
+            return 1
+        return 0
+
+    monkeypatch.setattr(remote_module, "main", fake_main)
+
+    async def drive() -> None:
+        plan = _valid_plan(tmp_path)
+        plan.mode = "modify"
+        app = WizardApp(plan)
+        async with app.run_test(size=(120, 100)) as pilot:
+            from dokploy_wizard.tui.app import RunScreen
+
+            app.push_screen(RunScreen(plan, plan.env_path))
+            rendered = ""
+            for _ in range(10):
+                await pilot.pause(0.05)
+                rendered = _log_text(app.screen.query_one("#run-log", RichLog))
+                if "exit code 0" in rendered:
+                    break
+            assert "no persisted state to read" in rendered
 
     asyncio.run(drive())
