@@ -83,7 +83,9 @@ the same flow. The same first run also ships as a first-class terminal app:
 hint, pairs the Cloudflare device flow in-pane, writes the same `.install.env`
 (0600), and runs install / proof / modify / snapshot / uninstall through the
 remote helper's own code — a front-end over the engine, never a second one
-(ADR 0035). From a laptop against a fresh VPS, the remote helper packages
+(ADR 0035). The per-screen walkthrough, the dry-run env artifact, and the
+post-run box-status pass live in [docs/tui.md](docs/tui.md). From a laptop
+against a fresh VPS, the remote helper packages
 the repo, uploads it plus `.install.env`, installs, verifies every enabled
 service, runs `inspect-state`, and collects state and logs locally:
 

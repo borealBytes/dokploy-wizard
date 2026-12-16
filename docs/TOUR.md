@@ -345,7 +345,8 @@ engine (ADR 0026).
 ### The TUI: the whole lifecycle behind one form
 
 For the everyday pass without an env file open in another window,
-`dokploy-wizard tui` (ADR 0035) collects the same answers with a
+`dokploy-wizard tui` (ADR 0035; per-screen walkthrough in [tui.md](tui.md))
+collects the same answers with a
 where-to-get-it hint under every field, mints the Cloudflare zone token
 through the device flow in-pane, and runs the chosen verb through the
 remote helper's own code path — with the live log streaming into the

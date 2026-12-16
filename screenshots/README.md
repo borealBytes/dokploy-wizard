@@ -18,9 +18,13 @@ screens render headlessly through Textual's Pilot with synthetic data
 same Playwright Chromium the studio already drives:
 
 ```bash
-uv run python3 screenshots/tui/render.py            # SVGs → /tmp
-node /tmp/opencode/svg2png.mjs /tmp/tui-*.svg       # → PNGs (or any SVG rasterizer)
+python3 screenshots/tui/render.py                   # 12 SVGs → /tmp
+rsvg-convert -w 1200 /tmp/tui-mode.svg -o screenshots/tui/tui-mode.png  # or any rasterizer
 ```
+
+The gallery's AREAS tuple (`tour_gallery.py`) does not include `tui/`, so
+`make all` and TOUR.md never touch it; `docs/tui.md` embeds the frames
+directly.
 
 ## How it works
 

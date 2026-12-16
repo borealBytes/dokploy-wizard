@@ -488,14 +488,23 @@ def test_review_dry_run_writes_the_named_env_and_runs_nothing(tmp_path: Path) ->
             await pilot.pause()
             app.screen.query_one("#check-dry_run", Checkbox).value = True
             await pilot.pause()
-            await pilot.click("#run")
+            # press(), not pilot.click(): mouse dispatch onto a scrolled review
+            # screen is what made the first take of this test flaky
+            app.screen.query_one("#save", Button).press()  # Save honors the checkbox too
+            await asyncio.sleep(0)
+            await pilot.pause()
+            after_save = list(tmp_path.glob("install-example.com-*-tui.env"))
+            assert len(after_save) == 1  # the artifact lands on Save alone
+            app.screen.query_one("#run", Button).press()
+            await asyncio.sleep(0)
             await pilot.pause()
             assert isinstance(app.screen, ReviewScreen)  # no RunScreen for a dry run
 
     asyncio.run(drive())
+    # the second write may carry a new stamp (second boundary) or reuse the name
     artifacts = list(tmp_path.glob("install-example.com-*-tui.env"))
-    assert len(artifacts) == 1
-    assert re.search(r"-\d{8}T\d{6}Z-", artifacts[0].name)
+    assert 1 <= len(artifacts) <= 2
+    assert all(re.search(r"-\d{8}T\d{6}Z-", path.name) for path in artifacts)
     assert not (tmp_path / ".install.env").exists()
 
 

@@ -571,12 +571,24 @@ class ReviewScreen(FormScreen):
             )
         preview.write(f"[dim]$ {self.plan.argv_preview()}[/dim]")
 
+    def _write_dry_run_artifact(self) -> None:
+        artifact = self.plan.write_dry_run_env()
+        self.notify(
+            f"dry run: wrote {artifact} (0600) — nothing executed",
+            severity="information",
+        )
+        self._refresh_preview()
+
     @on(Button.Pressed, "#save")
     def save_env(self) -> None:
+        self.plan.dry_run = self.query_one("#check-dry_run", Checkbox).value
         errors = self.plan.validate()
         if errors:
             self.show_errors(errors)
             self._refresh_preview()
+            return
+        if self.plan.dry_run:
+            self._write_dry_run_artifact()
             return
         path = self.plan.write_env_file()
         self.notify(f"wrote {path} (0600)", severity="information")
@@ -591,12 +603,7 @@ class ReviewScreen(FormScreen):
             self._refresh_preview()
             return
         if self.plan.dry_run:
-            artifact = self.plan.write_dry_run_env()
-            self.notify(
-                f"dry run: wrote {artifact} (0600) — nothing executed",
-                severity="information",
-            )
-            self._refresh_preview()
+            self._write_dry_run_artifact()
             return
         path = self.plan.write_env_file()
         self.notify(f"wrote {path} (0600)", severity="information")
@@ -1012,7 +1019,7 @@ class RunScreen(_ThreadUiMixin, Screen[None]):
         plan hoped for.
         """
         out: list[str] = []
-        writer = _RunWriter(self, collect=out)
+        writer = _RunWriter(self, collect=out, echo=False)
         err = _RunWriter(self)
         self.log_line("")
         self.log_line("[b]box status[/b] (inspect-state, read-only)")
@@ -1049,7 +1056,9 @@ class RunScreen(_ThreadUiMixin, Screen[None]):
         try:
             payload = json.loads(raw[raw.index("{") : raw.rindex("}") + 1])
         except ValueError:
-            self.log_line("[dim](status output is in the log above)[/dim]")
+            for line in raw.splitlines():
+                if line.strip():
+                    self.log_line(line)
             return
         hostnames = payload.get("hostnames")
         packs = payload.get("enabled_packs")
@@ -1090,9 +1099,12 @@ class _RunWriter:
     the inspect-state JSON out of it).
     """
 
-    def __init__(self, screen: RunScreen, collect: list[str] | None = None) -> None:
+    def __init__(
+        self, screen: RunScreen, collect: list[str] | None = None, *, echo: bool = True
+    ) -> None:
         self._screen = screen
         self._collect = collect
+        self._echo = echo
         self._buffer = ""
 
     def write(self, text: str) -> int:
@@ -1101,14 +1113,14 @@ class _RunWriter:
         self._buffer += text
         while "\n" in self._buffer:
             line, self._buffer = self._buffer.split("\n", 1)
-            if line.strip():
+            if line.strip() and self._echo:
                 self._screen._ui(self._screen.log_line, line)
         return len(text)
 
     def flush(self) -> None:
         rest = self._buffer.strip()
         self._buffer = ""
-        if rest:
+        if rest and self._echo:
             self._screen._ui(self._screen.log_line, rest)
 
     def isatty(self) -> bool:

@@ -38,7 +38,7 @@ Day-to-day you only need [`modify`](#day-2) (convergence-first; an unchanged box
 ### The TUI: steps 4–5 as an app
 
 `./bin/dokploy-wizard tui` (optional `[tui]` extra, ADR 0035) is this easy
-path in a form. Every question carries a provenance hint under the field
+path in a form — the per-screen walkthrough is [tui.md](tui.md). Every question carries a provenance hint under the field
 where the key comes from and what the wizard does with it; the pack picker
 starts at the shipped defaults; collaborators get their own screen. The
 Cloudflare lane asks for a paste-ready token **or** walks the device flow
