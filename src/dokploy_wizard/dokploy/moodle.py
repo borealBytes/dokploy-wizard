@@ -1045,10 +1045,141 @@ def _install_moodle(
             f"--adminemail={shlex.quote(admin_email)}",
         ]
     )
+    # First-boot race (measured on the first from-zero proof, 2026-12-16):
+    # the container entrypoint copies the Moodle source into the empty docroot
+    # volume while the wizard is already talking to it, and admin/cli/ lands
+    # before lib/ in the copy order — install.php can exist and still die on a
+    # half-copied lib/. Wait for a complete, settled tree before the exec.
+    _wait_for_moodle_source_tree(container_name)
+    try:
+        _run_container_shell(
+            container_name,
+            f"set -eu && {install_command}",
+            error_prefix="Moodle CLI install failed",
+        )
+    except MoodleError as exc:
+        if not _moodle_first_boot_race(str(exc)):
+            raise
+        # A mid-copy failure leaves partial tables and Moodle's upgrade lock
+        # behind, and install.php refuses both on the retry (measured:
+        # "Database tables already present", then "Site is being upgraded").
+        # Clean-slate the half-install, let the copy settle, retry once.
+        _reset_moodle_partial_install(
+            container_name,
+            postgres=postgres,
+            postgres_service_name=postgres_service_name,
+        )
+        _wait_for_moodle_source_tree(container_name)
+        _run_container_shell(
+            container_name,
+            f"set -eu && {install_command}",
+            error_prefix="Moodle CLI install failed (after first-boot reset)",
+        )
+
+
+_MOODLE_FIRST_BOOT_RACE_MARKERS: tuple[str, ...] = (
+    "failed opening required",  # half-copied lib/ at require_once time
+    _MOODLE_UPGRADE_IN_PROGRESS_TEXT.lower(),  # stale lock from a mid-run death
+    "database tables already present",  # partial schema from a mid-run death
+)
+
+
+def _moodle_first_boot_race(exc_text: str) -> bool:
+    low = exc_text.lower()
+    return any(marker in low for marker in _MOODLE_FIRST_BOOT_RACE_MARKERS)
+
+
+def _reset_moodle_partial_install(
+    container_name: str,
+    *,
+    postgres: SharedPostgresAllocation,
+    postgres_service_name: str,
+) -> None:
+    """Clear every trace of a half-run CLI install (schema, config.php, dataroot).
+
+    Box-measured 2026-12-16: this exact slate-wipe is what turned the raced
+    first install into a clean RC=0 second install. The moodle image ships no
+    psql client, so the schema drop rides PHP's pg_connect — the same
+    extension install.php itself uses.
+    """
+    connect = (
+        f"host={postgres_service_name} dbname={postgres.database_name}"
+        f" user={postgres.user_name} password={_DEFAULT_SHARED_SERVICE_PASSWORD}"
+    )
+    # Single-quoted shell argument: the PHP literals must stay double-quoted.
+    php = (
+        "$c = pg_connect("
+        f"\"{connect}\""
+        "); if ($c === false) { exit(1); }"
+        ' if (pg_query($c, "DROP SCHEMA public CASCADE") === false) { exit(1); }'
+        ' if (pg_query($c, "CREATE SCHEMA public") === false) { exit(1); }'
+    )
     _run_container_shell(
         container_name,
-        f"set -eu && {install_command}",
-        error_prefix="Moodle CLI install failed",
+        (
+            "set -eu && "
+            f"php -r '{php}' && "
+            f"rm -f {_DEFAULT_MOODLE_DOCROOT}/config.php && "
+            f"rm -rf {_DEFAULT_MOODLE_DATAROOT}/*"
+        ),
+        error_prefix="Unable to reset half-run Moodle install",
+    )
+
+
+def _probe_moodle_source_tree(container_name: str) -> int | None:
+    """File count of a COMPLETE docroot, or None while the copy is unfinished.
+
+    Completeness is probed through the exact require the raced install died on
+    (lib/phpminimumversionlib.php), plus version.php — the two files whose
+    absence was measured mid-copy.
+    """
+    result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            container_name,
+            "sh",
+            "-lc",
+            "set -eu && test -f /var/www/html/version.php"
+            " && php -r \"require '/var/www/html/lib/phpminimumversionlib.php';\""
+            " && find /var/www/html -type f | wc -l",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        return int(result.stdout.strip())
+    except ValueError:
+        return None
+
+
+def _wait_for_moodle_source_tree(
+    container_name: str,
+    *,
+    attempts: int = 60,
+    delay_seconds: float = 3.0,
+) -> None:
+    """Block until the entrypoint's first-boot source copy is done and settled.
+
+    Two consecutive identical file counts (three seconds apart) prove the copy
+    stopped moving; the require probe proves it stopped COMPLETE. On a box that
+    was already initialized the tree is stable from the first attempt, so the
+    normal rerun path costs one exec.
+    """
+    previous: int | None = None
+    for attempt in range(attempts):
+        count = _probe_moodle_source_tree(container_name)
+        if count is not None and previous is not None and count == previous:
+            return
+        previous = count
+        if attempt < attempts - 1:
+            time.sleep(delay_seconds)
+    raise MoodleError(
+        "Moodle source tree never became readable while the container entrypoint "
+        f"populated the docroot ({attempts * delay_seconds:.0f}s budget exhausted)."
     )
 
 

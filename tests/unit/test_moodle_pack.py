@@ -719,6 +719,7 @@ def test_install_moodle_derives_admin_username_from_admin_email_local_part(
         "_run_container_shell",
         lambda container_name, shell_command, *, error_prefix: commands.append(shell_command),
     )
+    monkeypatch.setattr(moodle_module, "_wait_for_moodle_source_tree", lambda container_name: None)
 
     moodle_module._install_moodle(
         container_name="moodle-container",
@@ -1437,3 +1438,117 @@ def test_hard_exec_failures_still_raise_immediately(
     assert len(calls) == 1
 
 
+
+
+# -- first-boot source-copy race (measured on the first from-zero proof) -----
+
+
+def _install_moodle_with_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_first: str | None,
+) -> list[str]:
+    commands: list[str] = []
+    state = {"install_calls": 0}
+
+    def fake_run_container_shell(
+        container_name: str,
+        shell_command: str,
+        *,
+        error_prefix: str,
+    ) -> None:
+        del container_name
+        commands.append(shell_command)
+        if "install.php" in shell_command:
+            state["install_calls"] += 1
+            if fail_first is not None and state["install_calls"] == 1:
+                raise MoodleError(f"{error_prefix}: {fail_first}")
+
+    monkeypatch.setattr(moodle_module, "_run_container_shell", fake_run_container_shell)
+    monkeypatch.setattr(moodle_module, "_wait_for_moodle_source_tree", lambda container_name: None)
+    monkeypatch.setattr(moodle_module.time, "sleep", lambda seconds: None)
+    return commands
+
+
+def _call_install_moodle(monkeypatch: pytest.MonkeyPatch, *, fail_first: str | None) -> list[str]:
+    commands = _install_moodle_with_fakes(monkeypatch, fail_first=fail_first)
+    moodle_module._install_moodle(
+        container_name="moodle-container",
+        hostname="moodle.example.com",
+        postgres_service_name="wizard-stack-shared-postgres",
+        postgres=SharedPostgresAllocation(
+            database_name="wizard_stack_moodle",
+            user_name="wizard_stack_moodle",
+            password_secret_ref="wizard-stack-moodle-postgres-password",
+        ),
+        admin_email="admin@example.com",
+        admin_password="ChangeMeSoon",
+    )
+    return commands
+
+
+def test_install_moodle_retries_once_after_half_copied_lib_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands = _call_install_moodle(
+        monkeypatch,
+        fail_first=(
+            "Fatal error: Uncaught Error: Failed opening required "
+            "'/var/www/html/lib/phpminimumversionlib.php'"
+        ),
+    )
+    assert len(commands) == 3, commands
+    assert "install.php" in commands[0]
+    reset = commands[1]
+    assert "pg_connect(" in reset
+    assert "DROP SCHEMA public CASCADE" in reset
+    assert "CREATE SCHEMA public" in reset
+    assert "rm -f /var/www/html/config.php" in reset
+    assert "rm -rf /var/moodledata/files/*" in reset
+    assert "install.php" in commands[2]
+
+
+def test_install_moodle_retries_after_stale_upgrade_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands = _call_install_moodle(
+        monkeypatch,
+        fail_first="!!! Site is being upgraded, please retry later. !!!",
+    )
+    assert len(commands) == 3
+
+
+def test_install_moodle_fails_fast_for_real_cli_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pytest as _pytest
+
+    with _pytest.raises(MoodleError, match="Access denied for user"):
+        _call_install_moodle(
+            monkeypatch,
+            fail_first="FATAL ERROR: Access denied for user wizard_stack_moodle",
+        )
+
+
+def test_wait_for_moodle_source_tree_requires_two_stable_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts: list[int | None] = [None, 700, 701, 701]
+    sleeps: list[float] = []
+    monkeypatch.setattr(moodle_module, "_probe_moodle_source_tree", lambda container_name: counts.pop(0))
+    monkeypatch.setattr(moodle_module.time, "sleep", sleeps.append)
+
+    moodle_module._wait_for_moodle_source_tree("moodle-container", attempts=10, delay_seconds=3.0)
+
+    assert counts == []
+    assert sleeps == [3.0, 3.0, 3.0]
+
+
+def test_wait_for_moodle_source_tree_gives_up_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(moodle_module, "_probe_moodle_source_tree", lambda container_name: None)
+    monkeypatch.setattr(moodle_module.time, "sleep", lambda seconds: None)
+
+    import pytest as _pytest
+
+    with _pytest.raises(MoodleError, match="never became readable"):
+        moodle_module._wait_for_moodle_source_tree("moodle-container", attempts=4, delay_seconds=3.0)
