@@ -967,3 +967,78 @@ def test_failed_uninstall_does_not_run_deploy_key_salvage(
 
     assert exit_code == 1
     assert not (tmp_path / "install.ssh_ed25519").exists()
+
+
+def test_first_login_refreshes_the_sidecar_when_the_box_key_rotated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Success paths must heal a stale sidecar (provider reinstall rotates
+    the keypair; ADR 0030 addendum, measured 2026-12-16)."""
+    remote_cli = import_remote_cli_module()
+    env_file = _write_remote_env(tmp_path, packs="moodle")
+    key_path = tmp_path / "install.ssh_ed25519"
+    key_path.write_text("OLD-BOX-PRIVATE\n", encoding="utf-8")
+    key_path.chmod(0o600)
+    old_pub = key_path.with_name("install.ssh_ed25519.pub")
+    old_pub.write_text(_SALVAGE_PUB.replace("z5jQ", "z5jR"), encoding="utf-8")
+    _patch_salvage_remote_run(monkeypatch, remote_cli, fail_subcommand="never")
+
+    verified: list[str] = []
+
+    def fake_wan_login(*, key_path: Path, **_kwargs: Any) -> bool:
+        verified.append(Path(key_path).read_text(encoding="utf-8"))
+        return True
+
+    monkeypatch.setattr(remote_cli, "_wan_key_login_works", fake_wan_login)
+
+    exit_code = remote_cli.main(
+        [
+            "modify",
+            "--host",
+            "example.com",
+            "--password",
+            "super-secret-password",
+            "--env-file",
+            str(env_file),
+        ]
+    )
+
+    assert exit_code == 0
+    assert verified == ["NEW-BOX-PRIVATE\n"]
+    assert key_path.read_text(encoding="utf-8") == "NEW-BOX-PRIVATE\n"
+    assert old_pub.read_text(encoding="utf-8") == _SALVAGE_PUB
+
+
+def test_first_login_leaves_a_matching_sidecar_untouched(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_cli = import_remote_cli_module()
+    env_file = _write_remote_env(tmp_path, packs="moodle")
+    key_path = tmp_path / "install.ssh_ed25519"
+    key_path.write_text("NEW-BOX-PRIVATE\n", encoding="utf-8")
+    key_path.chmod(0o600)
+    key_path.with_name("install.ssh_ed25519.pub").write_text(_SALVAGE_PUB, encoding="utf-8")
+    transport = _patch_salvage_remote_run(monkeypatch, remote_cli, fail_subcommand="never")
+    monkeypatch.setattr(
+        remote_cli,
+        "_wan_key_login_works",
+        lambda **_kwargs: pytest.fail("same key must not re-verify"),
+    )
+
+    exit_code = remote_cli.main(
+        [
+            "modify",
+            "--host",
+            "example.com",
+            "--password",
+            "super-secret-password",
+            "--env-file",
+            str(env_file),
+        ]
+    )
+
+    assert exit_code == 0
+    assert key_path.read_text(encoding="utf-8") == "NEW-BOX-PRIVATE\n"
+    assert all(sub != "host-ssh-rollback" for sub, _ in transport.commands)

@@ -553,9 +553,25 @@ def _host_ssh_first_login(
     """
 
     key_path = _deploy_key_path(args.env_file)
-    if key_path.is_file() and not refresh_existing:
-        return
     remote_key = posixpath.join(session.remote_state_dir, "ssh", "id_ed25519")
+    if key_path.is_file() and not refresh_existing:
+        # Fetch-once doctrine, amended 2026-12-16: a provider-side reinstall
+        # rotates the box's keypair and the saved sidecar silently belongs to
+        # the old machine. Compare fingerprints before skipping — same box,
+        # same key is the only state that stays untouched.
+        remote_pub = session.download_text(remote_key + ".pub")
+        local_pub = key_path.with_name(key_path.name + ".pub")
+        same = False
+        try:
+            if remote_pub is not None and local_pub.is_file():
+                same = public_key_fingerprint(remote_pub.strip()) == public_key_fingerprint(
+                    local_pub.read_text(encoding="utf-8").strip()
+                )
+        except HostSshError:
+            same = False
+        if same:
+            return
+        refresh_existing = True
     private = session.download_text(remote_key)
     if private is None:
         return

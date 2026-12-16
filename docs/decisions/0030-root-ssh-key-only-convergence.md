@@ -174,6 +174,13 @@ session if the WAN check fails. Best-effort by design: salvage never masks the
 reported failure, and uninstall failures skip it entirely (no key lane in that
 path). Pinned by regressions in `tests/test_remote_cli.py`.
 
+Fetch-once got the same lesson's amendment: on every pass the helper now
+compares the box's public key against the saved sidecar and re-promotes when
+they differ — a provider reinstall rotates the pair and a success-only fetch
+would otherwise leave the sidecar belonging to the previous machine forever
+(measured the same evening: after the proof, `modify` healed the stale sidecar
+by itself and plain `ssh -i` answered key-only again).
+
 Recovery recipe for boxes already locked (measured same day): pre-register the
 deploy public key as a Contabo **ssh-key secret** and pass `rootPassword` +
 `sshKeys` secret ids to the reinstall action — the fresh box then answers the
