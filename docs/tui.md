@@ -187,6 +187,27 @@ The full cold-box story, entirely inside the TUI:
 `docs/deployment.md` has the same flow's CLI-shaped commands and the recovery
 ladders (half-built bootstrap, registry flakes) that apply identically here.
 
+## Box-proven from zero (2026-12-16)
+
+The reinstalled reference twin — bare ubuntu-24.04 from the provider API — went
+to a converged stack through this exact Run screen, filmed by the app itself: a
+headless Pilot session on the real `InstallPlan` + real remote lane, exporting
+the live screen every 15 seconds.
+
+![TUI proof timelapse](../screenshots/tui/tui-proof-install.gif)
+
+Phases roll past as the install works (a cold pass is dominated by Docker
+pulls — the elapsed line is the proof it is healthy, not stuck):
+
+![phases](../screenshots/tui/tui-proof-phases.png)
+![status](../screenshots/tui/tui-proof-status.png)
+
+The numbers: ~22-minute from-zero install to exit 0, seven packs plus shared
+core, 18 containers healthy at inspect-state, every published hostname answering
+200/302 from the WAN, and a follow-up modify that converged in 40 seconds. The
+full pass history (two fresh-host bugs it caught, both fixed the same day) is
+in the ADR 0035 addendum; the MP4 of the same run sits beside the GIF.
+
 ## Keybindings
 
 - `ctrl+q` quit (confirmed), `ctrl+p` command palette

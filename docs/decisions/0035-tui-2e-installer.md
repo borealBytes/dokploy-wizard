@@ -96,3 +96,34 @@ Three things the first real drives surfaced, landed the same day:
   *headscale + tailscale* — parsed from such env files and re-emitted intact.
   A modifier that cannot represent a state loses it silently; this one now
   says it out loud.
+
+## Addendum (2026-12-16, from-zero proof): the TUI installed a blank box and filmed itself
+
+The reference box's reinstalled twin (bare ubuntu-24.04 via the public Contabo
+API, deploy key pre-registered as an ssh-key secret) was taken to a converged
+stack by the REAL app: headless Textual Pilot, `InstallPlan` hydrated from the
+live env, the genuine RunScreen, `remote.main proof` underneath, and the screen
+exported to SVG every 15 seconds — 57 frames, assembled into
+`screenshots/tui/tui-proof-install.{gif,mp4}`.
+
+Measured: ~22-minute cold install to exit 0 (pulls dominate); the follow-up
+modify converged in 40s; 7 packs + shared core, 18 containers healthy, every
+published hostname live (200/302). The TUI's env rewrite round-tripped the live
+0600 file with every key intact.
+
+A from-zero pass is where fresh-host bugs go to die, and it killed two: the
+cage-parent miss (ADR 0033 addendum) and the Moodle first-boot source-copy race
+— the entrypoint fills the docroot while the wizard is already talking to the
+container, `admin/cli/` lands before `lib/` in copy order, so `install.php` can
+exist and still die on a half-copied require, leaving partial tables plus the
+upgrade lock. The lane now gates on a settled, complete tree (two identical
+require-probes) and retries once from a clean slate on race signatures (schema,
+config.php, dataroot — the exact manual ladder that measured RC=0 the first
+time). The key-lane gap it also caught (password disabled mid-pass, key fetched
+only on success) is fixed in ADR 0030's same-day addendum.
+
+Two inspection items classified benign: headscale is absent BY DESIGN (the pack
+rides the private-network answer; the tailscale choice skips it, and the legacy
+`PACKS` line naming it was rewritten out); the 12-entry drift roster after the
+first inspect is Dokploy's task-hash runtime-name churn — label-backed,
+uninstall-safe, cosmetic ledger freshness.

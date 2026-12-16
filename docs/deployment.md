@@ -389,6 +389,13 @@ loopback and the tailnet only.
   (the cage ships fail2ban); the ban expires, or wait it out from the VPS
   console. Retrying a transient connect error once is safe; the wizard is
   convergent.
+- **Reinstalling the box through the provider API** — pre-register the deploy
+  public key (env-stem `.ssh_ed25519.pub`) as a Contabo ssh-key secret and pass
+  its id plus a password secret id to the reinstall action; a password-only
+  reinstall can lock you out when the first pass fails after the key lane
+  disables password login (ADR 0030 addendum). The API lane wants the Keycloak
+  token URL with a Go-http-client UA, v1 paths, and an `x-request-id` header
+  on actions; `423 Locked` means another VPS action is in flight — retry.
 - **A workspace stuck in `stopping` with a log-less running job** — restart
   the coder server container (ADR 0019's stop-wedge ladder); do NOT
   `docker rm -f` the workspace container, that strands the handshake.

@@ -64,6 +64,13 @@ back if the door would close (ADR 0030). After convergence the deploy key
 lives beside the env file and `--password` becomes optional.
 [docs/deployment.md](deployment.md) carries the current mechanics.
 
+The era's first from-zero box proof (2026-12-16) ran the reference box's
+reinstalled twin through the TUI's Run screen — 57 live-captured frames,
+~22-minute cold install to a healthy roster — and collected the fresh-host
+bugs a leftover-laden dev box can no longer show: cage-parent creation (ADR
+0033), the Moodle first-boot source race, and the failed-pass key gap (ADR
+0030). See the ADR 0035 addendum.
+
 ## The pack graveyard
 
 - **OpenClaw, Nexa, Telly, My Farm Advisor, SurfSense** — retired in
