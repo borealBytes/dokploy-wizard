@@ -77,7 +77,13 @@ $EDITOR .install.env
 
 Guided first run (no env file yet): `./bin/dokploy-wizard install` prompts for
 domains, credentials, and pack selection, writes a reusable env file, and runs
-the same flow. From a laptop against a fresh VPS, the remote helper packages
+the same flow. The same first run also ships as a first-class terminal app:
+`./bin/dokploy-wizard tui` (optional extra: `uv sync --extra tui` /
+`pip install 'dokploy-wizard[tui]'`) asks every question with a where-to-get-it
+hint, pairs the Cloudflare device flow in-pane, writes the same `.install.env`
+(0600), and runs install / proof / modify / snapshot / uninstall through the
+remote helper's own code — a front-end over the engine, never a second one
+(ADR 0035). From a laptop against a fresh VPS, the remote helper packages
 the repo, uploads it plus `.install.env`, installs, verifies every enabled
 service, runs `inspect-state`, and collects state and logs locally:
 

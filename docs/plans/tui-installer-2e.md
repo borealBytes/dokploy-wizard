@@ -8,8 +8,9 @@ them pick packs and seed collaborators, write a real `.install.env`, and then
 run install / proof / modify / upgrade / snapshot — **everything
 `dokploy-wizard-remote` can do, in a nice 2E.**
 
-Status: **design**. Implementation lands as ADR 0035 (new optional runtime
-dependency + a new surface). This file cites ADR numbers instead of restating
+Status: **implemented (v1)** — see the build addendum at the bottom.
+Originally **design**, captured the same day it landed. Implementation
+shipped as ADR 0035 (new optional runtime dependency + a new surface). This file cites ADR numbers instead of restating
 their reasoning; it is the execution plan, not the decision record.
 
 ## What "first-class" means here (and what it is not)
@@ -237,3 +238,25 @@ Textual's `Pilot` runs headless, so CI drives the screens without a terminal:
 - **`pexpect` today** already exists (used by the remote PTY for the live device
   flow). The TUI's own device-mint can reuse it or the `cf_bootstrap`
   no-browser seam — pick one to avoid two PTY paths.
+
+## Build addendum (2026-12-15): v1 landed
+
+The plan's build-order steps 1–6 shipped as one commit — the shell was only
+coherent as a whole tree. `dokploy-wizard tui`:
+mode → target → identity → cloudflare → network → packs → collaborators →
+ops → review, plus the pairing modal, the typed-uninstall modal, and a
+streaming Run screen that drives `remote.main` (remote lane) or
+`run_install_flow` (local install) — the engine's own entry points, not a
+re-implementation. The parity table is enforced in code:
+`tests/unit/test_tui_plan.py` asserts `build_raw_env()` equals the guided
+flow's env shape, hydration keeps unmodeled keys verbatim, and
+`remote_argv()` matches the helper's verbs; `tests/unit/test_tui_app.py`
+drives every screen headless (Pilot), including the device-flow stderr parse
+and the uninstall gate end to end.
+
+Follow-ups, unchanged from the table: `upgrade` (pin report + confirm-file
+step), `verify-jail`, `security`, `sync-identities`, and `inspect-state` as
+TUI fast-lanes. Two Textual traps measured on the build, recorded so the
+next rider skips them: `RadioSet` exposes `pressed_button` (not
+`active_button`), and `[link=https://…]` markup needs the URL quoted — an
+unquoted `:` raises `MarkupError` at render.

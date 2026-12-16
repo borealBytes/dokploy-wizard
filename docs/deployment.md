@@ -35,6 +35,33 @@ flowchart TD
 
 Day-to-day you only need [`modify`](#day-2) (convergence-first; an unchanged box answers `noop` in seconds) and [`inspect-state`](#day-2).
 
+### The TUI: steps 4–5 as an app
+
+`./bin/dokploy-wizard tui` (optional `[tui]` extra, ADR 0035) is this easy
+path in a form. Every question carries a provenance hint under the field
+where the key comes from and what the wizard does with it; the pack picker
+starts at the shipped defaults; collaborators get their own screen. The
+Cloudflare lane asks for a paste-ready token **or** walks the device flow
+in-pane — pairing URL and one-time code rendered as the cf CLI polls, with
+the one checkbox you must not uncheck called out inline:
+
+![TUI pairing](../screenshots/tui/tui-pairing.png)
+
+Review shows the exact `.install.env` you are about to write (secrets as
+shape, never verbatim) and the exact `dokploy-wizard-remote` command about
+to run (password masked), then streams the live log to completion:
+
+![TUI review](../screenshots/tui/tui-review.png)
+
+Every verb rides the helper's own entry point — the TUI cannot drift from
+the CLI because it *is* the CLI, wearing a form. `dokploy-wizard tui
+--env-file <file>` starts from an existing env file; keys it has no widget
+for survive the rewrite verbatim, so the modifier never silently drops
+anything. Uninstall keeps its teeth: the typed confirmations are validated
+by the same loader `--confirm-file` uses and written to a 0600 file beside
+the env. The box never needs the extra — it only ever runs
+`--non-interactive`.
+
 ## Provider lanes: Contabo, other VPS, or local
 
 Everything except one lane is provider-neutral: the box owns its own TLS

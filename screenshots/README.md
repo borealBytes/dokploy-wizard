@@ -3,7 +3,7 @@
 Every README gallery image is captured by this studio, from the **live box**,
 and redacted **deterministically** — no hand-drawn boxes in an editor, no
 unrepeatable manual flow. `make all` against a freshly proven box reproduces
-the whole gallery byte-comparable modulo page churn. Two areas are
+the whole gallery byte-comparable modulo page churn. Three areas are
 documentation illustrations outside that loop, because the tour gallery does
 not list them (they are prose aids on specific doc pages, not the per-app
 gallery): `cloudflare/` shows vendor screens (the cf-CLI device pairing page)
@@ -11,7 +11,16 @@ that no box hosts, captured headlessly against the public URL — no session,
 hence nothing to redact; `security/` shows the box's own edge telemetry — the
 GoAccess report and CLI transcripts — captured through an SSH tunnel (the
 report port is tailnet/loopback-only, never public) and cropped above the
-fold so the visitor tables that carry client IPs stay out of frame.
+fold so the visitor tables that carry client IPs stay out of frame;
+`tui/` shows the terminal installer (ADR 0035) — no box is involved: the
+screens render headlessly through Textual's Pilot with synthetic data
+(example.com, TEST-NET addresses), exported as SVG and rasterized with the
+same Playwright Chromium the studio already drives:
+
+```bash
+uv run python3 screenshots/tui/render.py            # SVGs → /tmp
+node /tmp/opencode/svg2png.mjs /tmp/tui-*.svg       # → PNGs (or any SVG rasterizer)
+```
 
 ## How it works
 

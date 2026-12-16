@@ -342,6 +342,18 @@ engine (ADR 0026).
 
 ![dokploy CLI project all](../screenshots/day2/cli-dokploy.png)
 
+### The TUI: the whole lifecycle behind one form
+
+For the everyday pass without an env file open in another window,
+`dokploy-wizard tui` (ADR 0035) collects the same answers with a
+where-to-get-it hint under every field, mints the Cloudflare zone token
+through the device flow in-pane, and runs the chosen verb through the
+remote helper's own code path — with the live log streaming into the
+screen and the typed uninstall confirmation kept exactly as strict as the
+flag's.
+
+![TUI review](../screenshots/tui/tui-review.png)
+
 ## The unified door — mechanics
 
 `CASDOOR_FRONT_DOOR=1` (default **OFF**) turns Casdoor from a shared login
