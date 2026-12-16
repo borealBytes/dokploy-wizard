@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import posixpath
 import shlex
 import sys
@@ -12,6 +13,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
 
@@ -218,6 +220,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_remote_common_arguments(inspect_parser)
 
+    collect_parser = subparsers.add_parser(
+        "collect-state",
+        help="pull the remote state dir + wizard logs down for local inspection",
+        description=(
+            "Read-only pull-back: tars the box's state dir (upgrade snapshots excluded by "
+            "default — they hold pg_dumpall payloads) plus the wizard-owned systemd journals, "
+            "and unpacks both under --out (default: <env-stem>.collect beside the env file, "
+            "the same sidecar convention as the deploy key). The bundle carries private keys: "
+            "keep the directory to yourself."
+        ),
+    )
+    _add_remote_common_arguments(collect_parser)
+    collect_parser.add_argument(
+        "--out",
+        type=Path,
+        help="local destination directory (default: <env-stem>.collect beside the env file)",
+    )
+    collect_parser.add_argument(
+        "--include-snapshots",
+        action="store_true",
+        help="also pull state/snapshots (upgrade snapshots + pg dumps; can be large)",
+    )
+
     proof_parser = subparsers.add_parser(
         "proof",
         help="run remote proof flow",
@@ -242,7 +267,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.epilog = (
         "Lifecycle commands: install, modify, uninstall, upgrade, inspect-state, proof, "
-        "sync-identities. Remote defaults: /root/dokploy-wizard and .install.env."
+        "sync-identities. Read-only pull-back: collect-state. Remote defaults: "
+        "/root/dokploy-wizard and .install.env."
     )
     return parser
 
@@ -272,6 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "snapshot",
             "verify-jail",
             "security",
+            "collect-state",
         }:
             _require_local_env_file(args.env_file)
     except (OSError, ValueError) as error:
@@ -382,6 +409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 password=args.password,
             )
             _host_ssh_first_login(args=args, session=session, reporter=reporter)
+            _best_effort_collect(args=args, session=session, reporter=reporter)
             exit_code = 0
             return exit_code
         if args.command == "modify":
@@ -450,6 +478,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             exit_code = 0
             return exit_code
+        if args.command == "collect-state":
+            destination = _collect_remote_state(
+                session=session,
+                out_dir=_default_collect_dir(args.env_file, explicit=args.out),
+                include_snapshots=args.include_snapshots,
+            )
+            reporter.progress(f"collected remote state into {destination}")
+            exit_code = 0
+            return exit_code
         if args.command == "upgrade":
             upgrade_confirm_path: str | None = (
                 _upload_confirm_file(
@@ -498,6 +535,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             strict_idempotency=args.strict_idempotency,
         )
         _host_ssh_first_login(args=args, session=session, reporter=reporter)
+        _best_effort_collect(args=args, session=session, reporter=reporter)
         exit_code = 0
         return exit_code
     except (OSError, RemoteCommandFailure, RuntimeError, StateValidationError, ValueError) as error:
@@ -937,6 +975,111 @@ def _build_extract_command(session: RemoteTransportSession) -> str:
             session.remote_root,
         ]
     )
+
+
+def _default_collect_dir(env_file: Path, *, explicit: Path | None = None) -> Path:
+    """The collect artifact rides the ADR 0030 sidecar convention:
+    `.install.env` ⇒ `.install.collect/` beside it."""
+    if explicit is not None:
+        return explicit
+    stem = env_file.name.removesuffix(".env")
+    return env_file.parent / f"{stem}.collect"
+
+
+def _build_collect_state_command(
+    session: RemoteTransportSession, *, staging_tar: str, include_snapshots: bool
+) -> str:
+    """One bash line: the state tar (upgrade-snapshot payloads optional)
+    plus the wizard-owned systemd journal lane, packed as staging_tar.
+
+    The journal lane never fails the collect: a box without journald or
+    without wizard units lands an empty (or absent) log file, and the
+    state dir — the artifact that matters — still comes home."""
+    exclude = "" if include_snapshots else " --exclude=./snapshots"
+    journal_lane = (
+        "for u in $(systemctl list-unit-files --no-legend --plain 'dokploy-wizard*' "
+        "| awk '{print $1}'); do journalctl -u \"$u\" -n 2000 --no-pager --utc; done"
+    )
+    return (
+        "set -e; "
+        "stg=$(mktemp -d); "
+        f"tar -czf \"$stg/state.tar.gz\"{exclude} -C {shlex.quote(session.remote_state_dir)} . ; "
+        "mkdir -p \"$stg/logs\"; "
+        f"{{ {journal_lane}; }} > \"$stg/logs/wizard-journal.txt\" 2>/dev/null || true; "
+        f"tar -czf {shlex.quote(staging_tar)} -C \"$stg\" state.tar.gz logs; "
+        "rm -rf \"$stg\""
+    )
+
+
+def _collect_remote_state(
+    *,
+    session: RemoteTransportSession,
+    out_dir: Path,
+    include_snapshots: bool,
+) -> Path:
+    """Pull the remote state dir + wizard logs down and unpack them locally.
+
+    Member modes ride through the data filter, so the 0600 key lane stays
+    0600 on this side too; the out dir itself goes 0700 because it now
+    holds the box's private halves (ssh keys, tailnet-keys/)."""
+    staging_tar = posixpath.join(session.remote_root, ".dokploy-wizard-collect.tar.gz")
+    session.run_command(
+        subcommand="collect-state",
+        command=_build_collect_state_command(
+            session, staging_tar=staging_tar, include_snapshots=include_snapshots
+        ),
+    )
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="dw-collect-") as tmp_dir:
+            blob = Path(tmp_dir) / "collect.tar.gz"
+            if not session.download_file(staging_tar, blob):
+                msg = "remote transport cannot download files (collect-state needs paramiko)"
+                raise RuntimeError(msg)
+            with tarfile.open(blob, "r:gz") as archive:
+                archive.extractall(out_dir, filter="data")
+        state_bundle = out_dir / "state.tar.gz"
+        if state_bundle.is_file():
+            state_dir = out_dir / "state"
+            with tarfile.open(state_bundle, "r:gz") as archive:
+                archive.extractall(state_dir, filter="data")
+            state_bundle.unlink()
+        out_dir.chmod(0o700)
+        meta = {
+            "collected_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "source": f"{session.remote_state_dir} (snapshots "
+            f"{'included' if include_snapshots else 'excluded'})",
+        }
+        (out_dir / "collect-meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    finally:
+        session.run_command(
+            subcommand="collect-state-cleanup",
+            command=f"rm -f {shlex.quote(staging_tar)}",
+        )
+    return out_dir
+
+
+def _best_effort_collect(
+    *,
+    args: argparse.Namespace,
+    session: RemoteTransportSession,
+    reporter: "_RemoteProgressReporter",
+) -> None:
+    """A converged pass must never turn red over its artifact pull-back:
+    the state is applied, the logs streamed; this only fetches copies."""
+    try:
+        destination = _collect_remote_state(
+            session=session,
+            out_dir=_default_collect_dir(args.env_file),
+            include_snapshots=False,
+        )
+    except Exception as error:  # noqa: BLE001 - the pass already succeeded
+        reporter.progress(
+            "remote state collection did not complete: "
+            f"{_redact_runtime_message(str(error), password=args.password)}"
+        )
+        return
+    reporter.progress(f"collected remote state into {destination}")
 
 
 def _build_install_command(session: RemoteTransportSession) -> str:

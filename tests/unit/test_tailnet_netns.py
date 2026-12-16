@@ -646,3 +646,139 @@ def test_hosted_lane_without_headscale_hostname_is_fatal() -> None:
             provisioner=FakeProvisioner(),
             state_dir=None,
         )
+
+
+# -- host-lane drift lane (ADR 0036 addendum, measured 2026-12-16) ------------------
+
+
+class DriftedBackend:
+    """Models the reference-box state after the spent-key re-registration:
+    the ledger row says ``openmerge``, the daemon's self auto-suffixed to
+    ``openmerge-2``, and ``tailscale up`` under the desired name re-claims
+    the name in place on the SAME tailnet identity (reusable key)."""
+
+    def __init__(self, *, reclaim: bool = True) -> None:
+        self.self_name = "openmerge-2"
+        self.reclaim = reclaim
+        self.applied: list[str] = []
+
+    def get_node(self, resource_id: str) -> TailscaleManagedResource | None:
+        if resource_id != self.self_name:
+            return None
+        return TailscaleManagedResource(
+            action="reuse_owned", resource_id=resource_id, resource_name=resource_id
+        )
+
+    def find_node_by_name(self, resource_name: str) -> TailscaleManagedResource | None:
+        del resource_name
+        return None
+
+    def apply(
+        self,
+        *,
+        resource_name: str,
+        auth_key: str,
+        enable_ssh: bool,
+        tags: tuple[str, ...],
+        subnet_routes: tuple[str, ...],
+    ) -> TailscaleManagedResource:
+        del auth_key, enable_ssh, tags, subnet_routes
+        self.applied.append(resource_name)
+        if self.reclaim:
+            self.self_name = resource_name
+        return TailscaleManagedResource(
+            action="reuse_existing", resource_id=self.self_name, resource_name=self.self_name
+        )
+
+    def get_status(self, resource_name: str) -> TailscaleNodeStatus | None:
+        if resource_name != self.self_name:
+            return None
+        return TailscaleNodeStatus(
+            hostname=self.self_name, online=True, login_name=None, ipv4=None, ipv6=None
+        )
+
+    def disconnect(self) -> None:
+        return None
+
+
+def _drift_env() -> RawEnvInput:
+    return RawEnvInput(
+        format_version=1,
+        values={
+            "ROOT_DOMAIN": "example.com",
+            "STACK_NAME": "st",
+            "TAILNETS": "tailscale",
+            "TAILNET_TAILSCALE_HOSTNAME": "openmerge",
+            "TAILNET_TAILSCALE_AUTH_KEY": "tskey-reusable",
+        },
+    )
+
+
+def _drift_ledger() -> OwnershipLedger:
+    # The pre-drift row: written when the node still answered to the name.
+    return OwnershipLedger(
+        format_version=1,
+        resources=(
+            OwnedResource(
+                resource_type=TAILSCALE_NODE_RESOURCE_TYPE,
+                resource_id="openmerge",
+                scope="stack:st:tailscale",
+            ),
+        ),
+    )
+
+
+def test_host_lane_drift_dry_run_plans_the_reclaim() -> None:
+    state = resolve_desired_state(_drift_env())
+    phase = reconcile_tailscale(
+        dry_run=True,
+        raw_env=_drift_env(),
+        desired_state=state,
+        ownership_ledger=_drift_ledger(),
+        backend=DriftedBackend(),
+        provisioner=None,
+        state_dir=None,
+    )
+    assert phase.result.outcome == "plan_only"
+    assert phase.result.node is not None and phase.result.node.action == "update"
+    assert any("re-claim" in note for note in phase.result.notes)
+
+
+def test_host_lane_drift_apply_reclaims_in_place_and_rekeys_the_ledger() -> None:
+    state = resolve_desired_state(_drift_env())
+    backend = DriftedBackend()
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=_drift_env(),
+        desired_state=state,
+        ownership_ledger=_drift_ledger(),
+        backend=backend,
+        provisioner=None,
+        state_dir=None,
+    )
+    assert backend.applied == ["openmerge"]  # one tailscale up, same identity
+    assert phase.result.outcome == "applied"
+    assert phase.node_resource_id == "openmerge"
+    assert any("drifted" in note for note in phase.result.notes)
+    ledger = build_tailscale_ledger(
+        existing_ledger=_drift_ledger(),
+        stack_name="st",
+        node_resource_id=phase.node_resource_id,
+        net_resource_entries=phase.net_resource_entries,
+    )
+    rows = [r for r in ledger.resources if r.resource_type == TAILSCALE_NODE_RESOURCE_TYPE]
+    assert [(r.resource_id, r.scope) for r in rows] == [("openmerge", "stack:st:tailscale")]
+
+
+def test_host_lane_drift_reclaim_failure_names_the_ghost_rows() -> None:
+    state = resolve_desired_state(_drift_env())
+    with pytest.raises(TailscaleError, match="admin console"):
+        reconcile_tailscale(
+            dry_run=False,
+            raw_env=_drift_env(),
+            desired_state=state,
+            ownership_ledger=_drift_ledger(),
+            backend=DriftedBackend(reclaim=False),
+            provisioner=None,
+            state_dir=None,
+        )

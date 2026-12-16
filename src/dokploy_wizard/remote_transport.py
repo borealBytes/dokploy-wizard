@@ -81,6 +81,8 @@ class RemoteTransport(Protocol):
 
     def download_text(self, remote_path: str) -> str | None: ...
 
+    def download_file(self, remote_path: str, local_path: Path) -> None: ...
+
     def chmod(self, remote_path: str, mode: int) -> None: ...
 
     def run(self, subcommand: str, command: str, *, pty: bool = False) -> None: ...
@@ -108,6 +110,15 @@ class RemoteTransportSession:
             return None
         result = downloader(remote_path)
         return result if isinstance(result, str) else None
+
+    def download_file(self, remote_path: str, local_path: Path) -> bool:
+        # bool return: transports without a binary lane (the old text-only
+        # fakes) must surface as "no download", not as an AttributeError.
+        downloader = getattr(self.transport, "download_file", None)
+        if downloader is None:
+            return False
+        downloader(remote_path, local_path)
+        return True
 
     def upload_bundle(self, repo_archive: Path, install_env_file: Path) -> None:
         self.transport.ensure_dir(self.remote_root)
@@ -394,6 +405,13 @@ class ParamikoRemoteTransport:
             return text
         except (FileNotFoundError, IOError, OSError):
             return None
+        finally:
+            sftp.close()
+
+    def download_file(self, remote_path: str, local_path: Path) -> None:
+        sftp = self.client.open_sftp()
+        try:
+            sftp.get(remote_path, str(local_path))
         finally:
             sftp.close()
 

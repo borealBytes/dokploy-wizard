@@ -521,7 +521,8 @@ def test_reconcile_tailscale_raises_when_post_apply_verification_fails() -> None
     backend = FakeBackend()
 
     with pytest.raises(
-        TailscaleError, match="Tailscale apply completed but status verification failed"
+        TailscaleError,
+        match="no online node answers to that name",  # the ghost-row hint (ADR 0036)
     ):
         reconcile_tailscale(
             dry_run=False,

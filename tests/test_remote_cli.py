@@ -1042,3 +1042,142 @@ def test_first_login_leaves_a_matching_sidecar_untouched(
     assert exit_code == 0
     assert key_path.read_text(encoding="utf-8") == "NEW-BOX-PRIVATE\n"
     assert all(sub != "host-ssh-rollback" for sub, _ in transport.commands)
+
+
+def _collect_fixture_bytes(*, exclude_ok: bool) -> bytes:
+    """A collect.tar.gz in the wire shape: state.tar.gz (with a 0600 key
+    lane member) + logs/wizard-journal.txt."""
+    del exclude_ok
+    import io
+
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w:gz") as bundle:
+        doc = b'{"format_version": 1}\n'
+        info = tarfile.TarInfo("./desired-state.json")
+        info.size = len(doc)
+        info.mode = 0o644
+        bundle.addfile(info, io.BytesIO(doc))
+        keydir = tarfile.TarInfo("./tailnet-keys")
+        keydir.type = tarfile.DIRTYPE
+        keydir.mode = 0o700
+        bundle.addfile(keydir)
+        key = b"tskey-from-the-box\n"
+        keyinfo = tarfile.TarInfo("./tailnet-keys/hosted.key")
+        keyinfo.size = len(key)
+        keyinfo.mode = 0o600
+        bundle.addfile(keyinfo, io.BytesIO(key))
+    outer = io.BytesIO()
+    with tarfile.open(fileobj=outer, mode="w:gz") as bundle:
+        raw = inner.getvalue()
+        info = tarfile.TarInfo("state.tar.gz")
+        info.size = len(raw)
+        info.mode = 0o600
+        bundle.addfile(info, io.BytesIO(raw))
+        logdir = tarfile.TarInfo("logs")
+        logdir.type = tarfile.DIRTYPE
+        logdir.mode = 0o755
+        bundle.addfile(logdir)
+        journal = b"journal line one\n"
+        info = tarfile.TarInfo("logs/wizard-journal.txt")
+        info.size = len(journal)
+        info.mode = 0o644
+        bundle.addfile(info, io.BytesIO(journal))
+    return outer.getvalue()
+
+
+class _CollectingTransport(_FakeRemoteTransport):
+    def __init__(self, *, output_callback: Any | None, payload: bytes) -> None:
+        super().__init__(output_callback=output_callback)
+        self.payload = payload
+        self.commands: list[tuple[str, str]] = []
+        self.downloads: list[str] = []
+
+    def run(self, subcommand: str, command: str, *, pty: bool = False) -> None:
+        self.commands.append((subcommand, command))
+
+    def download_file(self, remote_path: str, local_path: Path) -> None:
+        self.downloads.append(remote_path)
+        Path(local_path).write_bytes(self.payload)
+
+
+def test_collect_state_pulls_state_and_logs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_cli = import_remote_cli_module()
+    env_file = _write_remote_env(tmp_path, packs="coder")
+    payload = _collect_fixture_bytes(exclude_ok=True)
+
+    captured: dict[str, _CollectingTransport] = {}
+
+    def fake_connect(**kwargs: Any) -> _CollectingTransport:
+        captured["transport"] = _CollectingTransport(
+            output_callback=kwargs["output_callback"], payload=payload
+        )
+        return captured["transport"]
+
+    monkeypatch.setattr(remote_cli.ParamikoRemoteTransport, "connect", fake_connect)
+    out = tmp_path / "collected"
+
+    rc = remote_cli.main(
+        [
+            "collect-state",
+            "--host",
+            "example.com",
+            "--password",
+            "pw",
+            "--env-file",
+            str(env_file),
+            "--out",
+            str(out),
+        ]
+    )
+
+    assert rc == 0
+    assert (out / "state" / "desired-state.json").is_file()
+    key = out / "state" / "tailnet-keys" / "hosted.key"
+    assert key.read_text() == "tskey-from-the-box\n"
+    assert key.stat().st_mode & 0o777 == 0o600  # the file lane stays a file lane
+    assert (out / "logs" / "wizard-journal.txt").read_text() == "journal line one\n"
+    assert (out / "collect-meta.json").is_file()
+    assert out.stat().st_mode & 0o777 == 0o700
+    assert not (out / "state.tar.gz").exists()  # intermediate unpacked and pruned
+    transport = captured["transport"]
+    commands = {sub: command for sub, command in transport.commands}
+    assert "--exclude=./snapshots" in commands["collect-state"]
+    assert commands["collect-state-cleanup"].startswith("rm -f ")
+    assert transport.downloads == ["/root/dokploy-wizard/.dokploy-wizard-collect.tar.gz"]
+
+
+def test_collect_state_command_shape(tmp_path: Path) -> None:
+    remote_cli = import_remote_cli_module()
+    session = remote_cli.RemoteTransportSession(
+        transport=object(),
+        remote_root="/root/dokploy-wizard",
+    )
+    lean = remote_cli._build_collect_state_command(
+        session, staging_tar="/root/.collect.tgz", include_snapshots=False
+    )
+    assert "--exclude=./snapshots" in lean
+    assert "-C /root/dokploy-wizard/state ." in lean
+    assert "journalctl -u" in lean
+    assert "systemctl list-unit-files" in lean
+    full = remote_cli._build_collect_state_command(
+        session, staging_tar="/root/.collect.tgz", include_snapshots=True
+    )
+    assert "--exclude" not in full
+
+
+def test_collect_state_default_out_is_the_env_sidecar(tmp_path: Path) -> None:
+    remote_cli = import_remote_cli_module()
+    out = remote_cli._default_collect_dir(tmp_path / ".install-openmergeme.env")
+    assert out == tmp_path / ".install-openmergeme.collect"
+    explicit = remote_cli._default_collect_dir(
+        tmp_path / ".install.env", explicit=tmp_path / "elsewhere"
+    )
+    assert explicit == tmp_path / "elsewhere"
+
+
+def test_collect_state_verb_is_listed_in_help() -> None:
+    result = run_cli("--help")
+    assert "collect-state" in result.stdout

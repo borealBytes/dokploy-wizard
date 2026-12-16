@@ -317,15 +317,16 @@ flip is convergent) or `host-ssh --rollback`.
 | `verify-jail` | The standing ban-path proof (ADR 0033): fires 21 POSTs at the LiteLLM `/v1` lane from TEST-NET-2 `198.51.100.10` (RFC 5737 — never a real client) bound to the default-route iface, so the request arrives as a stranger (loopback+tailnet are ignoreip'd); asserts the ban AND the `f2b-traefik` jump in DOCKER-USER, always unbans and removes the address, prints receipts |
 | `snapshot --now` / `snapshot --status` | Whole-VM rollback points (ADR 0034): take one on demand / show the provider's roster, the plan's slot cap once learned (`max_snapshots`), and the next pass's prune plan; the GFS shape adapts to the cap (full: 3 dailies + oldest ≥7d + oldest ≥14d; cap ≤3: daily tier only; newest never pruned) and the pre-create prune reserves the new snapshot's slot; the `dokploy-wizard-snapshot` timer runs `snapshot --automatic` every 24h and failures mail through the alert lane |
 | `uninstall --retain-data\|--destroy-data --confirm-file f` | Ledger-driven physical teardown — the ownership ledger (ADR 0006) is the sole uninstall authority. Always `--confirm-file`; never hand-remove volumes the ledger owns; ad-hoc CLI-created resources are invisible to it |
-| `collect-state` | Pulls the remote state dir + logs down for local inspection |
+| `collect-state` | Pulls the remote state dir + wizard logs down for local inspection (default target `<env-stem>.collect/` beside the env file — same sidecar convention as the deploy key; upgrade snapshots excluded unless `--include-snapshots`). The pull-back carries the whole state dir — ledger, state docs, `ssh/`, and the `tailnet-keys/` lane (0600 kept); `install` and `proof` run it best-effort at the end of a successful pass |
 
 The remote mirror covers the lifecycle directly —
 `./bin/dokploy-wizard-remote {install, modify, upgrade, sync-identities,
 uninstall, inspect-state, proof}` — plus the ops verbs
-`{snapshot, verify-jail, security}`, with `upgrade --check` /
+`{snapshot, verify-jail, security}` and the read-only `collect-state`
+pull-back, with `upgrade --check` /
 `--litellm|--casdoor <tag> --confirm-file` / `--refresh-pins [--age-days N]`
-on the remote side too, and the proof flow
-collecting state and logs locally at the end.
+on the remote side too; `install` and `proof` collect state and logs
+locally at the end of a successful pass.
 
 The `security`, `verify-jail`, and report-lane trio is the box's own
 security-monitoring stack — the operator's README for it (what the report
@@ -358,8 +359,8 @@ helper; `--state-dir` locally) is the whole memory of the install:
 | `headscale/casdoor-ts-oauth-client.json` | The headscale OIDC client secret the wizard fully manages (0600) |
 | `gitea-provisioner.json`, `filex-provisioner.json`, `filex-office-jwt.json`, `casdoor-clients.json`, `litellm-generated-keys.json`, `seaweedfs-generated-secrets.json`, `casdoor-provisioner.json`, `coder-wizard-token.json`, `litellm-image-pin.json`, `casdoor-image-pin.json` | Generated credentials and version pins — the pins outrank env on every later pass |
 | `image-pins.json` | The ADR 0032 digest-pin roster: the running digest first observed for every wizard-managed image, registry-drift records, and the quiet-period adoption log the mail receipts quote |
+| `tailnet-keys/<id>.key` | The ADR 0036 auth-key file lane (0600): join keys and the once-minted headscale preauth key — key-blind in the state doc by design, and `collect-state` brings them home |
 | `idempotency.json`, `inspection-snapshot.json`, `self-check.json` | Proof-run records |
-| `logs/` | The run logs `collect-state` mirrors down |
 
 The report lane writes **outside** the state dir:
 `/var/lib/dokploy-wizard/report/` is goaccess-generated static HTML

@@ -607,6 +607,29 @@ def test_session_download_text_passes_through(tmp_path: Path) -> None:
     assert session.download_text("/r/state/ssh/id_ed25519.pub") is None
     bare = RemoteTransportSession(transport=cast(Any, FakeTransport()), remote_root="/r")
     assert bare.download_text("/anything") is None
+    # The collect-state lane: a transport without the binary download
+    # method surfaces as False, never as AttributeError.
+    assert bare.download_file("/r/.collect.tar.gz", tmp_path / "blob.tgz") is False
+
+
+def test_session_download_file_passes_through(tmp_path: Path) -> None:
+    from dokploy_wizard.remote_transport import RemoteTransportSession
+
+    class FileDownloader(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.files: list[tuple[str, str]] = []
+
+        def download_file(self, remote_path: str, local_path: Path) -> None:
+            self.files.append((remote_path, str(local_path)))
+            Path(local_path).write_bytes(b"tar-bytes")
+
+    downloader = FileDownloader()
+    session = RemoteTransportSession(transport=cast(Any, downloader), remote_root="/r")
+    blob = tmp_path / "collect.tar.gz"
+    assert session.download_file("/r/.collect.tar.gz", blob) is True
+    assert blob.read_bytes() == b"tar-bytes"
+    assert downloader.files == [("/r/.collect.tar.gz", str(blob))]
 
 
 def test_load_deploy_key_reads_ed25519_openssh_pem(tmp_path: Path) -> None:

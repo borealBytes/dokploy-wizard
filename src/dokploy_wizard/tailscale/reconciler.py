@@ -417,6 +417,47 @@ def _synthesize_from_mirrors(desired_state: DesiredState) -> tuple["Tailnet", ..
     )
 
 
+def _planned_reclaim(
+    *,
+    net: "Tailnet",
+    hostname: str,
+    status: "TailscaleNodeStatus | None",
+) -> TailscalePhase:
+    """Dry-run artifact for the drift lane: an owned node exists but not
+    online under the desired name, so the next real pass re-claims it in
+    place (or merely re-keys the ledger row when the node already answers
+    to the desired name and only the ledger id went stale)."""
+    notes = (
+        (
+            "Ledger row is stale but the node is online under the desired name; "
+            "the apply re-keys the ledger row.",
+        )
+        if status is not None
+        else (
+            "Owned node drifted out from under the ledger row; the apply would "
+            "re-claim the hostname in place (reusable key required).",
+        )
+    )
+    return TailscalePhase(
+        result=TailscaleResult(
+            outcome="plan_only",
+            enabled=True,
+            hostname=hostname,
+            node=TailscaleManagedResource(
+                action="update",
+                resource_id=hostname,
+                resource_name=hostname,
+            ),
+            ssh_enabled=net.enable_ssh,
+            tags=net.tags,
+            subnet_routes=net.subnet_routes,
+            status=status,
+            notes=notes,
+        ),
+        node_resource_id=None,
+    )
+
+
 def _reconcile_host_daemon(
     *,
     dry_run: bool,
@@ -439,33 +480,40 @@ def _reconcile_host_daemon(
     owned_resource = _find_owned_resource(ownership_ledger, desired_state.stack_name)
     if owned_resource is not None:
         existing = backend.get_node(owned_resource.resource_id)
-        if existing is None:
-            raise TailscaleError(
-                "Ownership ledger says the Tailscale node exists, "
-                "but the backend could not find it."
-            )
-        if existing.resource_name != hostname:
-            raise TailscaleError(
-                "Ownership ledger Tailscale node no longer matches the desired hostname."
-            )
+        healthy = existing is not None and existing.resource_name == hostname
         if dry_run:
             status = backend.get_status(hostname)
-            if status is None:
-                raise TailscaleError("Tailscale node exists but status verification failed.")
-            return TailscalePhase(
-                result=TailscaleResult(
-                    outcome="plan_only",
-                    enabled=True,
-                    hostname=hostname,
-                    node=existing,
-                    ssh_enabled=net.enable_ssh,
-                    tags=net.tags,
-                    subnet_routes=net.subnet_routes,
-                    status=status,
-                    notes=("Tailscale configuration is already present and would be preserved.",),
-                ),
-                node_resource_id=None,
-            )
+            if healthy:
+                if status is None:
+                    raise TailscaleError("Tailscale node exists but status verification failed.")
+                return TailscalePhase(
+                    result=TailscaleResult(
+                        outcome="plan_only",
+                        enabled=True,
+                        hostname=hostname,
+                        node=existing,
+                        ssh_enabled=net.enable_ssh,
+                        tags=net.tags,
+                        subnet_routes=net.subnet_routes,
+                        status=status,
+                        notes=(
+                            "Tailscale configuration is already present and would be preserved.",
+                        ),
+                    ),
+                    node_resource_id=None,
+                )
+            # Drift (ADR 0036 addendum, measured 2026-12-16): the ledger row
+            # is present but the daemon's self is not online under the
+            # desired name — typically a spent-key re-registration where
+            # control auto-suffixed the hostname. A dry pass plans the
+            # re-claim instead of dying on the old equality guard.
+            return _planned_reclaim(net=net, hostname=hostname, status=status)
+        # Non-dry: a healthy owned node short-circuits inside apply() (no
+        # `tailscale up`, spent key untouched); anything else — ledger id the
+        # daemon no longer answers to, or a node renamed/renamed-away — rides
+        # the same lane and re-claims the hostname in place. Re-auth needs a
+        # REUSABLE key (the ADR's measured rule); tailscale's own error names
+        # it when the key cannot answer.
         applied = backend.apply(
             resource_name=hostname,
             auth_key=auth_key,
@@ -475,7 +523,19 @@ def _reconcile_host_daemon(
         )
         status = backend.get_status(hostname)
         if status is None:
-            raise TailscaleError("Tailscale apply completed but status verification failed.")
+            raise TailscaleError(
+                f"Tailscale re-claim as '{hostname}' finished but no online node answers "
+                "to that name — a stale tailnet device row most likely still holds it "
+                "(delete the offline duplicate in the admin console and rerun)."
+            )
+        reclaim_notes = (
+            ("Tailscale host access is configured and verified.",)
+            if healthy
+            else (
+                "Owned node drifted out from under the ledger row; hostname re-claimed "
+                "in place on the same tailnet identity (ADR 0036 drift lane).",
+            )
+        )
         return TailscalePhase(
             result=TailscaleResult(
                 outcome="applied",
@@ -486,7 +546,7 @@ def _reconcile_host_daemon(
                 tags=net.tags,
                 subnet_routes=net.subnet_routes,
                 status=status,
-                notes=("Tailscale host access is configured and verified.",),
+                notes=reclaim_notes,
             ),
             node_resource_id=applied.resource_id,
         )
@@ -522,7 +582,11 @@ def _reconcile_host_daemon(
     )
     status = backend.get_status(hostname)
     if status is None:
-        raise TailscaleError("Tailscale apply completed but status verification failed.")
+        raise TailscaleError(
+            f"Tailscale enroll as '{hostname}' finished but no online node answers to that "
+            "name — control auto-suffixed it because a stale device row holds the name "
+            "(delete the offline duplicate in the admin console and rerun)."
+        )
     return TailscalePhase(
         result=TailscaleResult(
             outcome="applied",

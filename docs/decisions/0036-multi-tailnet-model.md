@@ -129,14 +129,17 @@ the radio reseeds rows and carries typed credentials across.
   or the netns lanes will converge while `tailscale0`'s blanket allow lags.
   The netns-side toggle needs no such help (the setup script + provisioner
   re-render ufw during the tailscale phase itself).
-- ⚠️ The remote helper's state pull-back does not yet copy the
-  `tailnet-keys/` directory (sidecar list is explicit) — until it does,
-  collect the key files from the box manually before destroying it.
-- ⏳ Box proof pending: the reference box runs a single SaaS join today;
-  the multi-lane switch-over (personal join + hosted headscale) lands as a
-  `modify` against a `TAILNETS` env, and the headscale node registration
-  needs the tailnet ACL to permit the device tag (untagged registration is
-  itself a new-discipline failure the same incident exposed).
+- ✅ The remote helper's pull-back lands as `collect-state`: one tar of the
+  whole state dir (snapshots excluded by default; `tailnet-keys/` included,
+  modes preserved) plus the wizard-owned systemd journals, unpacked under
+  `<env-stem>.collect/` beside the env file. `install` and `proof` run it
+  best-effort at the end of a successful pass; a failed collect is a
+  progress line, never a red pass.
+- ⏳ Box proof mid-pass (first attempt 2026-12-16, addendum below): the
+  headscale server and the networking lane are LIVE on the reference box;
+  the namespace lane waits on a rerun after operator console work (delete
+  the stale duplicate device rows, add the device tag to the ACL, mint a
+  REUSABLE key).
 
 ## Verification checklist
 
@@ -154,12 +157,56 @@ the radio reseeds rows and carries typed credentials across.
 - TUI: the pilot happy path now writes the list model
   (`TAILNETS=headscale`), and the rewritten contract tests cover
   multi-net writes, per-row validation, and the all-cp-off error.
-- Box (pending, same ledger as the 0035 from-zero proof): flip the reference
-  box env onto `personal` join + `hosted`, run `modify`, and verify the
+- Host-lane drift lane (addendum): dry-run plans the re-claim, apply
+  re-claims in place and re-keys the ledger row, failed re-claim names
+  the stale rows — `tests/unit/test_tailnet_netns.py`
+  (`test_host_lane_drift_*`). `collect-state`: command shape, sidecar
+  default, and a full pull-back round-trip incl. the 0600 key member —
+  `tests/test_remote_cli.py` / `tests/test_remote_transport.py`.
+- Box (mid-pass, same ledger as the 0035 from-zero proof): flip the reference
+  box env onto the join + `hosted` list, run `modify`, and verify the
   netns unit, the preauth key file, the DNAT/ufw posture per toggle, and the
   tailscale0 reuse guard (no re-enrollment of the existing node).
+
+## Addendum — 2026-12-16 (box proof, first pass: the drift lane and the pull-back)
+
+The switch-over modify against `TAILNETS=tailscale,hosted` landed the
+networking and headscale phases (the box now runs its own headscale server
+on its published hostname) and then stopped on the tailscale phase — on a
+guard this ADR had inherited from the single-tailnet design, not on the new
+namespace code. Measured on the box:
+
+- The ledger row says `resource_id: <desired-name>`; the live daemon's self
+  is `<desired-name>-2`. The suffix is control's auto-uniquify: the
+  spent-key re-registration (the incident this ADR's Context already
+  records) dropped the device row, and the re-registration collided with
+  **two offline ghost rows** still holding the name. The old
+  equality guard ("ledger says the node exists, but the backend could not
+  find it") turned that recoverable state into a hard stop — the box could
+  never converge again from its own most-likely failure mode.
+- The guard is now a **drift lane**: a ledger row that the daemon no longer
+  answers to falls through to apply, where `tailscale up` re-claims the
+  hostname in place on the same tailnet identity (the reuse short-circuit
+  still spares healthy boxes any `up` at all). Dry runs return a
+  `plan_only` with action `update` and a re-claim note, so the drift probe
+  reports `drift` — the truth — instead of crashing the read. When the
+  re-claim cannot land (a ghost row still holds the name) the error names
+  the admin-console cleanup. **Re-claim requires the reusable key** — the
+  ADR's existing rule, now load-bearing for recovery, not just hygiene. A
+  hostname edit on a live box converges through the same lane.
+- The pull-back open item lands with it as the `collect-state` verb (whole
+  state dir incl. `tailnet-keys/`, modes preserved, wizard-unit journals,
+  `<env-stem>.collect/` sidecar; best-effort at the end of install/proof),
+  retiring the "collect the key files manually" caveat.
+
+Remaining for the ⏳ flip (operator console, measured list): delete the two
+offline ghost device rows, add the device tag to the tailnet ACL, mint a
+REUSABLE key into the env — then rerun the same `modify` and verify the
+netns unit, the minted preauth key file, and the per-toggle DNAT/ufw
+posture.
 
 ## Implementing commits
 
 This ADR lands with the engine + TUI + docs commit (ADR 0031/0036
-doctrine: behavior change and its record in one pass).
+doctrine: behavior change and its record in one pass); the drift lane and
+`collect-state` land with the addendum commit.

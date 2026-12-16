@@ -25,6 +25,8 @@ dist/
 .env.*
 
 .dokploy-wizard-state/
+# collect-state pull-backs (private keys inside — keep them out of git)
+*.collect/
 .sisyphus/
 
 .idea/
@@ -33,6 +35,7 @@ dist/
 .fresh-vps-validation.env
 .gstack/
 *.bak
+*.env.bak*
 
 # Screenshot studio: raw captures, browser states, and the real redaction
 # config stay local; only redacted finals under screenshots/<area>/ commit.
