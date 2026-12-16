@@ -1,0 +1,73 @@
+# 0035 — First-class TUI 2E installer (Textual, opt-in extra)
+
+- **Status:** Accepted (2026-12-15)
+- **Date:** 2026-12-15
+- **Amends:** —
+- **Relates to:** 0030 (the key-lane the Run screen rides unchanged), 0029 B5 (the cf-CLI device flow the pairing screen surfaces), 0016 (the collaborator roster the picker writes), 0034 (four Contabo keys — nothing to type for the instance), 0027 (CLI-first — the Run screen drives `remote.main`, not a re-implementation)
+
+## Context
+
+The env file + remote helper is the complete surface, but the 2E is a text
+file and a flag list. A new operator must read deployment.md to learn which
+of ~50 keys matter, the guided `input()` flow asks bare prompts with no
+where-to-get-it hints, its pack questions cover only four packs, it has no
+collaborator screen, and the Cloudflare pairing (ADR 0029 B5) is a blocking
+CLI print the operator has to notice. The operator asked for a first-class
+terminal UI: one that asks the key questions, says where every key comes
+from, pops the pairing link and waits, writes a real `.install.env`, and can
+do everything `dokploy-wizard-remote` can do.
+
+Researched the 2026 Python-TUI landscape: prompt-toolkit is the right tool
+for a line prompt, not a multi-pane app; urwid predates async and styling;
+blessed is raw ANSI. **Textual** (the rich-based app framework) is the only
+Python option with real layout + theming + async workers (a streaming
+install log is `run_worker` + a `Log`) + a headless test harness (`Pilot`)
+that keeps the UI in CI rather than excused from it.
+
+## Decision
+
+A `dokploy-wizard tui` subcommand running a Textual app, shipped as an
+**optional `[tui]` extra** — and a strict rule that the TUI is an
+**env-builder and driver over the existing engine, never a second one**:
+
+- The screens only ever mutate a framework-free `InstallPlan`
+  (`tui/plan.py`) and call the code the CLI already calls:
+  `apply_prompt_selection` for the pack result, the `_write_reusable_env_file`
+  shape for the env file, and `remote.main(argv)` for every remote verb.
+  A parity test asserts the plan's `build_raw_env()` equals a golden
+  `parse_env_file()` of the same answers — the "no second implementation"
+  rule is enforced in code, not in review comments.
+- **Optional extra, not a core dependency.** The box installs the same wheel
+  and always runs `--non-interactive`; it never imports textual. Core
+  dependencies stay bcrypt/paramiko/pexpect. `dokploy-wizard tui` without
+  the extra prints the one-line install hint and exits 2; the plain guided
+  flow is untouched and stays the scripted path.
+- **Remote-first, everyday verbs first** (operator's call): install, proof,
+  modify, snapshot, uninstall land first; upgrade, verify-jail, security,
+  sync-identities, and inspect-state follow in the same build.
+- **One Cloudflare device-mint path.** The pairing screen injects a custom
+  `device_run_fn` into `CfCli` (the seam `cf_bootstrap` already exists to
+  take) so the URL + one-time code render in a widget as the CLI polls, and
+  the mint reuses `session_can_mint`/`mint_zone_wizard_token` verbatim. No
+  pexpect, no second PTY stack.
+- The env file remains the source of truth: the TUI writes a real
+  `.install.env` (0600) and hands it to the same lanes, so post-TUI
+  operator workflows (reruns with a text editor, `inspect-state`) are
+  unchanged. Hydrating an existing env file back into the plan carries
+  every unknown key verbatim in `extra` — the modifier cannot silently
+  drop keys it does not model.
+
+## Consequences
+
+- One optional runtime dependency (textual → rich and friends) gated behind
+  an extra; dev installs it so the Pilot tests run in the normal suite.
+- The TUI's look is CSS-in-one-file and its behavior is screen-level unit
+  tests; a Textual API bump is contained to `tui/app.py` (plan.py is UI-free).
+- Uninstall confirmation keeps its teeth: the Run screen reproduces the
+  typed confirmation and the confirm-file gate rather than softening it
+  into an OK button.
+- Parity with the remote helper is a tracked checklist (the plan doc's
+  table), so a verb the helper gains and the TUI hides is a visible gap.
+
+Full design, screen flow, hint table, build order, and the parity checklist:
+[`docs/plans/tui-installer-2e.md`](../plans/tui-installer-2e.md).

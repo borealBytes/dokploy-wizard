@@ -585,6 +585,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     snapshot_parser.set_defaults(handler=_handle_snapshot)
 
+    tui_parser = subparsers.add_parser(
+        "tui",
+        help=(
+            "first-class terminal installer/modifier (ADR 0035; optional extra: "
+            "pip install 'dokploy-wizard[tui]')"
+        ),
+    )
+    tui_parser.add_argument(
+        "--env-file",
+        type=Path,
+        help="existing env file to load and edit (the modify fast path)",
+    )
+    tui_parser.set_defaults(handler=_handle_tui)
+
     return parser
 
 
@@ -593,6 +607,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     handler = cast(Callable[[argparse.Namespace], int], args.handler)
     return handler(args)
+
+
+def _handle_tui(args: argparse.Namespace) -> int:
+    """ADR 0035: the Textual 2E over the existing engine.
+
+    Imported lazily: a wheel without the optional ``tui`` extra prints the
+    install hint and exits 2 instead of raising (the box installs the plain
+    wheel and never needs this lane).
+    """
+    try:
+        from dokploy_wizard.tui.app import run_tui
+    except ImportError:
+        print(
+            "the tui command needs the optional Textual extra:\n"
+            "  uv sync --extra tui                  (this checkout)\n"
+            "  pip install 'dokploy-wizard[tui]'    (installed wheel)",
+            file=sys.stderr,
+        )
+        return 2
+    env_file = getattr(args, "env_file", None)
+    return run_tui(env_file=env_file)
 
 
 def _handle_install(args: argparse.Namespace) -> int:

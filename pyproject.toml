@@ -23,6 +23,14 @@ dev = [
   "mypy>=1.10,<2",
   "pytest>=8.0,<9",
   "ruff>=0.11,<0.12",
+  # ADR 0035: dev installs the TUI so the Pilot tests run in the normal
+  # suite; the runtime core stays bcrypt/paramiko/pexpect.
+  "textual>=1.0",
+]
+# ADR 0035: the TUI front-end is opt-in so the box-side wheel stays lean
+# (the box always runs --non-interactive and never imports textual).
+tui = [
+  "textual>=1.0",
 ]
 
 [project.scripts]
