@@ -502,6 +502,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exit_code
     except (OSError, RemoteCommandFailure, RuntimeError, StateValidationError, ValueError) as error:
         print(_redact_runtime_message(str(error), password=args.password), file=sys.stderr)
+        if args.command in {"install", "modify", "proof", "upgrade"}:
+            # ADR 0030 salvage (measured on the first from-zero proof,
+            # 2026-12-16): a failed mutating pass may already have run the
+            # host-SSH key lane, which disables password login MID-pass.
+            # Without the fetch-now, the operator is locked out while the
+            # only credential that still works is the open session they
+            # arrived with. Best-effort: salvage must never mask the failure.
+            try:
+                _host_ssh_first_login(
+                    args=args, session=session, reporter=reporter, refresh_existing=True
+                )
+            except Exception as salvage_error:  # noqa: BLE001 - failure is already reported
+                reporter.progress(
+                    f"deploy-key salvage on the failed pass did not complete: {salvage_error}"
+                )
         return 1
     finally:
         transport.close()
@@ -522,6 +537,7 @@ def _host_ssh_first_login(
     args: argparse.Namespace,
     session: RemoteTransportSession,
     reporter: "_RemoteProgressReporter",
+    refresh_existing: bool = False,
 ) -> None:
     """Fetch the box-generated deploy key once and verify it from the WAN.
 
@@ -530,10 +546,14 @@ def _host_ssh_first_login(
     side can do: hold the private half and prove the WAN path authenticates
     with it. A failed WAN verification rolls the drop-in back over the live
     password session — no pass can lock out the credential it arrived with.
+
+    ``refresh_existing`` re-fetches even when a local copy exists: a failing
+    pass on a rebuilt box is exactly the moment the saved key belongs to the
+    OLD box (ADR 0030 addendum, measured on the first from-zero proof).
     """
 
     key_path = _deploy_key_path(args.env_file)
-    if key_path.is_file():
+    if key_path.is_file() and not refresh_existing:
         return
     remote_key = posixpath.join(session.remote_state_dir, "ssh", "id_ed25519")
     private = session.download_text(remote_key)
@@ -548,7 +568,28 @@ def _host_ssh_first_login(
     reporter.progress(
         f"fetched the host SSH deploy key (fingerprint {fingerprint}); verifying from this machine"
     )
-    if _wan_key_login_works(host=args.host, user=args.user, key_path=key_path, private=private):
+    verify_path = key_path
+    incoming: Path | None = None
+    if key_path.is_file():
+        # Refresh over an existing copy: prove the freshly fetched private
+        # half authenticates, not the stale file the laptop already holds.
+        import os
+        import tempfile
+
+        handle, name = tempfile.mkstemp(prefix="dw-deploy-verify-")
+        with os.fdopen(handle, "w") as fh:
+            fh.write(private)
+        os.chmod(name, 0o600)
+        verify_path = Path(name)
+        incoming = verify_path
+    try:
+        verified = _wan_key_login_works(
+            host=args.host, user=args.user, key_path=verify_path, private=private
+        )
+    finally:
+        if incoming is not None:
+            incoming.unlink(missing_ok=True)
+    if verified:
         _write_deploy_key_pair(key_path=key_path, private=private, public=public)
         reporter.progress(
             f"root password login is OFF; deploy key saved at {key_path} (0600). "

@@ -822,3 +822,148 @@ def test_build_host_ssh_rollback_command_targets_remote_state() -> None:
     assert "host-ssh" in command
     assert "--rollback" in command
     assert "--state-dir /root/dokploy-wizard/state" in command
+
+
+# -- failed-pass deploy-key salvage (ADR 0030 addendum, 2026-12-16) ----------
+
+_SALVAGE_PUB = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHl2G3dV5TTRtDJ0zQ0FBv1oCQXK3"
+    "hYq4m2T0Fgqz5jQ dokploy-wizard-deploy\n"
+)
+
+
+RemoteCommandFailure = importlib.import_module(
+    "dokploy_wizard.remote_transport"
+).RemoteCommandFailure
+
+
+class _FailingInstallTransport(_RecordingRemoteTransport):
+    """Records commands, dies on the mutating pass, serves the box's key pair."""
+
+    def __init__(self, *, fail_subcommand: str) -> None:
+        super().__init__()
+        self.fail_subcommand = fail_subcommand
+
+    def run(self, subcommand: str, command: str, *, pty: bool = False) -> None:
+        super().run(subcommand, command, pty=pty)
+        if subcommand == self.fail_subcommand:
+            raise RemoteCommandFailure(f"remote command failed for {subcommand}")
+
+    def download_text(self, remote_path: str) -> str | None:
+        if remote_path.endswith("ssh/id_ed25519"):
+            return "NEW-BOX-PRIVATE\n"
+        if remote_path.endswith("ssh/id_ed25519.pub"):
+            return _SALVAGE_PUB
+        return None
+
+
+def _patch_salvage_remote_run(
+    monkeypatch: pytest.MonkeyPatch,
+    remote_cli: ModuleType,
+    *,
+    fail_subcommand: str,
+) -> _FailingInstallTransport:
+    transport = _FailingInstallTransport(fail_subcommand=fail_subcommand)
+    monkeypatch.setattr(
+        remote_cli.ParamikoRemoteTransport,
+        "connect",
+        lambda **_kwargs: transport,
+    )
+    monkeypatch.setattr(remote_cli, "_upload_remote_bundle", lambda **_kwargs: None)
+    monkeypatch.setattr(remote_cli, "_extract_remote_bundle", lambda **_kwargs: None)
+    return transport
+
+
+def test_failed_install_salvages_deploy_key_while_password_session_is_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_cli = import_remote_cli_module()
+    env_file = _write_remote_env(tmp_path, packs="moodle")
+    _patch_salvage_remote_run(monkeypatch, remote_cli, fail_subcommand="install")
+    monkeypatch.setattr(remote_cli, "_wan_key_login_works", lambda **_kwargs: True)
+
+    exit_code = remote_cli.main(
+        [
+            "install",
+            "--host",
+            "example.com",
+            "--password",
+            "super-secret-password",
+            "--env-file",
+            str(env_file),
+        ]
+    )
+
+    assert exit_code == 1
+    key_path = tmp_path / "install.ssh_ed25519"
+    assert key_path.read_text(encoding="utf-8") == "NEW-BOX-PRIVATE\n"
+    assert key_path.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "install.ssh_ed25519.pub").read_text(encoding="utf-8") == _SALVAGE_PUB
+
+
+def test_salvage_verifies_the_fetched_key_not_a_stale_local_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_cli = import_remote_cli_module()
+    env_file = _write_remote_env(tmp_path, packs="moodle")
+    key_path = tmp_path / "install.ssh_ed25519"
+    key_path.write_text("OLD-BOX-PRIVATE\n", encoding="utf-8")
+    key_path.chmod(0o600)
+    _patch_salvage_remote_run(monkeypatch, remote_cli, fail_subcommand="install")
+
+    verified_paths: list[str] = []
+
+    def fake_wan_login(*, key_path: Path, **_kwargs: Any) -> bool:
+        verified_paths.append(Path(key_path).read_text(encoding="utf-8"))
+        return True
+
+    monkeypatch.setattr(remote_cli, "_wan_key_login_works", fake_wan_login)
+
+    exit_code = remote_cli.main(
+        [
+            "install",
+            "--host",
+            "example.com",
+            "--password",
+            "super-secret-password",
+            "--env-file",
+            str(env_file),
+        ]
+    )
+
+    assert exit_code == 1
+    # the fetched key is proven from a temp file, never the stale local copy
+    assert verified_paths == ["NEW-BOX-PRIVATE\n"]
+    assert key_path.read_text(encoding="utf-8") == "NEW-BOX-PRIVATE\n"
+
+
+def test_failed_uninstall_does_not_run_deploy_key_salvage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_cli = import_remote_cli_module()
+    env_file = _write_remote_env(tmp_path, packs="moodle")
+    confirm_file = tmp_path / "destroy.confirm"
+    confirm_file.write_text("destroy\n", encoding="utf-8")
+    _patch_salvage_remote_run(monkeypatch, remote_cli, fail_subcommand="uninstall")
+    monkeypatch.setattr(remote_cli, "_wan_key_login_works", lambda **_kwargs: True)
+
+    exit_code = remote_cli.main(
+        [
+            "uninstall",
+            "--host",
+            "example.com",
+            "--password",
+            "super-secret-password",
+            "--env-file",
+            str(env_file),
+            "--destroy-data",
+            "--confirm-file",
+            str(confirm_file),
+        ]
+    )
+
+    assert exit_code == 1
+    assert not (tmp_path / "install.ssh_ed25519").exists()

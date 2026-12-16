@@ -155,3 +155,26 @@ the drop-in path is left alone with a note).
   (the first modify since the ADR 0008 identity retirement surfaced the
   classifier's removal gap — the `retire-identity` pending rung, not an
   ADR-0030 defect).
+
+## Addendum (2026-12-16, from-zero proof): a failed pass salvages the deploy key
+
+The first from-zero install on the reference box's reinstalled twin exposed a
+lockout shape the ladder did not cover: the wizard's key lane disables password
+login **mid-pass**, and the helper fetched the deploy key only after a fully
+successful run. A pass that failed after that disable — pass 1 died on ADR
+0033's cage-parent bug — left the box key-only while the private half still sat
+in the box's own state dir, and the operator's next contact was a closed door.
+
+The helper now salvages on failure: when install/modify/proof/upgrade exits
+non-zero, `_host_ssh_first_login` runs once more in **refresh** mode against
+the still-open session — fetch, WAN-verify the fetched private half (NOT the
+local copy: a reinstall is exactly when a saved key belongs to the previous
+box), promote it beside the env, and roll password login back over the arrival
+session if the WAN check fails. Best-effort by design: salvage never masks the
+reported failure, and uninstall failures skip it entirely (no key lane in that
+path). Pinned by regressions in `tests/test_remote_cli.py`.
+
+Recovery recipe for boxes already locked (measured same day): pre-register the
+deploy public key as a Contabo **ssh-key secret** and pass `rootPassword` +
+`sshKeys` secret ids to the reinstall action — the fresh box then answers the
+key lane from first boot, and no pass can lock anyone out.
