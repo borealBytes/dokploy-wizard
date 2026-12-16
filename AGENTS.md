@@ -122,6 +122,30 @@ The remote helper requires `paramiko`, and the shim execs `python3` directly. On
 machines where the system interpreter lacks paramiko, invoke it through the project
 venv: `uv run ./bin/dokploy-wizard-remote …`.
 
+### Agent runtime guidance (persistent SSH lane)
+
+Box work rides ONE multiplexed SSH lane, not one connection per command:
+
+```bash
+SSHOPTS="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  -o ControlMaster=auto -o ControlPath=/tmp/dwbox-%r@%h-%p -o ControlPersist=60m \
+  -i <env-stem>.ssh_ed25519"
+ssh $SSHOPTS root@<host> '<many commands>'   # first call opens the master; all later calls reuse it
+```
+
+- The cage jails tcp/22 on the public interface, and the jail does NOT apply to
+  `tailscale0` (measured 2026-12-16): prefer the node's 100.x tailnet address
+  for the master, the public IP only for bootstrap and tailscale-down recovery.
+- Never loop-probe port 22 while banned — reuse the master instead; when no
+  master exists, wait the ban out in a background shell, not by retrying.
+- Treat `tailscale up` as radioactive on a live node: re-auth requires the
+  ORIGINAL reusable auth key and every non-default flag restated (or
+  `--reset`); a spent single-use key logs the node out mid-session
+  (measured 2026-12-16 — the node went NeedsLogin and the tailnet lane died
+  under us). Tag a node once at registration via `TAILSCALE_TAGS` + a
+  reusable key; never improvise tag changes over a live link.
+- Close deliberately with `ssh -O exit` when a lane's work is done.
+
 ### Agent runtime guidance (timeouts)
 
 Remote `proof`, `install`, and `modify` runs are long. A cold first install on a
