@@ -271,3 +271,13 @@ go stale between passes." It read a path it never verified existed. The lesson
 is the same one the relay-selector addendum above already carries — a `SEND-OK`
 or a no-op exit is not proof the check ran; assert the observable (here, the
 cert names actually appearing) before believing the mechanism.
+
+## Addendum (2026-12-16, first from-zero TUI proof): cage writes create their parents
+
+The from-zero proof on the reference box's reinstalled twin died at the cage
+lane: `tee /var/lib/dokploy-wizard/goaccess.conf: No such file or directory`.
+The directory existed on the reference box only as a leftover of older
+passes — every cage file write now runs `install -m 0755 -d <parent>` first
+(the same idempotent shape the access-log dir already used). A lane that
+passes solely because the development box accumulated state is not a fresh-
+host lane; this is exactly what a from-zero proof is for.

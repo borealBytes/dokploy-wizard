@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import posixpath
 import shutil
 import subprocess
 import time
@@ -728,6 +729,14 @@ class UbuntuAptHostPrerequisiteBackend:
     def _write_cage_file(self, path: str, mode: str, content: str) -> None:
         if self._path_matches_rendered(path, content, mode=mode):
             return
+        # Fresh-host measured (first from-zero TUI proof, 2026-12-16): tee
+        # dies on a parent that only older boxes have (/var/lib/dokploy-wizard
+        # was a leftover on the reference box). Create it every pass; install
+        # -d is the same idempotent shape the access-log dir already uses.
+        self._run_privileged_command(
+            ("install", "-m", "0755", "-d", posixpath.dirname(path)),
+            failure_detail=f"creating the parent directory for {path}",
+        )
         self._run_privileged_command(
             ("tee", path),
             failure_detail=f"writing {path}",

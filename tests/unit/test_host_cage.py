@@ -824,3 +824,21 @@ def test_alert_script_probes_the_dynamic_acme_path_first() -> None:
     dynamic_pos = rendered.find("/etc/dokploy/traefik/dynamic/acme.json")
     legacy_pos = rendered.find('"/etc/dokploy/traefik/acme.json"')
     assert -1 < dynamic_pos < legacy_pos  # dynamic candidate comes first
+
+
+def test_apply_cage_creates_file_parents_before_teeing() -> None:
+    """Fresh-host regression (first from-zero TUI proof, 2026-12-16): the
+    goaccess conf lives under /var/lib/dokploy-wizard, which only older boxes
+    carry. tee without a parent died at the cage lane on a clean reinstall —
+    every cage file write must create its parent first."""
+    backend = UbuntuAptHostPrerequisiteBackend(_raw_env({"HOST_CAGE_DISABLE": "false"}))
+    seen: list[str] = []
+
+    backend._run_privileged_command = (
+        lambda command, *, failure_detail, input_text=None: seen.append(" ".join(command))
+    )  # type: ignore[method-assign]
+    backend.apply_cage()
+    parent = "install -m 0755 -d /var/lib/dokploy-wizard"
+    write = "tee /var/lib/dokploy-wizard/goaccess.conf"
+    assert parent in seen, seen
+    assert seen.index(parent) < seen.index(write), seen
