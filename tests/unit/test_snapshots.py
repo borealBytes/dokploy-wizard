@@ -804,11 +804,11 @@ def test_resolve_provider_infers_contabo_from_credentials_alone() -> None:
 
 
 def test_resolve_provider_infers_contabo_from_the_host_signature() -> None:
-    values = {"HOST_HOSTNAME": "vmi3152635.contaboserver.net", **_FULL_CONTABO}
+    values = {"HOST_HOSTNAME": "vmi200000001.contaboserver.net", **_FULL_CONTABO}
     assert resolve_provider(values) is not None
     # Signature without the credential set is loud, not silent.
     with pytest.raises(ValueError, match="CONTABO_API_CLIENT_SECRET"):
-        resolve_provider({"HOST_HOSTNAME": "vmi3152635.contaboserver.net"})
+        resolve_provider({"HOST_HOSTNAME": "vmi200000001.contaboserver.net"})
 
 
 def test_resolve_provider_auto_backup_opt_out_beats_explicit_provider() -> None:
@@ -833,8 +833,8 @@ _INSTANCES_JSON = (
     "["
     '{"instanceId": 203712111, "name": "vmi3712111",'
     '"ipConfig": {"v4": {"ip": "157.173.124.231"}}, "additionalIps": []},'
-    '{"instanceId": 203152635, "name": "vmi3152635",'
-    '"ipConfig": {"v4": {"ip": "217.216.82.51"}}, "additionalIps": []}'
+    '{"instanceId": 200000001, "name": "vmi200000001",'
+    '"ipConfig": {"v4": {"ip": "203.0.113.23"}}, "additionalIps": []}'
     "]"
 )
 
@@ -863,7 +863,7 @@ class _DiscoveryRunner(FakeRunner):
 
 
 def _discovery_provider(
-    runner: _DiscoveryRunner, *, vps_ip: str = "217.216.82.51", instance_id: str = ""
+    runner: _DiscoveryRunner, *, vps_ip: str = "203.0.113.23", instance_id: str = ""
 ) -> CntbProvider:
     return CntbProvider(
         binary="/usr/local/bin/cntb",
@@ -883,14 +883,14 @@ def test_provider_discovers_the_instance_by_box_ip() -> None:
     provider = _discovery_provider(runner)
     provider.list_snapshots()
     assert ["/usr/local/bin/cntb", "-o", "json", "get", "instances"] == runner.calls[0]
-    assert ["/usr/local/bin/cntb", "-o", "json", "get", "snapshots", "203152635"] == runner.calls[1]
+    assert ["/usr/local/bin/cntb", "-o", "json", "get", "snapshots", "200000001"] == runner.calls[1]
 
 
 def test_provider_discovers_via_additional_ip_and_caches() -> None:
     rows = (
         '[{"instanceId": 42, "name": "extra",'
         '"ipConfig": {"v4": {"ip": "1.2.3.4"}},'
-        '"additionalIps": [{"ip": "217.216.82.51"}]}]'
+        '"additionalIps": [{"ip": "203.0.113.23"}]}]'
     )
     runner = _DiscoveryRunner(rows)
     provider = _discovery_provider(runner)
@@ -901,7 +901,7 @@ def test_provider_discovers_via_additional_ip_and_caches() -> None:
 
 def test_provider_explicit_instance_skips_discovery() -> None:
     runner = _DiscoveryRunner()
-    _discovery_provider(runner, instance_id="203152635").list_snapshots()
+    _discovery_provider(runner, instance_id="200000001").list_snapshots()
     assert all(call[-2:] != ["get", "instances"] for call in runner.calls)
 
 
@@ -941,7 +941,7 @@ def test_provider_without_vps_host_or_instance_is_loud() -> None:
 
 def test_resolve_provider_builds_without_the_instance_key() -> None:
     four_keys = {k: v for k, v in _FULL_CONTABO.items() if k != "CONTABO_INSTANCE_ID"}
-    four_keys["VPS_HOST"] = "217.216.82.51"
+    four_keys["VPS_HOST"] = "203.0.113.23"
     provider = resolve_provider(four_keys)
     assert isinstance(provider, contabo.CntbProvider)
     assert provider._instance_id == ""  # lazy: discovered on first call
