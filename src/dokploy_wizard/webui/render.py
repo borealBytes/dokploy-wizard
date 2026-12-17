@@ -93,6 +93,8 @@ button:disabled { opacity: .5; cursor: default; }
 .flash.error { border-color: #b62324; }
 .notice { background: #1c2330; border: 1px solid #3d4a63; border-radius: 8px;
   padding: 10px 14px; margin: 0 0 18px; color: #dbe2ec; }
+#gate-bar { display: flex; gap: 12px; align-items: center; }
+#gate-bar button { margin: 0; padding: 6px 12px; }
 .errors { color: #ff9c9c; font-size: 13px; margin: 8px 0 0; padding: 0 0 0 18px; }
 pre.log, pre.env { background: #0b0e13; border: 1px solid #2a313c; border-radius: 6px;
   padding: 10px; overflow: auto; max-height: 420px; font: 12.5px/1.45 ui-monospace, monospace;
@@ -110,8 +112,11 @@ a { color: #7aa2f7; }
 body.advanced .adv { display: block !important; }
 body.advanced button.adv { display: inline-block !important; }
 #f-advanced label { font-weight: 700; }
+/* the claim pop-over is the ~90% screen the operator asked for (ADR 0039
+   12-17 second pass): the hub page inside is light, so the frame carries the
+   white while the chrome stays dark */
 dialog { border: 1px solid #2a313c; border-radius: 10px; background: #10141a; color: #e6e9ee;
-  width: min(720px, 92vw); height: 70vh; padding: 0; }
+  width: min(1280px, 92vw); height: 90vh; padding: 0; }
 dialog::backdrop { background: rgba(4, 6, 10, .72); }
 dialog iframe { border: 0; width: 100%; height: calc(100% - 52px); background: #fff; }
 dialog .bar { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
@@ -248,7 +253,7 @@ async function retryPending() {
       sessionStorage.setItem(PENDING_KEY,
         JSON.stringify({pairs: pending.pairs, tries: pending.tries + 1}));
     } catch (e) {}
-    location.href = "/";  // re-PIN once more, then the retry runs again
+    openRePin();  // re-pass in the small window; the retry fires on the ping-back
     return;
   }
   const action = new URLSearchParams(pending.pairs).get("action") || "your button";
@@ -256,7 +261,52 @@ async function retryPending() {
   gateNote("The secure link re-challenged twice and the click did not land — " +
     "your answers are restored; click \u201c" +
     (button ? button.textContent.trim() : action) + "\u201d again.");
+  showGateBar();
 }
+/* Re-PIN without leaving the page (ADR 0038 12-17 second pass): the PIN pass
+   opens in a small popup over the installer, so a gate lapse never navigates
+   the operator off the half-filled form and never re-presents the click as
+   lost. The popup finishes login.tailscale-style — email, code — posts
+   "dw-pinned" back, closes itself, and the opener replays the stashed click
+   (or plain-reloads when nothing was pending). Popup blocked degrades to the
+   original same-tab lane. */
+const IS_REPIN = window.name === "dw-repin" && !!window.opener && window.opener !== window;
+if (IS_REPIN) {
+  try { window.opener.postMessage("dw-pinned", "*"); } catch (e) {}
+  window.close();
+}
+function openRePin() {
+  const popup = window.open("/", "dw-repin", "width=460,height=640");
+  if (!popup) { location.href = "/"; return; }  // blocked: fall back to the old lane
+  showGateBar();
+}
+function showGateBar() {
+  let bar = document.getElementById("gate-bar");
+  if (bar) return;
+  bar = document.createElement("div");
+  bar.id = "gate-bar";
+  bar.className = "notice";
+  const strong = document.createElement("b");
+  strong.textContent = "The secure link wants a fresh PIN.";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "Re-pass now";
+  btn.addEventListener("click", openRePin);
+  const tail = document.createElement("span");
+  tail.textContent = " A small window opens; your answers stay exactly as they are.";
+  bar.append(strong, btn, tail);
+  document.querySelector("main").prepend(bar);
+}
+window.addEventListener("message", ev => {
+  if (ev.origin !== location.origin || ev.data !== "dw-pinned") return;
+  const bar = document.getElementById("gate-bar");
+  if (bar) bar.remove();
+  if (sessionStorage.getItem(PENDING_KEY)) {
+    retryPending();  // the bounced click replays itself
+  } else {
+    location.reload();  // session-only lapse (open dialog or idle tab): refresh in place
+  }
+});
 function wireInstaller(form) {
   form.addEventListener("submit", ev => {
     stashDraft(form, ev.submitter);
@@ -269,23 +319,52 @@ function wireInstaller(form) {
           sessionStorage.setItem(PENDING_KEY,
             JSON.stringify({pairs: pairsOf(fd), tries: 1}));
         } catch (e) {}
-      } else if (resp.ok) {
-        clearStash();  // answer landed (PRG followed to a 200): the server owns them now
+        openRePin();  // PIN in the popup; the fresh page replays this click
+        return;
       }
+      if (resp.ok) clearStash();  // answer landed: the server owns them now
       location.href = "/";  // our own 4xx keeps the draft: the fresh page restores
     });
   });
 }
+function wireDialogFrame() {
+  // an expired gate turns the dialog's own GET into a challenge: the iframe
+  // lands cross-origin (login page) or blank (framing refused) — in both
+  // cases the PIN belongs in the popup lane, not crammed inside the dialog
+  const dialog = document.getElementById("gateway-dialog");
+  const frame = dialog && dialog.querySelector("iframe");
+  if (!frame) return;
+  const probe = () => {
+    let href = "";
+    try { href = frame.contentWindow.location.href; }
+    catch (e) { showGateBar(); return; }  // cross-origin: challenged inside the frame
+    if (!href.startsWith(location.origin + "/gateway/")) { showGateBar(); return; }
+    try {
+      // the gate's bare 401 is same-origin text/plain — the only hub page
+      // without markup is that bounce; the form and the receipt both render
+      const body = frame.contentWindow.document.body;
+      if (body && body.textContent.trim() === "Unauthorized") showGateBar();
+    } catch (e) { /* cross-origin again: already covered by the href test */ }
+  };
+  frame.addEventListener("load", probe);
+  if (dialog.dataset.open === "true") setTimeout(probe, 4000);  // error pages may not fire load
+}
 document.addEventListener("DOMContentLoaded", () => {
+  if (IS_REPIN) return;  // the popup closed itself; nothing to wire
   applyDraft();
   wireAdvanced();
   wireDialog();
+  wireDialogFrame();
   const form = installerForm();
   if (form) wireInstaller(form);
   retryPending();
   setInterval(() => {
-    fetch("/api/keepalive").catch(() => {});
-  }, 45000);
+    // keep-warm; any answer failure means the gate session is gone — say so
+    // passively (the bar is a button, not a hijack: never reload mid-typing)
+    fetch("/api/keepalive").then(resp => {
+      if (resp.status === 401) showGateBar();
+    }).catch(() => showGateBar());
+  }, 30000);
   const dialog = document.getElementById("gateway-dialog");
   if (dialog && dialog.dataset.open === "true") dialog.showModal();
   document.querySelectorAll(".lane[data-running='true']").forEach(panel => {

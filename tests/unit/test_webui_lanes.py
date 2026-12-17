@@ -221,9 +221,21 @@ def test_page_carries_the_gate_recovery_script(server: _App) -> None:
     del app
     _, page = client.get("/")
     assert 'id="installer"' in page
-    for marker in ("dw-draft", "dw-pending", "/api/keepalive", "gateBounced", "retryPending"):
+    for marker in (
+        "dw-draft",
+        "dw-pending",
+        "dw-repin",
+        "dw-pinned",
+        "/api/keepalive",
+        "gateBounced",
+        "retryPending",
+        "openRePin",
+        "showGateBar",
+    ):
         assert marker in page
     assert "applyDraft" in page  # the reload re-POST + draft restore is wired
+    # the claim pop-over is the ~90% screen, not a strip (12-17 operator ask)
+    assert "height: 90vh" in page
 
 
 def test_the_wizard_itself_never_answers_401(server: _App) -> None:

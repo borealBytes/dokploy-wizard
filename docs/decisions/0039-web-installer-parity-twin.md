@@ -241,6 +241,18 @@ Shipped on the page side (`render.py`/`server.py`, same commit):
   a stale token, so any 401 the operator sees is the gate, and the page's
   bounce test stays honest.
 
+**Second pass, same day (the operator's own words: “I'm not doing that
+again”).** The first drive proved the diagnosis: the recovery lane worked
+(nothing was lost, the click re-posted) but it still yanked the tab to the
+PIN page mid-form. The PIN now never touches the page — the challenge opens
+in a small popup named `dw-repin`, posts `dw-pinned` back, and the click
+replays on the untouched form; a gate challenge landing *inside* the claim
+dialog (the iframe's GET or the hub's POST hit a dead session) surfaces the
+same bar instead of the edge's bare text inside the pop-over. The dialog grew
+to the ~90% screen (90vh) the operator described. The keep-warm ping tightened
+to 30 s and now reports — any failed ping raises the bar, never a surprise
+reload mid-typing.
+
 The TUI is unaffected (no edge in the lane). When a durable published link is
 the requirement, `--host` named mode remains the answer: the account's Access
 session outlives a form fill there, and none of this machinery is load-bearing

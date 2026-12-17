@@ -147,9 +147,12 @@ the same gating, the same profiles dropdown, and a loopback claim pop-up
 A published page rides a flaky gate: the quick tunnel can expire the PIN session
 seconds after login and answers an unauthenticated POST with a bare 401 (no
 re-PIN redirect; upstream cloudflare/cloudflared#1752). The page hides that —
-submits are fetch-routed, answers live in a sessionStorage draft, the clicked
-action re-posts once after a re-PIN, and a keepalive ping rides while the tab is
-open. `--host` named mode is the durable lane when that matters.
+submits are fetch-routed, answers live in a sessionStorage draft, and the re-PIN
+opens in a small popup (or a blocked-popup fallback navigation) that posts back
+and replays the clicked action on the untouched page; a keepalive ping rides
+while the tab is open and raises a "re-pass the PIN" bar when the session dies.
+The claim pop-over dialog is ~90% of the viewport. `--host` named mode is the
+durable lane when that matters.
 
 ### Upgrade (drift check / gated LiteLLM pin bump)
 

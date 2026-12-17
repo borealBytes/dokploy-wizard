@@ -201,6 +201,18 @@ and that the wizard itself never answers 401 (so a future 401 is always the
 gate). No change to the gateway, the hub, or the vendored cf-pin script — the
 fix is entirely on the browser side of the edge.
 
+**Same-day second pass (operator verdict: one PIN per launch, not per click).**
+The first drive through the fixed page still re-challenged on a later click —
+correct recovery, wrong shape: the recovery rode a same-tab navigation, so the
+operator was sent off the page to finish the PIN. The page now keeps the
+document: a bounce (or a failed keep-warm ping, or a gate challenge that
+landed inside the claim dialog's iframe) raises a bar, and the PIN pass opens
+in a small same-origin popup named `dw-repin`. Finishing it posts `dw-pinned`
+to the opener, closes the popup, and the still-mounted page replays the
+stashed click itself. Popup blocked degrades to the same-tab lane. The claim
+dialog also grew to the ~90% screen the operator described (90vh, capped at
+1280px) so the hub form is the whole interaction, not a strip.
+
 **If the bounce persists on a durable link**, that is not this bug: a quick
 tunnel's URL rotates and its edge session is short-lived by design. `--host` (a
 named tunnel with device pairing) is the durable lane; the PIN gate there rides

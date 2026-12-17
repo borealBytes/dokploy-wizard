@@ -140,8 +140,9 @@ published page then hit an upstream bug instead of our lane: the protected
 quick tunnel expires its PIN session within seconds and answers an expired
 POST with a bare 401, no re-PIN redirect (cloudflare/cloudflared#1752) — the
 page now absorbs that bounce itself with fetch-routed submits, a
-sessionStorage draft, and one automatic re-post of the clicked action after
-the re-PIN (ADR 0038/0039 same-day addenda).
+sessionStorage draft, and a re-PIN that opens in a small popup, posts back,
+and replays the clicked action on the untouched page (ADR 0038/0039 same-day
+addenda; the pop-over itself grew to a ~90% screen).
 
 ## The pack graveyard
 
