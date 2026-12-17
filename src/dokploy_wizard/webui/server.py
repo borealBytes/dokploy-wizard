@@ -825,6 +825,11 @@ class _Handler(BaseHTTPRequestHandler):
             payload = self._app.log_snapshot(lane, since)
             self._send(200, json.dumps(payload).encode("utf-8"), "application/json")
             return
+        if parsed.path == "/api/keepalive":
+            # gate keep-warm: any authenticated GET may slide the tunnel
+            # session; harmless when there is no gate (ADR 0038 addendum)
+            self._send(200, b'{"ok": true}', "application/json")
+            return
         if parsed.path == "/gateway" or parsed.path.startswith("/gateway/"):
             code, body = self._app.gateway_http("GET", parsed.path, None)
             self._send(code, body)

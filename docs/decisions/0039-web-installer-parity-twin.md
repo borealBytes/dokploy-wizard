@@ -207,3 +207,41 @@ submit still carries every answer):
   web page's control-existence test now walks `actions` per action option and
   pins the `update_mode` checkbox, the `profile` select, and both
   load/new buttons.
+
+## Addendum — 2026-12-17 (gate-bounce recovery: the page never loses an answer)
+
+The operator's first drive through `--publish` ended on a bare **"Unauthorized"**
+after clicking *Load selected config*. Diagnosis (full measurements in ADR 0038's
+same-day addendum): the protected quick tunnel's PIN session lapses within
+seconds of login (upstream `cloudflare/cloudflared#1752`), and while a GET
+re-challenges politely, an unauthenticated POST gets a bare 401 with no redirect
+— so the first click after the session ages out bounced to the edge's plain-text
+page. Loopback reproduction against the real env neighbourhood loaded all four
+configs fine; our lane was never the bug.
+
+Shipped on the page side (`render.py`/`server.py`, same commit):
+
+* **Fetch-routed submits.** Every installer submit goes through `fetch` instead
+  of native navigation; the PRG is replaced by a post-success `location` hop.
+  A bounce is recognised precisely — bare 401, cross-origin redirect, or a fetch
+  network error; our own 4xx pages (token gate, Host gate) are never treated as
+  bounces and never clear the draft.
+* **Draft + pending in `sessionStorage`.** Answers are stashed on every submit
+  (tab-scoped, never persisted) and restored on the next page load — before the
+  advanced toggle is applied, so the simple/advanced view comes back as left.
+  The clicked action is re-posted **once** automatically right after the re-PIN
+  (token re-stamped from the live page, so a restarted server cannot pin a stale
+  token in); a second bounce degrades to a note naming the button to click,
+  never to lost input.
+* **Keep-warm ping.** The page pings `GET /api/keepalive` (tiny JSON, loopback
+  or tunnel Host gate, no token) every 45 s while open — some slide-on-activity
+  sessions never expire under it, and it costs nothing where they do.
+* **Pinned by tests** (webui lanes file): markers ship in the document, the
+  keepalive contract, and the 401-reservation rule — the wizard answers 403 to
+  a stale token, so any 401 the operator sees is the gate, and the page's
+  bounce test stays honest.
+
+The TUI is unaffected (no edge in the lane). When a durable published link is
+the requirement, `--host` named mode remains the answer: the account's Access
+session outlives a form fill there, and none of this machinery is load-bearing
+on loopback.

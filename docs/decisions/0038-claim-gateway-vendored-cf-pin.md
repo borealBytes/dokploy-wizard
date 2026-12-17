@@ -161,3 +161,47 @@ Live: `claim-gateway --check`, then a real publish against the reference
 env — `curl` at the link answers 30x to `*.cloudflareaccess.com` (gate
 present), and the operator's click-through completes the Contabo lane
 (rotation and invite rows are the account-side evidence).
+
+## Addendum — 2026-12-17 (PIN-session bounce: the quick gate's POST is bare 401)
+
+The web installer's first operator drive hit a bare **"Unauthorized"** screen the
+moment an option was clicked after a config was picked from the dropdown. The
+wording is not ours (the wizard answers 403 for a stale token and 404 for an
+unknown path — nothing in `webui/` emits 401); it is the Cloudflare edge's.
+
+Measured on the live published quick tunnel, cloudflared `2026.12.1`:
+
+* An **unauthenticated GET** at the tunnel hostname answers `302` to
+  `login.trycloudflare.com/authorize` with a `__Secure-cloudflared-qt-auth-state-*`
+  challenge cookie (`Max-Age=600` — the 10-minute PIN window). That path re-PINs
+  the visitor and returns them, which is the behaviour we designed around.
+* An **unauthenticated POST** answers a bare `401 text/plain` **`Unauthorized`**
+  with no `Location` header — no re-PIN redirect. Upstream
+  [`cloudflare/cloudflared#1752`](https://github.com/cloudflare/cloudflared/issues/1752)
+  is the same report: after a PIN the authenticated session can lapse within
+  seconds, and while a GET silently re-challenges, every **non-GET** is rejected
+  outright. A form submit that lands after the session ages out is bounced
+  straight to the plain-401 page with no chance to recover the form values.
+
+This is a **quick-tunnel-only** gate defect; the `--host` named-tunnel path uses
+the account's own Access application with its 24 h session and does not show it.
+It is also orthogonal to our design: the PIN gate did its job (the operator was
+gated), the edge just refused the write without re-challenging.
+
+**Mitigation (shipped, webui/):** the browser page now owns bounce recovery.
+Every installer submit is routed through `fetch`; on a bare 401 the answers are
+stashed in `sessionStorage` (`dw-draft`) and the clicked action re-posted once
+(`dw-pending`) after the next page load, and a 45 s keep-warm ping
+(`GET /api/keepalive`, authenticated, no body) rides while the tab is open to
+slide the gate session under the operator. A reload restores the form from the
+draft and, if the retry still bounced after two passes, prints a plain-language
+note instead of losing the input. `tests/unit/test_webui_lanes.py` pins that the
+markers ship in the same document as the form, that the keepalive answers JSON,
+and that the wizard itself never answers 401 (so a future 401 is always the
+gate). No change to the gateway, the hub, or the vendored cf-pin script — the
+fix is entirely on the browser side of the edge.
+
+**If the bounce persists on a durable link**, that is not this bug: a quick
+tunnel's URL rotates and its edge session is short-lived by design. `--host` (a
+named tunnel with device pairing) is the durable lane; the PIN gate there rides
+the account's Access session, which outlives a form fill.

@@ -433,7 +433,7 @@ def test_tailnet_row_knobs_are_all_advanced() -> None:
     assert 'class="danger adv"' in page
 
 
-def test_profile_candidates_scans_the_env_neighbourhood(tmp_path) -> None:
+def test_profile_candidates_scans_the_env_neighbourhood(tmp_path: Path) -> None:
     (tmp_path / ".install-old.env").write_text("ROOT_DOMAIN=old.example\n")
     (tmp_path / "install-new.env").write_text("ROOT_DOMAIN=new.example\n")
     (tmp_path / "unrelated.txt").write_text("x")

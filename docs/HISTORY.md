@@ -135,7 +135,13 @@ default with one advanced toggle, a config-profiles dropdown over the
 operator's own `.install*.env` files, the Update checkbox in place of the
 verb radio, defaults-first pack order with the day-one set on by default,
 in-page claim pop-overs on the installer's own origin, and the pairing
-observer taught the cf CLI's real code-line shape.
+observer taught the cf CLI's real code-line shape. The first click through the
+published page then hit an upstream bug instead of our lane: the protected
+quick tunnel expires its PIN session within seconds and answers an expired
+POST with a bare 401, no re-PIN redirect (cloudflare/cloudflared#1752) — the
+page now absorbs that bounce itself with fetch-routed submits, a
+sessionStorage draft, and one automatic re-post of the clicked action after
+the re-PIN (ADR 0038/0039 same-day addenda).
 
 ## The pack graveyard
 

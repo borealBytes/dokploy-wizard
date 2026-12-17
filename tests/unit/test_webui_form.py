@@ -272,17 +272,27 @@ def test_confirmation_prompts_mirror_the_tui_gate() -> None:
 
 
 def test_update_checkbox_drives_mode_and_advanced_is_view_state() -> None:
+    # mypy keeps literal-narrowing of ``plan.mode``/``plan.advanced`` across
+    # the mutating apply_form calls (attribute refinements are not reset by
+    # function calls), which makes a later different verb read as unreachable
+    # — these helpers hand back the declared types and keep the asserts honest.
+    def mode_of(target: InstallPlan) -> str:
+        return target.mode
+
+    def advanced_of(target: InstallPlan) -> bool:
+        return target.advanced
+
     plan = InstallPlan()
     apply_form(plan, _page(page_epoch="1", mode="install", update_mode=True, advanced=True))
-    assert plan.mode == "modify"
-    assert plan.advanced is True
+    assert mode_of(plan) == "modify"
+    assert advanced_of(plan) is True
     apply_form(plan, _page(page_epoch="1", mode="install", update_mode=False, advanced=True))
-    assert plan.mode == "install"
+    assert mode_of(plan) == "install"
     apply_form(plan, _page(mode="install", advanced=False))
-    assert plan.advanced is False
+    assert advanced_of(plan) is False
     # unticked with the box absent entirely still means fresh install
     apply_form(plan, _page(page_epoch="1", mode="modify", update_mode=False))
-    assert plan.mode == "install"
+    assert mode_of(plan) == "install"
 
 
 def test_the_advanced_radio_outranks_the_update_checkbox() -> None:

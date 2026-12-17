@@ -91,6 +91,8 @@ button:disabled { opacity: .5; cursor: default; }
 .flash { border-radius: 8px; padding: 10px 14px; margin: 0 0 18px; border: 1px solid; }
 .flash.ok { border-color: #238636; }
 .flash.error { border-color: #b62324; }
+.notice { background: #1c2330; border: 1px solid #3d4a63; border-radius: 8px;
+  padding: 10px 14px; margin: 0 0 18px; color: #dbe2ec; }
 .errors { color: #ff9c9c; font-size: 13px; margin: 8px 0 0; padding: 0 0 0 18px; }
 pre.log, pre.env { background: #0b0e13; border: 1px solid #2a313c; border-radius: 6px;
   padding: 10px; overflow: auto; max-height: 420px; font: 12.5px/1.45 ui-monospace, monospace;
@@ -156,9 +158,134 @@ function wireDialog() {
   dialog.querySelectorAll("button[data-close]").forEach(b =>
     b.addEventListener("click", () => dialog.close()));
 }
+/* Gate tolerance (ADR 0038 2026-12-17 addendum). A --allowed-mail quick
+   tunnel expires the PIN session seconds after login (cloudflare/cloudflared
+   #1752) and answers an unauthenticated POST with a bare 401 — GETs get the
+   re-PIN redirect, POSTs do not. So every click goes through fetch: a bounce
+   stashes the answers and the clicked action in sessionStorage, the reload
+   re-passes the PIN, the fresh page restores the form and re-POSTs the click
+   once. The draft rides sessionStorage only: tab-scoped, never persisted. */
+const DRAFT_KEY = "dw-draft";
+const PENDING_KEY = "dw-pending";
+function installerForm() {
+  return document.getElementById("installer");
+}
+function pairsOf(fd) {
+  const pairs = [];
+  for (const [name, value] of fd.entries()) pairs.push([name, String(value)]);
+  return pairs;
+}
+function formBody(form, submitter) {
+  const fd = new FormData(form, submitter || undefined);
+  fd.delete("token");  // postInstaller always stamps the live page's token
+  return fd;
+}
+function stashDraft(form, submitter) {
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(pairsOf(formBody(form, submitter))));
+  } catch (e) { /* private mode: the bounce costs a retype, not a crash */ }
+}
+function clearStash() {
+  try {
+    sessionStorage.removeItem(DRAFT_KEY);
+    sessionStorage.removeItem(PENDING_KEY);
+  } catch (e) { /* nothing to clear */ }
+}
+function applyDraft() {
+  let pairs;
+  try { pairs = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || "null"); }
+  catch (e) { return; }
+  const form = installerForm();
+  if (!pairs || !form) return;
+  const wanted = new Map(pairs);
+  for (const el of form.elements) {
+    const name = el.name;
+    if (!name || name === "token" || el.type === "submit") continue;
+    if (el.type === "checkbox" || el.type === "radio") {
+      el.checked = wanted.get(name) === (el.value || "true");
+    } else if (wanted.has(name)) {
+      el.value = wanted.get(name);
+    }
+  }
+}
+function gateNote(text) {
+  const note = document.createElement("div");
+  note.className = "notice";
+  note.textContent = text;
+  document.querySelector("main").prepend(note);
+}
+function gateBounced(resp) {
+  if (!resp) return true;  // cross-origin gate redirect surfacing as a fetch error
+  if (resp.status === 401) return true;  // the gate's bare "Unauthorized"
+  return !resp.url.startsWith(location.origin + "/");
+}
+async function postInstaller(fd) {
+  const form = installerForm();
+  const token = form && form.querySelector("input[name=token]");
+  fd.set("token", token ? token.value : "");
+  try {
+    return await fetch("/", {method: "POST", body: fd});
+  } catch (e) {
+    return null;
+  }
+}
+async function retryPending() {
+  let pending;
+  try { pending = JSON.parse(sessionStorage.getItem(PENDING_KEY) || "null"); }
+  catch (e) { return; }
+  if (!pending) return;
+  try { sessionStorage.removeItem(PENDING_KEY); } catch (e) {}
+  const fd = new FormData();
+  for (const [name, value] of pending.pairs) fd.append(name, value);
+  const resp = await postInstaller(fd);
+  if (!gateBounced(resp)) {
+    if (resp.ok) clearStash();
+    location.href = "/";
+    return;
+  }
+  if (pending.tries < 2) {
+    try {
+      sessionStorage.setItem(PENDING_KEY,
+        JSON.stringify({pairs: pending.pairs, tries: pending.tries + 1}));
+    } catch (e) {}
+    location.href = "/";  // re-PIN once more, then the retry runs again
+    return;
+  }
+  const action = new URLSearchParams(pending.pairs).get("action") || "your button";
+  const button = document.querySelector('button[name=action][value="' + action + '"]');
+  gateNote("The secure link re-challenged twice and the click did not land — " +
+    "your answers are restored; click \u201c" +
+    (button ? button.textContent.trim() : action) + "\u201d again.");
+}
+function wireInstaller(form) {
+  form.addEventListener("submit", ev => {
+    stashDraft(form, ev.submitter);
+    if (!window.fetch) return;  // no fetch: native POST, gate bounces as before
+    ev.preventDefault();
+    const fd = formBody(form, ev.submitter);
+    postInstaller(fd).then(resp => {
+      if (gateBounced(resp)) {
+        try {
+          sessionStorage.setItem(PENDING_KEY,
+            JSON.stringify({pairs: pairsOf(fd), tries: 1}));
+        } catch (e) {}
+      } else if (resp.ok) {
+        clearStash();  // answer landed (PRG followed to a 200): the server owns them now
+      }
+      location.href = "/";  // our own 4xx keeps the draft: the fresh page restores
+    });
+  });
+}
 document.addEventListener("DOMContentLoaded", () => {
+  applyDraft();
   wireAdvanced();
   wireDialog();
+  const form = installerForm();
+  if (form) wireInstaller(form);
+  retryPending();
+  setInterval(() => {
+    fetch("/api/keepalive").catch(() => {});
+  }, 45000);
   const dialog = document.getElementById("gateway-dialog");
   if (dialog && dialog.dataset.open === "true") dialog.showModal();
   document.querySelectorAll(".lane[data-running='true']").forEach(panel => {

@@ -4,6 +4,10 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
 from dokploy_wizard.webui.render import LANE_GATEWAY
 from tests.unit.test_webui_server import _App, _page_fields, _token, server  # noqa: F401
@@ -159,7 +163,9 @@ def test_update_checkbox_drives_the_mode_and_advanced_toggles_view(server: _App)
     assert app.plan.mode == "snapshot"
 
 
-def test_pair_lane_logs_the_consent_line_once_with_its_code(monkeypatch) -> None:
+def test_pair_lane_logs_the_consent_line_once_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # the 12-17 pairing fix: one complete line (url + code), not one per stderr
     from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
     from dokploy_wizard.webui import server as srv
@@ -183,10 +189,50 @@ def test_pair_lane_logs_the_consent_line_once_with_its_code(monkeypatch) -> None
         def kill(self) -> None:
             pass
 
-    monkeypatch.setattr(srv.subprocess, "Popen", lambda *a, **k: FakeProc())
+    # getattr keeps mypy off the re-export question: server.py imports the
+    # subprocess MODULE, and that module object is the patch target
+    monkeypatch.setattr(getattr(srv, "subprocess"), "Popen", lambda *a, **k: FakeProc())
     lane = srv._Lane("device pairing")
     run = srv._make_device_run(lane, DeviceFlowObserver())
     assert run(["cf"], {}, 5) == ""
     consent = [line for line in lane.lines if "consent link" in line]
     assert len(consent) == 1
     assert "QKRT-MELB" in consent[0]
+
+
+# -- gate recovery lane (ADR 0038/0039 2026-12-17 addendum) -----------------------
+
+
+def test_keepalive_answers_json_for_the_gate_warm_timer(server: _App) -> None:
+    # the page pings this while open; a protected quick tunnel may slide its
+    # PIN session on any authenticated GET, so the ping keeps a live form alive
+    app, client = server
+    del app
+    status, body = client.get("/api/keepalive")
+    assert status == 200
+    assert json.loads(body) == {"ok": True}
+
+
+def test_page_carries_the_gate_recovery_script(server: _App) -> None:
+    # the recovery is client-side JS (fetch-routed submits + sessionStorage
+    # draft), so the contract assertable server-side is that the markers
+    # ship in the same document as the form they guard
+    app, client = server
+    del app
+    _, page = client.get("/")
+    assert 'id="installer"' in page
+    for marker in ("dw-draft", "dw-pending", "/api/keepalive", "gateBounced", "retryPending"):
+        assert marker in page
+    assert "applyDraft" in page  # the reload re-POST + draft restore is wired
+
+
+def test_the_wizard_itself_never_answers_401(server: _App) -> None:
+    # the bare 401 "Unauthorized" the operator hit came from the Cloudflare
+    # gate, not us: our token gate answers 403. If a future lane starts
+    # emitting 401 the fetch layer's bounce test must change with it.
+    app, client = server
+    del app
+    status, _ = client.post("/", _page_fields("wrong-token", "collect"))
+    assert status == 403  # not 401 — 401 is reserved for the gate's bounce
+    status, _ = client.get("/no-such-path")
+    assert status == 404
