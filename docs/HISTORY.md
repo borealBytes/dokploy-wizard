@@ -121,7 +121,14 @@ Contabo wired first and measured better than its own panel: Keycloak password
 grant, `PUT /v1/users/client/secret` rotation, `POST /v1/users` invites whose
 password Contabo emails itself. The OpenRouter, NVIDIA developer portal, and
 OpenCode lanes named for the same flow are now registrations, not
-architecture.
+architecture. The gateway earned a second tenant the same week: the web
+installer (ADR 0039) — the TUI's options moved into data (`SCREEN_SPECS`),
+the Textual screens now build their widgets from that data and a stdlib-only
+browser page is generated from it, with an AST-scanned bidirectional parity
+test making "one-to-one with the TUI" a rule instead of a promise; the same
+PIN-gated publish lane carries it, and the parity pass quietly repaired ADR
+0036's broken carry promise (the row widgets had been dropping the unrendered
+policy knobs on every re-save).
 
 ## The pack graveyard
 

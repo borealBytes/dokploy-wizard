@@ -7,6 +7,13 @@ existing env-builder, never a second implementation* — is a UI-free unit
 test. The mapping mirrors ``cli._prompt_for_initial_install_raw_env`` (the
 guided flow) key for key and routes the pack result through the same
 ``apply_prompt_selection`` the guided flow calls.
+
+This module also carries the option surface itself (ADR 0039): ``SCREEN_SPECS``
+enumerates every screen and every option the installer asks for. The Textual
+screens satisfy it (a parity test walks the specs against the real widgets) and
+the web front-end in ``webui/`` is *generated* from it, so the two UIs can
+never offer different questions. Adding an option means adding a spec here —
+the test fails for both front-ends until each renders it.
 """
 
 from __future__ import annotations
@@ -55,6 +62,28 @@ def generate_credential(*, prefix: str) -> str:
     credential is indistinguishable from a guided-flow one.
     """
     return f"{prefix}-{secrets.token_urlsafe(12)}"
+
+
+# keys whose *values* are secrets: review renders their shape, never contents
+_SECRET_MARKERS = ("PASSWORD", "TOKEN", "SECRET", "KEY")
+_GENERATED_PREFIXES = ("seaweed-secret-", "seaweed-", "dw-")  # longest first
+
+
+def secret_shape(key: str, value: str) -> str:
+    """The masked display form of one env value (secret values as shape only)."""
+    if not any(marker in key for marker in _SECRET_MARKERS):
+        return value
+    if not value:
+        return '""'  # declared-but-blank (the ADR 0016 stack-password shape)
+    return next(
+        (f"{prefix}<token>" for prefix in _GENERATED_PREFIXES if value.startswith(prefix)),
+        f"<{len(value)} chars>",
+    )
+
+
+def masked_env_lines(values: dict[str, str]) -> list[str]:
+    """Review-screen rendering: secret values appear as shape, never verbatim."""
+    return [f"{key}={secret_shape(key, value)}" for key, value in sorted(values.items())]
 
 
 @dataclass(frozen=True)
@@ -676,23 +705,24 @@ class InstallPlan:
                 argv += ["--confirm-file", str(self.uninstall_confirm_path)]
         return argv
 
-    def dry_run_env_path(self, *, now: datetime | None = None) -> Path:
-        """The dry-run artifact's name: domain + run timestamp + tui provenance.
+    def dry_run_env_path(self, *, now: datetime | None = None, source: str = "tui") -> Path:
+        """The dry-run artifact's name: domain + run timestamp + UI provenance.
 
-        ``install-<domain>-<UTC compact timestamp>-tui.env`` (e.g.
-        ``install-openmerge.me-20261215T193020Z-tui.env``), written beside the
-        env path so a dry run never overwrites a live env file.
+        ``install-<domain>-<UTC compact timestamp>-<source>.env`` (e.g.
+        ``install-example.com-20261215T193020Z-tui.env``; the web front-end
+        passes ``source="web"``, ADR 0039), written beside the env path so a
+        dry run never overwrites a live env file.
         """
         stamp = (now or datetime.now(tz=UTC)).strftime("%Y%m%dT%H%M%SZ")
         domain = re.sub(r"[^A-Za-z0-9.-]+", "-", self.root_domain or "no-domain")
-        return self.env_path.parent / f"install-{domain}-{stamp}-tui.env"
+        return self.env_path.parent / f"install-{domain}-{stamp}-{source}.env"
 
-    def write_dry_run_env(self, *, now: datetime | None = None) -> Path:
+    def write_dry_run_env(self, *, now: datetime | None = None, source: str = "tui") -> Path:
         """The same env, the same 0600, a name that says where it came from."""
-        path = self.dry_run_env_path(now=now)
+        path = self.dry_run_env_path(now=now, source=source)
         stamp = (now or datetime.now(tz=UTC)).isoformat(timespec="seconds")
         lines = [
-            f"# written by dokploy-wizard tui (dry run) at {stamp}",
+            f"# written by dokploy-wizard {source} (dry run) at {stamp}",
             f"# domain {self.root_domain} · stack {self.resolved_stack_name} · nothing executed",
             *self.env_lines(),
         ]
@@ -712,3 +742,330 @@ class InstallPlan:
             index = argv.index("--password")
             argv[index + 1] = f"<{len(argv[index + 1])} chars>"
         return " ".join(["dokploy-wizard-remote", *argv])
+
+
+# ---------------------------------------------------------------------- options
+#
+# ADR 0039: the option surface as data. Both front-ends — the Textual screens
+# and the generated web installer — read their questions from ``SCREEN_SPECS``.
+# A parity test walks the specs against the TUI widgets (ids, choice labels,
+# hint keys) and against the rendered web form, so an option added on one side
+# fails CI until the other renders it too.
+
+
+@dataclass(frozen=True)
+class RowFieldSpec:
+    """One input inside a repeatable row (tailnet row, collaborator roster)."""
+
+    key: str  # attribute on TailnetRow / Collaborator
+    name: str  # form name / widget-id infix (``tailnet{index}{name}`` for
+    # row-scoped kinds, the bare name for flat ones like the roster)
+    kind: str  # text | password | check | radio
+    label: str
+    choices: tuple[str, ...] = ()
+    choice_labels: tuple[str, ...] = ()
+    hint: str = ""
+
+
+@dataclass(frozen=True)
+class OptionSpec:
+    """One question the installer asks, with everything both UIs render."""
+
+    key: str  # InstallPlan attribute, or the pseudo-key of a composite widget
+    kind: str  # text | password | check | radio | packs | rows | roster | review | action
+    label: str
+    choices: tuple[str, ...] = ()
+    choice_labels: tuple[str, ...] = ()
+    hint: str = ""  # HINTS key; empty = no provenance line (actions)
+    note: str = ""  # dim footnote under the widget (pack-picker shape)
+    actions: tuple[str, ...] = ()  # buttons this option owns
+    row_fields: tuple[RowFieldSpec, ...] = ()  # kinds rows/roster/packs-payload
+    carry: tuple[str, ...] = ()  # row attributes carried, never rendered
+
+
+@dataclass(frozen=True)
+class ScreenSpec:
+    """One installer screen: title plus the options it owns, in order."""
+
+    name: str
+    title: str
+    options: tuple[OptionSpec, ...]
+
+    def option(self, key: str) -> OptionSpec:
+        for spec in self.options:
+            if spec.key == key:
+                return spec
+        raise KeyError(f"screen {self.name!r} has no option {key!r}")
+
+
+SCREEN_SPECS: tuple[ScreenSpec, ...] = (
+    ScreenSpec(
+        name="mode",
+        title="What do you want to do?",
+        options=(
+            OptionSpec(
+                key="mode",
+                kind="radio",
+                label="Verb",
+                choices=MODES,
+                hint="mode",
+            ),
+            OptionSpec(
+                key="traffic_mode",
+                kind="radio",
+                label="Traffic",
+                choices=TRAFFIC_MODES,
+                hint="traffic_mode",
+            ),
+            OptionSpec(
+                key="snapshot_verb",
+                kind="radio",
+                label="snapshot verb",
+                choices=SNAPSHOT_VERBS,
+                hint="snapshot_verb",
+            ),
+            OptionSpec(
+                key="uninstall_mode",
+                kind="radio",
+                label="uninstall mode",
+                choices=UNINSTALL_MODES,
+                hint="uninstall_mode",
+            ),
+            OptionSpec(
+                key="strict_idempotency",
+                kind="check",
+                label="proof: rerun install afterwards and require noop",
+                hint="strict_idempotency",
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="target",
+        title="Which box?",
+        options=(
+            OptionSpec(
+                key="host", kind="text", label="Host (VPS_HOST)", hint="host"
+            ),
+            OptionSpec(key="ssh_user", kind="text", label="SSH user", hint="ssh_user"),
+            OptionSpec(
+                key="ssh_password", kind="password", label="Root password",
+                hint="ssh_password",
+            ),
+            OptionSpec(
+                key="remote_path", kind="text", label="Remote path", hint="remote_path"
+            ),
+            OptionSpec(
+                key="env_path", kind="text", label="Write env file to", hint="env_path"
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="identity",
+        title="Identity: the zone and the control plane",
+        options=(
+            OptionSpec(
+                key="root_domain", kind="text", label="Root domain (zone)",
+                hint="root_domain",
+            ),
+            OptionSpec(
+                key="stack_name", kind="text", label="Stack name (blank = derived)",
+                hint="stack_name",
+            ),
+            OptionSpec(
+                key="dokploy_subdomain", kind="text", label="Dokploy subdomain",
+                hint="dokploy_subdomain",
+            ),
+            OptionSpec(
+                key="dokploy_admin_email", kind="text", label="Admin email",
+                hint="dokploy_admin_email",
+            ),
+            OptionSpec(
+                key="dokploy_admin_password", kind="password",
+                label="Dokploy admin password (blank = generate)",
+                hint="dokploy_admin_password",
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="cloudflare",
+        title="Cloudflare credential",
+        options=(
+            OptionSpec(
+                key="cloudflare_token", kind="password", label="API token",
+                hint="cloudflare_token",
+            ),
+            OptionSpec(
+                key="cloudflare_account_id", kind="text", label="Account ID",
+                hint="cloudflare_account_id",
+            ),
+            OptionSpec(
+                key="cloudflare_zone_id", kind="text",
+                label="Zone ID (optional — resolved from the domain)",
+                hint="cloudflare_zone_id",
+            ),
+            OptionSpec(
+                key="pair", kind="action",
+                label="Mint a token with the device flow…",
+                hint="cloudflare_pairing",
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="network",
+        title="Networks (ADR 0036)",
+        options=(
+            OptionSpec(
+                key="private_network",
+                kind="radio",
+                label="Private network shape",
+                choices=PRIVATE_NETWORKS,
+                choice_labels=("hosted tailnet", "join a tailnet", "none", "hosted + joined"),
+                hint="private_network",
+            ),
+            OptionSpec(
+                key="tailnets",
+                kind="rows",
+                label="Tailnets",
+                actions=("add-join", "add-hosted"),
+                carry=("ssh_users", "policy_json"),
+                row_fields=(
+                    RowFieldSpec(
+                        key="net_id", name="id", kind="text", label="Network id",
+                        hint="tailnet_id",
+                    ),
+                    RowFieldSpec(
+                        key="label", name="label", kind="text", label="Label (optional)"
+                    ),
+                    RowFieldSpec(
+                        key="mode", name="mode", kind="radio", label="Network mode",
+                        choices=("join", "hosted"),
+                        choice_labels=(
+                            "join an existing tailnet", "hosted by this box (headscale)"
+                        ),
+                    ),
+                    RowFieldSpec(
+                        key="control_plane", name="cp", kind="check",
+                        label="Control plane reachable from this network (SSH, panel, report)",
+                        hint="tailnet_control_plane",
+                    ),
+                    RowFieldSpec(
+                        key="hostname", name="hostname", kind="text",
+                        label="Node hostname", hint="tailscale_hostname",
+                    ),
+                    RowFieldSpec(
+                        key="auth_key", name="key", kind="password",
+                        label="Auth key (joined networks)", hint="tailnet_auth_key",
+                    ),
+                    RowFieldSpec(
+                        key="tags", name="tags", kind="text",
+                        label="Advertise tags (csv, tag:…)", hint="tailscale_tags",
+                    ),
+                    RowFieldSpec(
+                        key="enable_ssh", name="ssh", kind="check",
+                        label="Enable Tailscale SSH (joined networks, host daemon only)",
+                        hint="tailscale_enable_ssh",
+                    ),
+                ),
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="packs",
+        title="Application packs",
+        options=(
+            OptionSpec(
+                key="packs",
+                kind="packs",
+                label="Application packs",
+                hint="packs",
+                note=(
+                    "Headscale is chosen on the private-network screen. Casdoor and "
+                    "LiteLLM are shared core: always on, no checkbox (CASDOOR_ENABLED=0 "
+                    "only via edit)."
+                ),
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="collaborators",
+        title="Collaborators to seed",
+        options=(
+            OptionSpec(
+                key="collaborators",
+                kind="roster",
+                label="Collaborators to seed",
+                hint="collaborators",
+                actions=("add-collaborator", "remove-collaborator"),
+                row_fields=(
+                    RowFieldSpec(
+                        key="login", name="collaborators", kind="text", label="Login",
+                        hint="collaborators",
+                    ),
+                    RowFieldSpec(
+                        key="password", name="collaborator_password", kind="password",
+                        label="Initial password (blank = stack password)",
+                        hint="collaborators",
+                    ),
+                ),
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="ops",
+        title="Optional: AI, alerts, and snapshots",
+        options=(
+            OptionSpec(
+                key="ai_default_api_key", kind="password",
+                label="AI provider key (optional)", hint="ai_default_api_key",
+            ),
+            OptionSpec(
+                key="alert_email", kind="text", label="Alert email (optional)",
+                hint="alert_email",
+            ),
+            OptionSpec(
+                key="contabo_client_id", kind="text", label="Contabo client id",
+                hint="contabo",
+            ),
+            OptionSpec(
+                key="contabo_client_secret", kind="password",
+                label="Contabo client secret", hint="contabo",
+            ),
+            OptionSpec(
+                key="contabo_username", kind="text", label="Contabo sub-user",
+                hint="contabo",
+            ),
+            OptionSpec(
+                key="contabo_password", kind="password",
+                label="Contabo sub-user password", hint="contabo",
+            ),
+            OptionSpec(
+                key="snapshot_opt_out", kind="check",
+                label="No nightly snapshots (manual `snapshot --now` still works)",
+                hint="snapshot_opt_out",
+            ),
+        ),
+    ),
+    ScreenSpec(
+        name="review",
+        title="Review — the env file and the command you are about to run",
+        options=(
+            OptionSpec(
+                key="dry_run", kind="check",
+                label="Dry run — write the timestamped env file only; run nothing on any box",
+                hint="dry_run",
+            ),
+            OptionSpec(
+                key="review", kind="review", label="Env preview and actions",
+                actions=("save", "run", "confirm", "status"),
+                note="secret values render as shape, never contents",
+            ),
+        ),
+    ),
+)
+
+
+def screen_spec(name: str) -> ScreenSpec:
+    for spec in SCREEN_SPECS:
+        if spec.name == name:
+            return spec
+    raise KeyError(f"unknown installer screen {name!r}")

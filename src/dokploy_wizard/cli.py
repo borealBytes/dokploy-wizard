@@ -731,6 +731,43 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tui_parser.set_defaults(handler=_handle_tui)
 
+    web_parser = subparsers.add_parser(
+        "web",
+        help=(
+            "browser installer over the same option surface as the TUI (ADR 0039): "
+            "stdlib-only page on loopback, optionally published through the "
+            "PIN-gated cf-pin tunnel from ADR 0038"
+        ),
+    )
+    web_parser.add_argument(
+        "--env-file", type=Path, help="existing env file to load, edit, and write back"
+    )
+    web_parser.add_argument("--port", type=int, default=0, help="loopback port (default: ephemeral)")
+    web_parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="serve behind the vendored cf-pin quick tunnel (one-time PIN to the allowlisted mailbox)",
+    )
+    web_parser.add_argument(
+        "--email",
+        action="append",
+        default=[],
+        metavar="ADDR",
+        help="address allowed through the PIN gate (repeatable); defaults to "
+        "CLAIM_GATEWAY_EMAIL, then WIZARD_ALERT_EMAIL, from the env file",
+    )
+    web_parser.add_argument(
+        "--host",
+        help="named-tunnel hostname on your own Cloudflare zone (stable link); "
+        "default: anonymous quick tunnel",
+    )
+    web_parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify the vendored pin and gate addresses, then exit (no server)",
+    )
+    web_parser.set_defaults(handler=_handle_web)
+
     return parser
 
 
@@ -760,6 +797,37 @@ def _handle_tui(args: argparse.Namespace) -> int:
         return 2
     env_file = getattr(args, "env_file", None)
     return run_tui(env_file=env_file)
+
+
+def _handle_web(args: argparse.Namespace) -> int:
+    """ADR 0039: the browser front-end over the same plan (stdlib only)."""
+    from dokploy_wizard.claim_gateway import CfPinError
+    from dokploy_wizard.webui import WebInstallerError, run_web_installer
+    from dokploy_wizard.webui.service import preflight_problems
+
+    if args.check:
+        problems = list(preflight_problems(args.env_file, args.email))
+        from dokploy_wizard.claim_gateway.vendored import tooling_notes
+
+        for note in tooling_notes():
+            print(f"note: {note}")
+        if problems:
+            for problem in problems:
+                print(problem)
+            return 1
+        print("web installer ready: vendored cf-pin in-pin, gate addresses resolve")
+        return 0
+    try:
+        return run_web_installer(
+            env_file=args.env_file,
+            port=args.port,
+            publish_link=args.publish,
+            emails=args.email,
+            tunnel_host=args.host,
+        )
+    except (WebInstallerError, CfPinError) as error:
+        print(str(error))
+        return 1
 
 
 def _handle_install(args: argparse.Namespace) -> int:

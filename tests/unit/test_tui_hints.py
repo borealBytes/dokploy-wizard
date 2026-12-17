@@ -7,7 +7,6 @@ list the screens iterate, so a new field without copy fails here.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from dokploy_wizard.tui.hints import HINTS
@@ -18,12 +17,46 @@ _APP_SOURCE = (Path(__file__).parents[2] / "src" / "dokploy_wizard" / "tui" / "a
 
 
 def test_hint_covers_every_user_facing_field() -> None:
-    # every _hint("field") call site in the app must carry copy; a KeyError at
-    # render time is exactly what this test catches before an operator does
-    used = set(re.findall(r"_hint\(\"([a-z_]+)\"\)", _APP_SOURCE))
-    assert used, "no hint call sites found — the regex moved"
+    # every option the specs declare (except composite containers and action
+    # buttons, which carry their own copy) must name a hint key that exists —
+    # the no-naked-prompts rule, now enforced at the spec layer (ADR 0039)
+    from dokploy_wizard.tui.plan import SCREEN_SPECS
+
+    naked = [
+        f"{screen.name}/{option.key}"
+        for screen in SCREEN_SPECS
+        for option in screen.options
+        if option.kind not in ("rows", "action", "review") and not option.hint
+    ]
+    assert not naked, f"options without provenance copy: {naked}"
+    from dokploy_wizard.tui.plan import OptionSpec, RowFieldSpec
+
+    specs: list[OptionSpec | RowFieldSpec] = []
+    for screen in SCREEN_SPECS:
+        for option in screen.options:
+            specs.append(option)
+            specs.extend(option.row_fields)
+    used = {spec.hint for spec in specs if spec.hint}
+    assert used, "no hint keys found — the specs moved"
     missing = {field for field in used if field not in HINTS}
     assert not missing, f"fields without provenance copy: {missing}"
+
+
+def test_spec_hints_reach_the_rendered_tui() -> None:
+    # the screens render their copy through HintInput/_hint_option from the
+    # specs, so every spec hint must also appear in the app source's copy lane
+    from dokploy_wizard.tui.plan import SCREEN_SPECS, OptionSpec, RowFieldSpec
+
+    specs: list[OptionSpec | RowFieldSpec] = []
+    for screen in SCREEN_SPECS:
+        for option in screen.options:
+            specs.append(option)
+            specs.extend(option.row_fields)
+    for spec in specs:
+        if spec.hint:
+            assert spec.hint in HINTS
+    assert "HintInput.from_spec" in _APP_SOURCE
+    assert "_hint_option" in _APP_SOURCE
 
 
 def test_every_hint_names_the_source_not_the_mechanics() -> None:

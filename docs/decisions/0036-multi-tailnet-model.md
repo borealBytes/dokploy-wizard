@@ -618,3 +618,16 @@ deleted (`headscale nodes delete --force -i <id>` — the flag is
 wizard force-phase reclaimed its own acls-only document. The one residue
 is the `admin` user row in the net — inert, and honest to leave: it is
 exactly what a human's first OIDC join creates.
+
+## Addendum — 2026-12-17 (ADR 0039): the carry promise, kept
+
+The screen comment promised that the advanced policy knobs (`ssh_users`,
+`policy_json`) survive a TUI re-save "carried raw so a TUI re-save never
+silently drops keys an operator set in the env file by hand". Once the network
+screen grew row widgets, that stopped being true: `_read_rows` rebuilt every
+`TailnetRow` from widgets and dropped the two unrendered fields on each
+collect. The ADR 0039 parity contract caught it. Both front-ends now carry
+them by index again — the TUI from the prior row it re-mounts over, the web
+form from the prior `effective_tailnets()` entry — and the preset-reseed path
+(carried credentials on a radio change) carries them too, matched by mode.
+Regression-pinned in `tests/unit/test_webui_form.py`.

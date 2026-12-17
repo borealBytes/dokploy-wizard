@@ -94,6 +94,23 @@ API_KEYS_PATH = "/api/v2/tailnet/-/keys"
 StatusFn = Callable[[str], None]
 _NOOP_STATUS: StatusFn = lambda _message: None  # noqa: E731
 
+# ADR 0037/0039: the honest disclosure shown BEFORE any window opens, shared
+# verbatim by the TUI modal and the web installer — a scripted browser that
+# signs you in can read like a phishing kit, so both front-ends state the
+# pinned origins, what gets created, where it is stored, and how to revoke it
+# from this one string.
+CLAIM_DISCLOSURE = (
+    "The wizard opens Tailscale's own sign-in page at login.tailscale.com in a "
+    "local browser window. You sign in however you normally do — IdP, OTP, "
+    "passkey — the wizard never sees those credentials. Once signed in, it asks "
+    "the console itself (same window, same cookies) to mint one least-privilege "
+    "OAuth client named dokploy-wizard (scopes: devices, auth keys, policy "
+    "file), repairs the policy so the advertised tags exist, and writes the "
+    "client pair into the env file (0600, operator-side only — it never ships "
+    "to the box). Browser profile: ~/.dokploy-wizard/. Revoke anytime: "
+    "Settings → Trust credentials in the admin console."
+)
+
 
 class TailscaleClaimError(RuntimeError):
     """One measured refusal, worded for operators."""

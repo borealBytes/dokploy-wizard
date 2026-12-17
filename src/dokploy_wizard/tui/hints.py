@@ -94,9 +94,9 @@ HINTS: dict[str, str] = {
     "snapshot_opt_out": "credentials are here but the nightly timer is not wanted: "
     "writes SNAPSHOT_AUTO_BACKUP=false (manual `snapshot --now` still works).",
     # --- review / dry run -------------------------------------------------------------------
-    "dry_run": "writes install-<domain>-<UTC timestamp>-tui.env beside the env "
-    "path (0600, same keys, nothing executed) — a named artifact to review, "
-    "diff, or hand to the real run later.",
+    "dry_run": "writes install-<domain>-<UTC timestamp>-<ui>.env beside the env "
+    "path (0600, same keys, nothing executed; <ui> is tui or web, the front-end "
+    "that saved it) — a named artifact to review, diff, or hand to the real run later.",
     # --- verb options ----------------------------------------------------------------------
     "strict_idempotency": "reruns install after verification and asserts a healthy "
     "unchanged stack answers noop — the strict version of the second-pass proof.",

@@ -105,6 +105,30 @@ downloads on first use); the box sees nothing. Next adapters (OpenRouter,
 NVIDIA developer portal, OpenCode, GitHub/Codespaces) are `ProviderFlow`
 registrations, not architecture.
 
+### Web installer (TUI parity twin, ADR 0039)
+
+```bash
+./bin/dokploy-wizard web --env-file ./.install.env                    # loopback page
+./bin/dokploy-wizard web --env-file ./.install.env --publish          # PIN-gated link (cf-pin)
+./bin/dokploy-wizard web --check                                      # preflight, no server
+```
+
+One browser page whose options are **one-to-one with the TUI by construction**:
+`SCREEN_SPECS` in `tui/plan.py` is the option surface — the Textual screens
+build widgets from it, the page is generated from it, and
+`tests/unit/test_webui_parity.py` fails if either front-end gains an option
+the other lacks (AST-scans each screen's `collect()` writes against the spec
+keys, in both directions, and asserts the rendered page carries every control).
+Stdlib-only (`webui/`): single page, POST→collect→303 PRG (first submit wins),
+per-process token + loopback/tunnel Host gate; long lanes (run, status, device
+pairing, tailnet claim) run on worker threads through the same engine entry
+points the TUI's Run screen uses, and the page polls `GET /api/log?lane=X&since=N`
+— **no SSE**: quick tunnels buffer responses (ADR 0038). `--publish` reuses the
+cf-pin gateway wholesale (same PIN gate, same caveats); the gate probe refuses
+a publish that answers 200 (ungated). Dry run writes
+`install-<domain>-<stamp>-web.env`; uninstall keeps the CLI's typed
+confirmation gate (`collect_confirmation_lines`).
+
 ### Upgrade (drift check / gated LiteLLM pin bump)
 
 ```bash

@@ -1,0 +1,240 @@
+"""Collecting the web form into the plan — the mirror of each TUI ``collect()``.
+
+One POST carries the whole page; this module applies it to the shared
+``InstallPlan`` with the same rules the Textual screens use, key for key:
+secret inputs replace only when non-blank (so a re-save can't erase a hydrated
+password), ``root_domain`` lowercases, empty answers fall back to their
+defaults, the pack set rebuilds from checkboxes (headscale rides the hosted
+row, never a box), and the network radio reseeds its preset rows exactly as
+``NetworkScreen._preset_changed`` does — typed credentials carried from the
+matching prior row, unrendered policy knobs carried by index.
+
+Pure state changes: dispatching the returned action (save/run/pair/claim) is
+the server's job, so this whole lane is testable without a socket.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from dokploy_wizard.packs.catalog import iter_pack_catalog
+from dokploy_wizard.tui.plan import (
+    SCREEN_SPECS,
+    Collaborator,
+    InstallPlan,
+    OptionSpec,
+    TailnetRow,
+    rows_for_private_network,
+)
+
+Form = Mapping[str, Sequence[str]]
+
+
+def free_net_id(existing_rows: Sequence[TailnetRow], base: str) -> str:
+    """The id picker behind "+ joined network" (mirrors the TUI's _free_id)."""
+    taken = {row.net_id for row in existing_rows}
+    if base not in taken:
+        return base
+    suffix = 2
+    while f"{base}-{suffix}" in taken:
+        suffix += 1
+    return f"{base}-{suffix}"
+
+
+def _value(form: Form, key: str, default: str = "") -> str:
+    values = form.get(key)
+    return values[0].strip() if values else default
+
+
+def _checked(form: Form, key: str) -> bool:
+    return bool(form.get(key))
+
+
+def _keep_if_blank(plan: InstallPlan, attr: str, typed: str) -> None:
+    if typed:
+        setattr(plan, attr, typed)
+
+
+def apply_form(plan: InstallPlan, form: Form) -> str:
+    """Write the whole page into ``plan`` and report the posted action."""
+    action = _value(form, "action", "collect")
+    _collect_simple(plan, form)
+    _collect_network(plan, form)
+    _collect_packs(plan, form)
+    _collect_roster(plan, form, action)
+    _apply_row_actions(plan, action)
+    return action
+
+
+def _collect_simple(plan: InstallPlan, form: Form) -> None:
+    for screen in SCREEN_SPECS:
+        for spec in screen.options:
+            if spec.kind not in ("text", "password", "check", "radio"):
+                continue
+            _collect_one(plan, spec, form)
+
+
+# password answers replace only when typed; the review checkbox is a plain check
+_PASSWORD_KEEP = frozenset(
+    {"ssh_password", "dokploy_admin_password", "cloudflare_token",
+     "ai_default_api_key", "contabo_client_secret", "contabo_password"}
+)
+
+
+def _collect_one(plan: InstallPlan, spec: OptionSpec, form: Form) -> None:
+    key = spec.key
+    if spec.kind == "radio":
+        # the network radio has preset semantics; handled in _collect_network
+        if key == "private_network":
+            return
+        _keep_if_blank(plan, key, _value(form, key))
+        return
+    if spec.kind == "check":
+        setattr(plan, key, _checked(form, key))
+        return
+    typed = _value(form, key)
+    if spec.kind == "password" or key in _PASSWORD_KEEP:
+        _keep_if_blank(plan, key, typed)
+        return
+    if key == "root_domain":
+        plan.root_domain = typed.lower()
+        return
+    if key == "env_path":
+        if typed:
+            plan.env_path = Path(typed).expanduser()
+        return
+    if key == "ssh_user":
+        plan.ssh_user = typed or "root"
+        return
+    if key == "remote_path":
+        plan.remote_path = typed or "/root/dokploy-wizard"
+        return
+    if key == "dokploy_subdomain":
+        plan.dokploy_subdomain = typed or "dokploy"
+        return
+    if key == "env_path" or key == "state_dir":
+        return
+    setattr(plan, key, typed)
+
+
+def _keep_if_present(plan: InstallPlan, attr: str, typed: str) -> None:
+    if typed:
+        setattr(plan, attr, typed)
+
+
+def _collect_network(plan: InstallPlan, form: Form) -> None:
+    prior = plan.effective_tailnets()
+    old_radio = plan.private_network
+    new_radio = _value(form, "private_network", old_radio) or old_radio
+    plan.private_network = new_radio
+    if new_radio != old_radio:
+        # the radio answer is a preset, exactly like _preset_changed: reseed
+        # the rows but carry the typed credentials from the matching mode
+        rows = rows_for_private_network(new_radio)
+        for row in rows:
+            existing = next((item for item in prior if item.mode == row.mode), None)
+            if existing is not None:
+                row.auth_key, row.hostname = existing.auth_key, existing.hostname
+                row.tags, row.enable_ssh = existing.tags, existing.enable_ssh
+                row.control_plane, row.label = existing.control_plane, existing.label
+                row.ssh_users, row.policy_json = existing.ssh_users, existing.policy_json
+        plan.set_tailnets(rows)
+        return
+    rows = _read_rows(form, prior)
+    if rows:
+        plan.set_tailnets(rows)
+
+
+def _read_rows(form: Form, prior: Sequence[TailnetRow]) -> list[TailnetRow]:
+    try:
+        count = int(_value(form, "row_count", "0"))
+    except ValueError:
+        count = 0
+    rows: list[TailnetRow] = []
+    for index in range(count):
+        if f"tailnet{index}id" not in form:
+            break
+        carried = prior[index] if index < len(prior) else None
+        row = TailnetRow(
+            net_id=_value(form, f"tailnet{index}id"),
+            mode=_value(form, f"tailnet{index}mode", "join"),
+            label=_value(form, f"tailnet{index}label"),
+            control_plane=_checked(form, f"tailnet{index}cp"),
+            hostname=_value(form, f"tailnet{index}hostname"),
+            # the auth key is never re-posted blank-overwritten: blank = keep
+            auth_key=_value(form, f"tailnet{index}key")
+            or (carried.auth_key if carried else ""),
+            tags=_value(form, f"tailnet{index}tags"),
+            enable_ssh=_checked(form, f"tailnet{index}ssh"),
+            # ADR 0036 addendum: knobs the screens do not render ride by index
+            ssh_users=carried.ssh_users if carried else "",
+            policy_json=carried.policy_json if carried else "",
+        )
+        rows.append(row)
+    return rows
+
+
+def _collect_packs(plan: InstallPlan, form: Form) -> None:
+    selected: set[str] = set()
+    if any(row.mode == "hosted" for row in plan.effective_tailnets()):
+        selected.add("headscale")
+    for pack in iter_pack_catalog():
+        if pack.name == "headscale":
+            continue
+        if _checked(form, f"pack-{pack.name}"):
+            selected.add(pack.name)
+    plan.packs = selected
+
+
+def _collect_roster(plan: InstallPlan, form: Form, action: str) -> None:
+    if action == "add-collaborator":
+        login = _value(form, "collaborators").lower()
+        if login:
+            password = _value(form, "collaborator_password")
+            plan.collaborators = [
+                *(c for c in plan.collaborators if c.login.lower() != login),
+                Collaborator(login=login, password=password),
+            ]
+    elif action == "remove-collaborator":
+        plan.collaborators = list(plan.collaborators[:-1])
+
+
+_ROW_ACTION = {
+    "add-join": ("join", "tailnet"),
+    "add-hosted": ("hosted", "headscale"),
+}
+
+
+def _apply_row_actions(plan: InstallPlan, action: str) -> None:
+    rows = list(plan.effective_tailnets())
+    if action in _ROW_ACTION:
+        mode, base = _ROW_ACTION[action]
+        row = TailnetRow(net_id=free_net_id(rows, base), mode=mode)
+        if mode == "hosted":
+            row.label = "Hosted tailnet"
+        rows.append(row)
+        plan.set_tailnets(rows)
+        return
+    if action.startswith("remove-"):
+        try:
+            index = int(action.removeprefix("remove-"))
+        except ValueError:
+            return
+        if 0 <= index < len(rows):
+            rows.pop(index)
+            plan.set_tailnets(rows)
+    # add-collaborator / remove-collaborator handled in _collect_roster;
+    # save/run/pair/claim-N/status are server-dispatched, nothing to mutate
+
+
+def confirmation_prompts(plan: InstallPlan) -> tuple[str, ...]:
+    """The prompts the review screen shows in uninstall mode (ADR 0035 gate)."""
+    stack = plan.resolved_stack_name
+    if plan.uninstall_mode == "destroy":
+        return (
+            "1/3 — acknowledge this is destructive",
+            "2/3 — state the destroy-data intent",
+            f"3/3 — destroy intent plus the environment '{stack}'",
+        )
+    return (f"the confirmation: uninstall intent, retain data, '{stack}'",)

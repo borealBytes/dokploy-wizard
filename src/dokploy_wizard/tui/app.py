@@ -5,13 +5,16 @@ feeds ``plan.remote_argv()`` to ``remote.main`` and the local flow to
 ``run_install_flow`` — the same entry points the CLI uses. The screens carry
 the repo's no-naked-prompts rule: every field renders its provenance hint
 from ``tui.hints`` under the input.
+
+ADR 0039: the screens ask their questions from ``plan.SCREEN_SPECS`` — the
+same data the web installer is generated from — so the two front-ends cannot
+offer different options; a parity test walks the specs against these widgets.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
-import re
 import subprocess
 import threading
 import webbrowser
@@ -45,19 +48,20 @@ from dokploy_wizard.networking.cf_bootstrap import (
     login_for_mint,
     mint_zone_wizard_token,
 )
+from dokploy_wizard.packs.catalog import iter_pack_catalog
 from dokploy_wizard.tailscale import claim as tailnet_claim
+from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
 from dokploy_wizard.tui.hints import HINTS
 from dokploy_wizard.tui.plan import (
-    MODES,
-    PRIVATE_NETWORKS,
-    SNAPSHOT_VERBS,
-    TRAFFIC_MODES,
-    UNINSTALL_MODES,
     Collaborator,
     FieldError,
     InstallPlan,
+    OptionSpec,
+    RowFieldSpec,
     TailnetRow,
+    masked_env_lines,
     rows_for_private_network,
+    screen_spec,
 )
 from dokploy_wizard.uninstall.confirm import (
     UninstallConfirmationError,
@@ -65,39 +69,12 @@ from dokploy_wizard.uninstall.confirm import (
 )
 from dokploy_wizard.verification import redact_text
 
+# re-exported: the review renderer lives in plan.py so the web front-end and
+# the tests share one masking rule (ADR 0039)
+__all__ = ["WizardApp", "masked_env_lines", "run_tui"]
+
 # modes whose success leads into a read-only inspect-state status pass
 _STATUS_MODES = frozenset({"install", "proof", "modify"})
-
-# keys whose *values* are secrets: review renders their shape, never contents
-_SECRET_MARKERS = ("PASSWORD", "TOKEN", "SECRET", "KEY")
-_GENERATED_PREFIXES = ("seaweed-secret-", "seaweed-", "dw-")  # longest first
-
-
-def masked_env_lines(values: dict[str, str]) -> list[str]:
-    """Review-screen rendering: secret values appear as shape, never verbatim."""
-    lines: list[str] = []
-    for key in sorted(values):
-        value = values[key]
-        if not any(marker in key for marker in _SECRET_MARKERS):
-            lines.append(f"{key}={value}")
-            continue
-        if not value:
-            shown = '""'  # declared-but-blank (the ADR 0016 stack-password shape)
-        else:
-            shown = next(
-                (f"{prefix}<token>" for prefix in _GENERATED_PREFIXES if value.startswith(prefix)),
-                f"<{len(value)} chars>",
-            )
-        lines.append(f"{key}={shown}")
-    return lines
-
-
-# the device flow prints the verification URL and one-time code on stderr
-# (measured); these two regexes are the whole contract with the cf CLI's
-# human output — a format change shows up as the pairing screen saying
-# "waiting for the cf CLI output", never a silent miss.
-_DEVICE_URL_PATTERN = re.compile(r"https://\S*oauth2/device/verify\S*")
-_DEVICE_CODE_PATTERN = re.compile(r"code[:\s]+([A-Z0-9-]{6,})", re.IGNORECASE)
 
 
 class HintInput(Vertical):
@@ -119,6 +96,19 @@ class HintInput(Vertical):
         self._password = password
         self._value = value
 
+    @classmethod
+    def from_spec(
+        cls, spec: OptionSpec | RowFieldSpec, field: str, *, value: str = ""
+    ) -> "HintInput":
+        """Build from an option spec — labels and hints ride the shared source."""
+        return cls(
+            spec.label,
+            field,
+            hint_field=spec.hint or field,
+            password=spec.kind == "password",
+            value=value,
+        )
+
     def compose(self) -> ComposeResult:
         yield Label(self._label, classes="field-label")
         yield Input(value=self._value, password=self._password, id=f"input-{self.field}")
@@ -138,6 +128,15 @@ def _radio(
     return RadioSet(*buttons, id=f"radio-{field}")
 
 
+def _radio_from_spec(spec: OptionSpec | RowFieldSpec, field: str, current: str) -> RadioSet:
+    return _radio(
+        field,
+        tuple(spec.choices),
+        current,
+        labels=tuple(spec.choice_labels) or None,
+    )
+
+
 def _hint(field: str) -> Static:
     return Static(HINTS[field], classes="field-hint")
 
@@ -146,19 +145,46 @@ class FormScreen(Screen[None]):
     """Shared skeleton: title, error strip, fields, [Back] [Continue]."""
 
     SCREEN = ""
-    TITLE = ""
     NEXT: str = "next"  # screen-name chain, resolved by the app
 
     def __init__(self, plan: InstallPlan) -> None:
         super().__init__()
         self.plan = plan
 
+    def option(self, key: str) -> OptionSpec:
+        return screen_spec(self.SCREEN).option(key)
+
+    def _input(self, key: str, *, value: str | None = None) -> HintInput:
+        spec = self.option(key)
+        resolved = value if value is not None else str(getattr(self.plan, key, ""))
+        return HintInput.from_spec(spec, key, value=resolved)
+
+    def _password(self, key: str) -> HintInput:
+        # secrets never echo back into the widget: blank = keep hydrated
+        return HintInput.from_spec(self.option(key), key, value="")
+
+    def _radio_option(self, key: str) -> RadioSet:
+        return _radio_from_spec(self.option(key), key, str(getattr(self.plan, key, "")))
+
+    def _check_option(self, key: str, *, label: str | None = None) -> Checkbox:
+        spec = self.option(key)
+        return Checkbox(
+            label or spec.label,
+            value=bool(getattr(self.plan, key)),
+            id=f"check-{key}",
+        )
+
+    def _hint_option(self, key: str) -> Static:
+        # the no-naked-prompts parity test guarantees the key exists; the
+        # empty fallback keeps the type honest for hand-built specs
+        return Static(HINTS.get(self.option(key).hint, ""), classes="field-hint")
+
     # -- layout ---------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with VerticalScroll():
-            yield Static(self.TITLE, id="screen-title", markup=True)
+            yield Static(self.title_text, id="screen-title", markup=True)
             yield Static(self._crumb(), id="screen-crumb")
             yield Static("", id="screen-errors")
             with Vertical(id="fields"):
@@ -167,6 +193,10 @@ class FormScreen(Screen[None]):
                 yield Button("Back", id="back", disabled=not self.can_pop())
                 yield Button(self._continue_label(), id="next", variant="primary")
         yield Footer()
+
+    @property
+    def title_text(self) -> str:
+        return screen_spec(self.SCREEN).title
 
     def can_pop(self) -> bool:
         return len(self.app.screen_stack) > 2  # Screen + placeholder under us
@@ -226,26 +256,22 @@ class FormScreen(Screen[None]):
 
 class ModeScreen(FormScreen):
     SCREEN = "mode"
-    TITLE = "What do you want to do?"
     NEXT = "target"
 
     def fields(self) -> Iterator[Widget]:
-        yield _radio("mode", MODES, self.plan.mode)
-        yield _hint("mode")
-        yield _radio("traffic_mode", TRAFFIC_MODES, self.plan.traffic_mode)
-        yield _hint("traffic_mode")
+        yield Label(self.option("mode").label, classes="section")
+        yield self._radio_option("mode")
+        yield self._hint_option("mode")
+        yield self._radio_option("traffic_mode")
+        yield self._hint_option("traffic_mode")
         with Vertical(classes="verb-options"):
             yield Label("verb options (used by snapshot / uninstall / proof)", classes="section")
-            yield _radio("snapshot_verb", SNAPSHOT_VERBS, self.plan.snapshot_verb)
-            yield _hint("snapshot_verb")
-            yield _radio("uninstall_mode", UNINSTALL_MODES, self.plan.uninstall_mode)
-            yield _hint("uninstall_mode")
-            yield Checkbox(
-                "proof: rerun install afterwards and require noop",
-                value=self.plan.strict_idempotency,
-                id="check-strict_idempotency",
-            )
-            yield _hint("strict_idempotency")
+            yield self._radio_option("snapshot_verb")
+            yield self._hint_option("snapshot_verb")
+            yield self._radio_option("uninstall_mode")
+            yield self._hint_option("uninstall_mode")
+            yield self._check_option("strict_idempotency")
+            yield self._hint_option("strict_idempotency")
 
     def collect(self) -> None:
         self.plan.mode = self.radio_value("mode", self.plan.mode)
@@ -257,18 +283,14 @@ class ModeScreen(FormScreen):
 
 class TargetScreen(FormScreen):
     SCREEN = "target"
-    TITLE = "Which box?"
     NEXT = "identity"
 
     def fields(self) -> Iterator[Widget]:
-        yield HintInput("Host (VPS_HOST)", "host", value=self.plan.host)
-        yield HintInput("SSH user", "ssh_user", value=self.plan.ssh_user)
-        yield HintInput(
-            "Root password", "ssh_password", hint_field="ssh_password",
-            value="", password=True,
-        )
-        yield HintInput("Remote path", "remote_path", value=self.plan.remote_path)
-        yield HintInput("Write env file to", "env_path", value=str(self.plan.env_path))
+        yield self._input("host")
+        yield self._input("ssh_user")
+        yield self._password("ssh_password")
+        yield self._input("remote_path")
+        yield self._input("env_path", value=str(self.plan.env_path))
 
     def collect(self) -> None:
         self.plan.host = self.text("host")
@@ -288,24 +310,14 @@ class TargetScreen(FormScreen):
 
 class IdentityScreen(FormScreen):
     SCREEN = "identity"
-    TITLE = "Identity: the zone and the control plane"
     NEXT = "cloudflare"
 
     def fields(self) -> Iterator[Widget]:
-        yield HintInput("Root domain (zone)", "root_domain", value=self.plan.root_domain)
-        yield HintInput("Stack name (blank = derived)", "stack_name", value=self.plan.stack_name)
-        yield HintInput(
-            "Dokploy subdomain", "dokploy_subdomain", value=self.plan.dokploy_subdomain
-        )
-        yield HintInput(
-            "Admin email", "dokploy_admin_email", value=self.plan.dokploy_admin_email
-        )
-        yield HintInput(
-            "Dokploy admin password (blank = generate)",
-            "dokploy_admin_password",
-            value="",
-            password=True,
-        )
+        yield self._input("root_domain")
+        yield self._input("stack_name")
+        yield self._input("dokploy_subdomain")
+        yield self._input("dokploy_admin_email")
+        yield self._password("dokploy_admin_password")
 
     def collect(self) -> None:
         self.plan.root_domain = self.text("root_domain").lower()
@@ -319,22 +331,15 @@ class IdentityScreen(FormScreen):
 
 class CloudflareScreen(FormScreen):
     SCREEN = "cloudflare"
-    TITLE = "Cloudflare credential"
     NEXT = "network"
 
     def fields(self) -> Iterator[Widget]:
-        yield HintInput(
-            "API token", "cloudflare_token", value="", password=True
-        )
-        yield HintInput(
-            "Account ID", "cloudflare_account_id", value=self.plan.cloudflare_account_id
-        )
-        yield HintInput(
-            "Zone ID (optional — resolved from the domain)",
-            "cloudflare_zone_id",
-            value=self.plan.cloudflare_zone_id,
-        )
-        yield Button("Mint a token with the device flow…", id="pair", variant="success")
+        yield self._password("cloudflare_token")
+        yield self._input("cloudflare_account_id")
+        yield self._input("cloudflare_zone_id")
+        pair = self.option("pair")
+        yield Button(pair.label, id="pair", variant="success")
+        yield self._hint_option("pair")
 
     @on(Button.Pressed, "#pair")
     def start_pairing(self) -> None:
@@ -354,7 +359,9 @@ class CloudflareScreen(FormScreen):
                 "#input-cloudflare_account_id", Input
             ).value = self.plan.cloudflare_account_id
         if self.plan.cloudflare_zone_id:
-            self.query_one("#input-cloudflare_zone_id", Input).value = self.plan.cloudflare_zone_id
+            self.query_one(
+                "#input-cloudflare_zone_id", Input
+            ).value = self.plan.cloudflare_zone_id
 
     def collect(self) -> None:
         token = self.text("cloudflare_token")
@@ -366,18 +373,12 @@ class CloudflareScreen(FormScreen):
 
 class NetworkScreen(FormScreen):
     SCREEN = "network"
-    TITLE = "Networks (ADR 0036)"
     NEXT = "packs"
 
     def fields(self) -> Iterator[Widget]:
-        yield _radio(
-            "private_network",
-            PRIVATE_NETWORKS,
-            self.plan.private_network,
-            labels=("hosted tailnet", "join a tailnet", "none", "hosted + joined"),
-        )
-        yield _hint("private_network")
-        yield Label("Tailnets", classes="section")
+        yield self._radio_option("private_network")
+        yield self._hint_option("private_network")
+        yield Label(self.option("tailnets").label, classes="section")
         with Vertical(id="tailnet-rows"):
             yield from ()
         with Horizontal(id="tailnet-add"):
@@ -392,38 +393,27 @@ class NetworkScreen(FormScreen):
     # -- rows ------------------------------------------------------------------
 
     def _row_widgets(self, index: int, row: "TailnetRow") -> Iterator[Widget]:
-        from dokploy_wizard.tui.plan import TailnetRow  # noqa: F401 (typing clarity)
-
+        rows_spec = self.option("tailnets")
         yield Label(
             f"[bold]network {index + 1}[/bold] — {row.label or row.net_id}",
             classes="field-label",
         )
-        yield HintInput("Network id", f"tailnet{index}id", value=row.net_id,
-                        hint_field="tailnet_id")
-        yield HintInput("Label (optional)", f"tailnet{index}label", value=row.label)
-        yield _radio(
-            f"tailnet{index}mode",
-            ("join", "hosted"),
-            row.mode,
-            labels=("join an existing tailnet", "hosted by this box (headscale)"),
-        )
-        yield Checkbox(
-            "Control plane reachable from this network (SSH, panel, report)",
-            value=row.control_plane,
-            id=f"check-tailnet{index}cp",
-        )
-        yield _hint("tailnet_control_plane")
-        yield HintInput("Node hostname", f"tailnet{index}hostname", value=row.hostname,
-                        hint_field="tailscale_hostname")
-        yield HintInput("Auth key (joined networks)", f"tailnet{index}key",
-                        value=row.auth_key, password=True, hint_field="tailnet_auth_key")
-        yield HintInput("Advertise tags (csv, tag:…)", f"tailnet{index}tags", value=row.tags,
-                        hint_field="tailscale_tags")
-        yield Checkbox(
-            "Enable Tailscale SSH (joined networks, host daemon only)",
-            value=row.enable_ssh,
-            id=f"check-tailnet{index}ssh",
-        )
+        for field_spec in rows_spec.row_fields:
+            name = f"tailnet{index}{field_spec.name}"
+            if field_spec.kind == "radio":
+                yield _radio_from_spec(field_spec, name, getattr(row, field_spec.key))
+            elif field_spec.kind == "check":
+                yield Checkbox(
+                    field_spec.label,
+                    value=bool(getattr(row, field_spec.key)),
+                    id=f"check-{name}",
+                )
+                if field_spec.hint in HINTS:
+                    yield _hint(field_spec.hint)
+            else:
+                yield HintInput.from_spec(
+                    field_spec, name, value=str(getattr(row, field_spec.key, ""))
+                )
         if row.mode == "join":
             # ADR 0037: sign in once, the wizard mints and stores its own
             # credential — the no-paste lane beside the paste lane.
@@ -442,6 +432,7 @@ class NetworkScreen(FormScreen):
         rows: list[TailnetRow] = []
         for index in range(len(self.plan.tailnets)):
             try:
+                prior = self.plan.tailnets[index]
                 rows.append(
                     TailnetRow(
                         net_id=self.text(f"tailnet{index}id"),
@@ -454,6 +445,11 @@ class NetworkScreen(FormScreen):
                         ).value.strip(),
                         tags=self.text(f"tailnet{index}tags"),
                         enable_ssh=self.checked(f"tailnet{index}ssh"),
+                        # ADR 0036 addendum: the policy-lane knobs have no
+                        # widgets, so they ride the prior row by index — a
+                        # collect can no longer silently drop them
+                        ssh_users=prior.ssh_users,
+                        policy_json=prior.policy_json,
                     )
                 )
             except Exception:  # noqa: BLE001 - widgets may already be gone mid-edit
@@ -510,15 +506,16 @@ class NetworkScreen(FormScreen):
         button = getattr(event, "button", None)
         if button is None or button.id is None:
             return
-        value = button.id.removeprefix("radio-private_network-")
+        value = button.id.removeprefix(f"radio-{self.option('private_network').key}-")
         old = self._read_rows() or list(self.plan.tailnets)
         preset = rows_for_private_network(value)
         for row in preset:  # carry typed credentials from the matching old row
-            prior = next((item for item in old if item.mode == row.mode), None)
-            if prior is not None:
-                row.auth_key, row.hostname = prior.auth_key, prior.hostname
-                row.tags, row.enable_ssh = prior.tags, prior.enable_ssh
-                row.control_plane, row.label = prior.control_plane, prior.label
+            existing = next((item for item in old if item.mode == row.mode), None)
+            if existing is not None:
+                row.auth_key, row.hostname = existing.auth_key, existing.hostname
+                row.tags, row.enable_ssh = existing.tags, existing.enable_ssh
+                row.control_plane, row.label = existing.control_plane, existing.label
+                row.ssh_users, row.policy_json = existing.ssh_users, existing.policy_json
         self.plan.private_network = value
         self.plan.set_tailnets(preset)
         await self._remount_rows()
@@ -549,13 +546,11 @@ def _free_id(existing_rows: list["TailnetRow"], base: str) -> str:
 
 class PacksScreen(FormScreen):
     SCREEN = "packs"
-    TITLE = "Application packs"
     NEXT = "collaborators"
 
     def fields(self) -> Iterator[Widget]:
-        from dokploy_wizard.packs.catalog import iter_pack_catalog
-
-        yield _hint("packs")
+        spec = self.option("packs")
+        yield self._hint_option("packs")
         for pack in iter_pack_catalog():
             if pack.name == "headscale":
                 continue  # owned by the private-network screen, as in the guided flow
@@ -564,10 +559,7 @@ class PacksScreen(FormScreen):
                 value=pack.name in self.plan.packs,
                 id=f"pack-{pack.name}",
             )
-        yield Static(
-            "[dim]Headscale is chosen on the private-network screen. Casdoor and LiteLLM "
-            "are shared core: always on, no checkbox (CASDOOR_ENABLED=0 only via edit).[/dim]"
-        )
+        yield Static(f"[dim]{spec.note}[/dim]", markup=True)
 
     def collect(self) -> None:
         selected: set[str] = set()
@@ -581,19 +573,13 @@ class PacksScreen(FormScreen):
 
 class CollaboratorsScreen(FormScreen):
     SCREEN = "collaborators"
-    TITLE = "Collaborators to seed"
     NEXT = "ops"
 
     def fields(self) -> Iterator[Widget]:
-        yield _hint("collaborators")
-        yield HintInput("Login", "collaborators", hint_field="collaborators", value="")
-        yield HintInput(
-            "Initial password (blank = stack password)",
-            "collaborator_password",
-            hint_field="collaborators",
-            value="",
-            password=True,
-        )
+        spec = self.option("collaborators")
+        yield self._hint_option("collaborators")
+        for field_spec in spec.row_fields:
+            yield HintInput.from_spec(field_spec, field_spec.name, value="")
         yield Button("Add person", id="add-collaborator")
         yield Static(self._roster_text(), id="roster", markup=True)
         yield Button("Remove last", id="remove-collaborator", variant="error")
@@ -634,72 +620,59 @@ class CollaboratorsScreen(FormScreen):
 
 class OpsScreen(FormScreen):
     SCREEN = "ops"
-    TITLE = "Optional: AI, alerts, and snapshots"
     NEXT = "review"
 
     def fields(self) -> Iterator[Widget]:
-        yield HintInput(
-            "AI provider key (optional)", "ai_default_api_key", value="", password=True
-        )
-        yield HintInput("Alert email (optional)", "alert_email", value=self.plan.alert_email)
-        yield _hint("contabo")
-        yield HintInput(
-            "Contabo client id", "contabo_client_id", hint_field="contabo",
-            value=self.plan.contabo_client_id,
-        )
-        yield HintInput(
-            "Contabo client secret", "contabo_client_secret", hint_field="contabo",
-            value="", password=True,
-        )
-        yield HintInput(
-            "Contabo sub-user", "contabo_username", hint_field="contabo",
-            value=self.plan.contabo_username,
-        )
-        yield HintInput(
-            "Contabo sub-user password", "contabo_password", hint_field="contabo",
-            value="", password=True,
-        )
-        yield Checkbox(
-            "No nightly snapshots (manual `snapshot --now` still works)",
-            value=self.plan.snapshot_opt_out,
-            id="check-snapshot_opt_out",
-        )
-        yield _hint("snapshot_opt_out")
+        yield self._password("ai_default_api_key")
+        yield self._input("alert_email")
+        for key in (
+            "contabo_client_id",
+            "contabo_client_secret",
+            "contabo_username",
+            "contabo_password",
+        ):
+            field = self.option(key)
+            if field.kind == "password":
+                yield self._password(key)
+            else:
+                yield self._input(key)
+        yield self._check_option("snapshot_opt_out")
+        yield self._hint_option("snapshot_opt_out")
 
     def collect(self) -> None:
         key = self.text("ai_default_api_key")
         if key:
             self.plan.ai_default_api_key = key
         self.plan.alert_email = self.text("alert_email")
-        for field_name in (
-            "contabo_client_id",
-            "contabo_client_secret",
-            "contabo_username",
-            "contabo_password",
-        ):
-            value = self.text(field_name)
-            if value:
-                setattr(self.plan, field_name, value)
+        # explicit assignments (not a setattr loop): the parity test reads the
+        # spec ↔ screen contract straight off the AST (ADR 0039)
+        contabo_id = self.text("contabo_client_id")
+        if contabo_id:
+            self.plan.contabo_client_id = contabo_id
+        contabo_secret = self.text("contabo_client_secret")
+        if contabo_secret:
+            self.plan.contabo_client_secret = contabo_secret
+        contabo_user = self.text("contabo_username")
+        if contabo_user:
+            self.plan.contabo_username = contabo_user
+        contabo_pw = self.text("contabo_password")
+        if contabo_pw:
+            self.plan.contabo_password = contabo_pw
         self.plan.snapshot_opt_out = self.checked("snapshot_opt_out")
 
 
 class ReviewScreen(FormScreen):
     SCREEN = "review"
-    TITLE = "Review — the env file and the command you are about to run"
     NEXT = ""
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with VerticalScroll():
-            yield Static(self.TITLE, id="screen-title", markup=True)
+            yield Static(self.title_text, id="screen-title", markup=True)
             yield Static(self._crumb(), id="screen-crumb")
             yield Static("", id="screen-errors")
             yield RichLog(id="env-preview", markup=True, wrap=True)
-            yield Checkbox(
-                "Dry run — write the timestamped env file only; run nothing on any box",
-                value=self.plan.dry_run,
-                id="check-dry_run",
-            )
+            yield self._check_option("dry_run")
             with Horizontal(id="actions"):
                 yield Button("Back", id="back", disabled=not self.can_pop())
                 yield Button("Save .install.env", id="save", variant="success")
@@ -774,6 +747,9 @@ class ReviewScreen(FormScreen):
         if self.plan.uninstall_confirm_path is None:
             return
         self.app.push_screen(RunScreen(self.plan, self.plan.env_path))
+
+    def collect(self) -> None:
+        self.plan.dry_run = self.query_one("#check-dry_run", Checkbox).value
 
 
 class _ThreadUiMixin:
@@ -887,7 +863,9 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
     The blocking ``cf auth login --device`` runs as a thread worker through
     the ``CfCli(device_run_fn=...)`` seam: the URL and one-time code print on
     the CLI's stderr (measured), so the seam streams them into widgets while
-    the CLI polls for consent. The mint itself reuses ``login_for_mint`` and
+    the CLI polls for consent. The parsing contract itself lives in
+    ``tui.cf_pairing.DeviceFlowObserver`` — shared with the web installer
+    (ADR 0039). The mint reuses ``login_for_mint`` and
     ``mint_zone_wizard_token`` verbatim — one device path, no pexpect.
     """
 
@@ -896,7 +874,7 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
         self.plan = plan
         self._epoch = 0
         self._proc: subprocess.Popen[str] | None = None
-        self._url = ""
+        self._observer: DeviceFlowObserver | None = None
         self._browser_opened = False
         self._recheck_only = False
 
@@ -926,8 +904,9 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
 
     @on(Button.Pressed, "#reopen")
     def reopen(self) -> None:
-        if self._url:
-            webbrowser.open(self._url)
+        observer = self._observer
+        if observer is not None and observer.url:
+            webbrowser.open(observer.url)
 
     @on(Button.Pressed, "#cancel")
     def cancel(self) -> None:
@@ -939,7 +918,7 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
         self._kill_proc()
         self._epoch += 1
         self._recheck_only = recheck_only
-        self._url = ""
+        self._observer = None
         self._browser_opened = False
         self._status("checking the cf session…")
         self.run_worker(self._pair, thread=True, exclusive=True, group="pairing")
@@ -988,21 +967,18 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
         self._proc = proc
         epoch = self._epoch
         captured: list[str] = []
-        code = ""
         assert proc.stderr is not None and proc.stdout is not None
+
+        def _stream_update(code: str) -> None:
+            if epoch == self._epoch:
+                self._ui(self._show_pairing, code)
+
+        observer = DeviceFlowObserver(_stream_update)
+        self._observer = observer
         try:
             for line in proc.stderr:
                 captured.append(line)
-                if not self._url:
-                    url_match = _DEVICE_URL_PATTERN.search(line)
-                    if url_match:
-                        self._url = url_match.group(0)
-                if not code:
-                    code_match = _DEVICE_CODE_PATTERN.search(line)
-                    if code_match:
-                        code = code_match.group(1)
-                if self._url and epoch == self._epoch:
-                    self._ui(self._show_pairing, code)
+                observer.feed(line)
             try:
                 returncode = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -1019,12 +995,15 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
         return ""
 
     def _show_pairing(self, code: str) -> None:
+        observer = self._observer
+        if observer is None:
+            return
         try:
             self.query_one("#reopen", Button).disabled = False
             # quoted link target: an unquoted URL trips Textual's markup
             # grammar (the `:` opens what it reads as a nested style)
             self.query_one("#pair-code", Static).update(
-                f'Open [link="{self._url}"]{self._url}[/link]'
+                f'Open [link="{observer.url}"]{observer.url}[/link]'
                 + (f"  and enter the code: [b]{code}[/b]" if code else "")
             )
             self.query_one("#pair-status", Static).update(
@@ -1035,7 +1014,7 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
             return
         if not self._browser_opened:
             self._browser_opened = True
-            webbrowser.open(self._url)
+            webbrowser.open(observer.url)
 
     def _status(self, text: str) -> None:
         def apply() -> None:
@@ -1050,12 +1029,10 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
 class TailscaleClaimScreen(_ThreadUiMixin, ModalScreen[bool]):
     """Claim & configure the tailnet inside the app (ADR 0037).
 
-    The disclosure panel is the whole point: a scripted browser that signs
-    you in can read like a phishing kit, so the screen states the pinned
-    origins, what gets created, where it is stored, and how to revoke it
-    BEFORE any window opens. The blocking lane runs as a thread worker
-    (Playwright's sync API owns that thread); only redacted receipts
-    return.
+    The disclosure panel is the whole point and lives in
+    ``tailscale.claim.CLAIM_DISCLOSURE`` — the web installer shows the same
+    paragraph (ADR 0039). The blocking lane runs as a thread worker
+    (Playwright's sync API owns that thread); only redacted receipts return.
     """
 
     def __init__(self, plan: InstallPlan, row: "TailnetRow") -> None:
@@ -1068,19 +1045,9 @@ class TailscaleClaimScreen(_ThreadUiMixin, ModalScreen[bool]):
         with Vertical(id="claim-body"):
             yield Static("[b]Claim & configure your tailnet[/b]", markup=True)
             yield Static(
-                "The wizard opens Tailscale's own sign-in page "
-                "([link=https://login.tailscale.com]login.tailscale.com[/link]) in a "
-                "local browser window. You sign in however you normally do — IdP, OTP, "
-                "passkey — the wizard never sees those credentials. "
-                "Once signed in, it asks the console itself (same window, same cookies) "
-                "to mint one least-privilege OAuth client named [b]dokploy-wizard[/b] "
-                "(scopes: devices, auth keys, policy file), repairs the policy so the "
-                "advertised tags exist, and writes the client pair into the env file "
-                "(0600, operator-side only — it never ships to the box). "
-                "Browser profile: [i]~/.dokploy-wizard/[/i]. Revoke anytime: Settings → "
-                "Trust credentials in the admin console.",
+                tailnet_claim.CLAIM_DISCLOSURE,
                 id="claim-disclosure",
-                markup=True,
+                markup=False,
             )
             yield Static("", id="claim-status", markup=True)
             with Horizontal(id="claim-actions"):
@@ -1397,7 +1364,8 @@ class WizardApp(App[None]):
 
     BINDINGS = [Binding("ctrl+q", "quit", "Quit", priority=True)]
 
-    # our own registry (App.SCREENS expects zero-arg screens; ours take the plan)
+    # our own registry (App.SCREENS expects zero-arg screens; ours take the plan);
+    # the parity test asserts this order equals SCREEN_SPECS (ADR 0039)
     SCREEN_REGISTRY: dict[str, type[FormScreen]] = {
         "mode": ModeScreen,
         "target": TargetScreen,
