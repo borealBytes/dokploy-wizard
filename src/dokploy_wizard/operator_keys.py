@@ -31,5 +31,12 @@ TAILSCALE_OAUTH_ENV_KEYS: tuple[str, ...] = (
     "TAILSCALE_OAUTH_CLIENT_SECRET",
 )
 
+# The mailbox the claim gateway's one-time PIN is sent to (ADR 0038). Not a
+# credential, but same destination analysis: only the operator's machine ever
+# reads it, and it is PII the bundle has no reason to carry.
+CLAIM_GATEWAY_ENV_KEYS: tuple[str, ...] = ("CLAIM_GATEWAY_EMAIL",)
+
 # Single scrub list for the box bundle. Keep sorted for stable receipts.
-OPERATOR_ONLY_ENV_KEYS: frozenset[str] = frozenset(TAILSCALE_OAUTH_ENV_KEYS)
+OPERATOR_ONLY_ENV_KEYS: frozenset[str] = frozenset(
+    TAILSCALE_OAUTH_ENV_KEYS + CLAIM_GATEWAY_ENV_KEYS
+)

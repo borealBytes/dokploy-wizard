@@ -1,0 +1,593 @@
+# ADR 0038: the claim gateway — vendored cf-pin dependency, the loopback claim
+# hub (one path per provider), the cf-pin lifecycle wrapper, the Contabo
+# adapter, and the CLI verb. No test here talks to Cloudflare or Contabo: the
+# live publish proof lives in deployment docs, the same way the tailnet claim
+# lane's browser work is tested.
+
+from __future__ import annotations
+
+import shutil
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from dokploy_wizard.claim_gateway import cfpin
+from dokploy_wizard.claim_gateway.cfpin import CfPinError
+from dokploy_wizard.claim_gateway.contabo import make_contabo_flow
+from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome, FormField, ProviderFlow
+from dokploy_wizard.claim_gateway.service import (
+    ClaimGatewayError,
+    resolve_emails,
+    run_claim_gateway,
+)
+from dokploy_wizard.claim_gateway.vendored import (
+    CFPIN_OVERRIDE_ENV,
+    VENDOR_ROOT,
+    cfpin_command,
+    script_path,
+    verify_vendor_manifest,
+)
+from dokploy_wizard.operator_keys import OPERATOR_ONLY_ENV_KEYS
+
+PASSWORD = "dw-contabo-api-password"
+
+ENV_VALUES = {
+    "CONTABO_API_CLIENT_ID": "dw-client",
+    "CONTABO_API_CLIENT_SECRET": "dw-secret",
+    "CONTABO_API_USERNAME": "dw-user@example.invalid",
+    "CONTABO_API_PASSWORD": PASSWORD,
+    "VPS_HOST": "203.0.113.7",
+}
+
+
+# ------------------------------------------------------------- vendored dep
+
+
+def test_vendored_cf_pin_matches_pin_json() -> None:
+    assert verify_vendor_manifest() == []
+
+
+def test_vendored_scripts_are_executable() -> None:
+    for name in ("cf-pin", "install.sh"):
+        assert (VENDOR_ROOT / name).stat().st_mode & 0o111
+
+
+def test_manifest_drift_is_a_hard_problem(tmp_path: Path) -> None:
+    tree = tmp_path / "cf-pin-tree"
+    shutil.copytree(VENDOR_ROOT, tree)
+    (tree / "cf-pin").write_bytes((tree / "cf-pin").read_bytes() + b"\n# drift\n")
+    problems = verify_vendor_manifest(tree)
+    assert len(problems) == 1
+    assert "off-pin" in problems[0] and "cf-pin" in problems[0]
+
+
+def test_script_path_honours_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    custom = tmp_path / "my-cf-pin"
+    custom.write_text("#!/bin/sh\nexit 0\n")
+    monkeypatch.setenv(CFPIN_OVERRIDE_ENV, str(custom))
+    assert script_path() == custom.resolve()
+    monkeypatch.setenv(CFPIN_OVERRIDE_ENV, str(tmp_path / "nowhere"))
+    with pytest.raises(FileNotFoundError):
+        script_path()
+
+
+def test_cfpin_command_runs_through_this_interpreter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(CFPIN_OVERRIDE_ENV, raising=False)
+    cmd = cfpin_command(["up", "http://127.0.0.1:9", "--email", "a@b.c"])
+    assert cmd[0] == __import__("sys").executable
+    assert cmd[1].endswith("vendor/cf-pin/cf-pin")
+    assert cmd[2:] == ["up", "http://127.0.0.1:9", "--email", "a@b.c"]
+
+
+def test_claim_gateway_email_is_scrubbed_from_the_box() -> None:
+    # ADR 0038: the PIN recipient address is operator-side PII; the bundle
+    # never needs it (unlike the CONTABO_API_* set, which rides on purpose).
+    assert "CLAIM_GATEWAY_EMAIL" in OPERATOR_ONLY_ENV_KEYS
+    assert not any(key.startswith("CONTABO_API_") for key in OPERATOR_ONLY_ENV_KEYS)
+
+
+def test_preflight_separates_refusals_from_notes() -> None:
+    from dokploy_wizard.claim_gateway.vendored import preflight, tooling_notes
+
+    notes = tooling_notes()
+    assert all("off-pin" not in note for note in notes)
+    assert preflight() == verify_vendor_manifest() + notes
+
+
+# ------------------------------------------------------------ cf-pin wrapper
+
+
+class FakeProc:
+    """A Popen stand-in that replays scripted cf-pin stdout lines."""
+
+    def __init__(self, lines: list[str], exit_code: int | None = None) -> None:
+        self._lines = lines
+        self._exit = exit_code
+        self.terminated = False
+
+    @property
+    def stdout(self) -> Iterator[str]:
+        return iter(self._lines)
+
+    def poll(self) -> int | None:
+        return self._exit if self.terminated or self._exit is not None else None
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self._exit = self._exit if self._exit is not None else 0
+
+    def kill(self) -> None:
+        self.terminate()
+
+    def wait(self, timeout: float | None = None) -> int:
+        return int(self._exit or 0)
+
+
+def _fake_popen(proc: FakeProc) -> Any:
+    return cast(Any, lambda *args, **kwargs: proc)
+
+
+def test_publish_quick_mode_parses_banner_url() -> None:
+    proc = FakeProc(
+        [
+            "\norigin http://127.0.0.1:41111\n",
+            "opening quick tunnel ...\n",
+            "==================================================================\n",
+            "  https://dw-random-tries.trycloudflare.com\n",
+            "==================================================================\n",
+        ]
+    )
+    seen: dict[str, object] = {}
+
+    def capturing_popen(cmd: list[str], **kwargs: object) -> Any:
+        seen.update(kwargs)
+        return cast(Any, proc)
+
+    handle = cfpin.publish(
+        "http://127.0.0.1:41111", ["a@b.c"], popen=capturing_popen, timeout_s=5
+    )
+    assert handle.base_url == "https://dw-random-tries.trycloudflare.com"
+    assert handle.named is False
+    # The group-kill contract: cf-pin's cloudflared child must die with the
+    # lane (killing only the parent orphans the tunnel — measured 2026-12-17).
+    assert seen.get("start_new_session") is True
+    assert "--allowed-mail" not in handle.command  # the gate flags live in cf-pin
+    assert "--email a@b.c" in handle.command
+    handle.stop()
+
+
+def test_publish_quick_rate_limit_surfaces_429_hint() -> None:
+    proc = FakeProc(
+        ["ERR 429 Tunnelstore request failed\n"], exit_code=1
+    )
+    with pytest.raises(CfPinError) as caught:
+        cfpin.publish("http://127.0.0.1:41111", ["a@b.c"], popen=_fake_popen(proc), timeout_s=3)
+    message = str(caught.value)
+    assert "429 Tunnelstore" in message and "rate-limited" in message
+
+
+def test_publish_refuses_empty_allowlist() -> None:
+    with pytest.raises(CfPinError, match="empty allowlist"):
+        cfpin.publish("http://127.0.0.1:41111", [], popen=_fake_popen(FakeProc([])))
+
+
+def test_publish_named_mode_reports_login_hint_on_death() -> None:
+    proc = FakeProc(["\nerror: not signed in. Run:\n  cf-pin login\n"], exit_code=1)
+    with pytest.raises(CfPinError) as caught:
+        cfpin.publish(
+            "http://127.0.0.1:41111",
+            ["a@b.c"],
+            host="claims.example.invalid",
+            popen=_fake_popen(proc),
+            timeout_s=3,
+        )
+    assert "cf-pin login" in str(caught.value)
+    assert "claims.example.invalid" in str(caught.value)
+
+
+# ------------------------------------------------------------------- hub
+
+
+def _flow(sink: list[dict[str, str]], *, ok: bool = True) -> ProviderFlow:
+    def handle(values: Mapping[str, str]) -> ClaimOutcome:
+        sink.append(dict(values))
+        if not ok:
+            return ClaimOutcome(ok=False, error="nope")
+        return ClaimOutcome(ok=True, receipts=("received",), env_updates={"K": "V"})
+
+    return ProviderFlow(
+        slug="demo",
+        title="Demo lane",
+        blurb="A test provider.",
+        fields=(
+            FormField("user", "User", default="pre-filled"),
+            FormField("pass", "Pass", kind="password"),
+        ),
+        handler=handle,
+    )
+
+
+class _HubClient:
+    def __init__(self, port: int) -> None:
+        self.base = f"http://127.0.0.1:{port}"
+
+    def get(self, path: str) -> tuple[int, str]:
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=5) as response:
+                return response.status, response.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode()
+
+    def post(self, path: str, form: dict[str, str]) -> tuple[int, str]:
+        body = urllib.parse.urlencode(form).encode()
+        request = urllib.request.Request(
+            self.base + path,
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, response.read().decode()
+
+
+@pytest.fixture()
+def hub() -> Iterator[tuple[ClaimHub, _HubClient, list[dict[str, str]]]]:
+    sink: list[dict[str, str]] = []
+    server = ClaimHub((_flow(sink),))
+    port = server.start()
+    try:
+        yield server, _HubClient(port), sink
+    finally:
+        server.stop()
+
+
+def test_hub_index_lists_lanes(
+    hub: tuple[ClaimHub, _HubClient, list[dict[str, str]]]
+) -> None:
+    _, client, _ = hub
+    code, page = client.get("/")
+    assert code == 200
+    assert "./demo/" in page and "pending" in page
+
+
+def test_hub_form_has_no_secret_prefill(
+    hub: tuple[ClaimHub, _HubClient, list[dict[str, str]]]
+) -> None:
+    _, client, _ = hub
+    code, page = client.get("/demo/")
+    assert code == 200
+    assert 'value="pre-filled"' in page
+    assert 'type=password name=pass value=""' in page
+
+
+def test_hub_post_completes_once(hub: tuple[ClaimHub, _HubClient, list[dict[str, str]]]) -> None:
+    server, client, sink = hub
+    code, page = client.post("/demo/", {"user": "u", "pass": PASSWORD})
+    assert code == 200 and "Received" in page and PASSWORD not in page
+    assert server.statuses()["demo"] == "done"
+    assert sink == [{"user": "u", "pass": PASSWORD}]
+    # A refresh-repost is answered with the done page, not a second mint.
+    code, page = client.post("/demo/", {"user": "u", "pass": PASSWORD})
+    assert "Received" in page
+    assert len(sink) == 1
+    assert server.wait("demo", 0.1)
+
+
+def test_hub_unknown_paths_404(hub: tuple[ClaimHub, _HubClient, list[dict[str, str]]]) -> None:
+    _, client, _ = hub
+    assert client.get("/other/deep/")[0] == 404
+    assert client.get("/nope/")[0] == 404
+
+
+def test_hub_failed_lane_reraises_the_form_for_retry() -> None:
+    sink: list[dict[str, str]] = []
+    server = ClaimHub((_flow(sink, ok=False),))
+    port = server.start()
+    try:
+        client = _HubClient(port)
+        code, page = client.post("/demo/", {"user": "u", "pass": "p"})
+        assert code == 200 and "⚠️ nope" in page
+        assert server.statuses()["demo"] == "failed"
+        _, page = client.get("/demo/")  # retry surface keeps the error visible
+        assert "⚠️ nope" in page
+    finally:
+        server.stop()
+
+
+def test_hub_rejects_no_flows() -> None:
+    with pytest.raises(ValueError):
+        ClaimHub(())
+
+
+# --------------------------------------------------------------- contabo
+
+
+class FakePanel:
+    def __init__(
+        self,
+        *,
+        fail_token: str | None = None,
+        fail_rotate: str | None = None,
+        fail_create: str | None = None,
+        users: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.fail_token = fail_token
+        self.fail_rotate = fail_rotate
+        self.fail_create = fail_create
+        self.token_calls: list[tuple[str, str, str, str]] = []
+        self.users_calls: list[str] = []
+        self.rotate_calls: list[str] = []
+        self.create_bodies: list[dict[str, Any]] = []
+        self._users = users if users is not None else [{"userId": "u-1"}]
+
+    def token(self, client_id: str, client_secret: str, username: str, password: str) -> str:
+        if self.fail_token:
+            raise RuntimeError(self.fail_token)
+        assert client_id and client_secret and username and password
+        self.token_calls.append((client_id, client_secret, username, password))
+        return "dw-bearer"
+
+    def users(self, bearer: str) -> list[dict[str, Any]]:
+        self.users_calls.append(bearer)
+        return list(self._users)
+
+    def rotate_client_secret(self, bearer: str) -> str:
+        self.rotate_calls.append(bearer)
+        if self.fail_rotate:
+            raise RuntimeError(self.fail_rotate)
+        return "dw-new-secret"
+
+    def create_user(self, bearer: str, payload: Any) -> str:
+        self.create_bodies.append(dict(payload))
+        if self.fail_create:
+            raise RuntimeError(self.fail_create)
+        return "new-user-id"
+
+
+def _contabo_handle(
+    panel: FakePanel, values: dict[str, str], env: dict[str, str] | None = None
+) -> ClaimOutcome:
+    flow = make_contabo_flow(env or ENV_VALUES, panel=panel)
+    return flow.handler(values)
+
+
+def test_contabo_happy_path_no_writes_when_env_matches() -> None:
+    panel = FakePanel()
+    outcome = _contabo_handle(panel, {"username": "", "password": PASSWORD})
+    assert outcome.ok
+    assert outcome.env_updates == {}
+    assert "2 user row" in " ".join(outcome.receipts) or "1 user row" in " ".join(
+        outcome.receipts
+    )
+    assert panel.users_calls == ["dw-bearer"]
+
+
+def test_contabo_updates_env_for_fresh_credentials() -> None:
+    panel = FakePanel()
+    outcome = _contabo_handle(
+        panel,
+        {
+            "username": "fresh@example.invalid",
+            "password": "fresh-password",
+            "client_id": "dw-client",
+            "client_secret": "dw-secret",
+        },
+    )
+    assert outcome.ok
+    assert panel.token_calls == [
+        ("dw-client", "dw-secret", "fresh@example.invalid", "fresh-password")
+    ]
+    assert outcome.env_updates == {
+        "CONTABO_API_USERNAME": "fresh@example.invalid",
+        "CONTABO_API_PASSWORD": "fresh-password",
+    }
+
+
+def test_contabo_rotation_writes_the_new_secret() -> None:
+    panel = FakePanel()
+    outcome = _contabo_handle(panel, {"username": "", "password": PASSWORD, "rotate": "on"})
+    assert outcome.ok
+    assert outcome.env_updates["CONTABO_API_CLIENT_SECRET"] == "dw-new-secret"
+    assert "rotated" in " ".join(outcome.receipts)
+    assert "dw-new-secret" not in " ".join(outcome.receipts)  # receipts never carry secrets
+
+
+def test_contabo_token_failure_names_the_api_password_trap() -> None:
+    panel = FakePanel(fail_token="HTTP 401: invalid_user_credentials")
+    outcome = _contabo_handle(panel, {"username": "", "password": "wrong"})
+    assert not outcome.ok
+    assert "API password" in outcome.error and "panel login password" in outcome.error
+
+
+def test_contabo_missing_inputs_are_named() -> None:
+    panel = FakePanel(fail_token="should not be reached")
+    outcome = _contabo_handle(
+        panel,
+        {"username": "", "password": ""},
+        env={**ENV_VALUES, "CONTABO_API_USERNAME": "", "CONTABO_API_PASSWORD": ""},
+    )
+    assert not outcome.ok
+    assert "username" in outcome.error and "API password" in outcome.error
+
+
+def test_contabo_second_user_invite_shape() -> None:
+    panel = FakePanel()
+    outcome = _contabo_handle(
+        panel, {"username": "", "password": PASSWORD, "second_user_email": "pal@example.invalid"}
+    )
+    assert outcome.ok
+    body = panel.create_bodies[0]
+    assert body["email"] == "pal@example.invalid"
+    assert body["enabled"] is True and body["totp"] is False and body["locale"] == "en"
+    assert body["firstName"] == "pal"
+    assert "pal@example.invalid" in " ".join(outcome.receipts)
+
+
+def test_contabo_second_user_failure_keeps_the_probe_receipts() -> None:
+    panel = FakePanel(fail_create="HTTP 400: role not found")
+    outcome = _contabo_handle(
+        panel, {"username": "", "password": PASSWORD, "second_user_email": "pal@example.invalid"}
+    )
+    assert not outcome.ok
+    joined = outcome.error
+    assert "credentials verified" in joined  # what already happened is reported
+    assert "role" in joined
+
+
+# ---------------------------------------------------------------- service
+
+
+class FakeTunnel:
+    def __init__(self, base_url: str = "https://dw-stopped-tries.trycloudflare.com") -> None:
+        self.base_url = base_url
+        self.stopped = False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    @property
+    def named(self) -> bool:
+        return False
+
+    @property
+    def command(self) -> str:
+        return "cf-pin up"
+
+
+def test_run_claim_gateway_completes_writes_env_and_stops_tunnel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / "claim.env"
+    env_file.write_text("CONTABO_API_CLIENT_ID=dw-client\n")
+    env_file.chmod(0o600)
+    tunnel = FakeTunnel()
+
+    def fake_publish(origin_url: str, emails: Any, *, host: str | None = None) -> Any:
+        assert emails == ["a@b.c"] and host is None
+        port = int(origin_url.rsplit(":", 1)[1])
+
+        def click() -> None:
+            body = urllib.parse.urlencode(
+                {"username": "", "password": PASSWORD, "rotate": "on"}
+            ).encode()
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/contabo/",
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                method="POST",
+            )
+            urllib.request.urlopen(request, timeout=10).read()
+
+        thread = threading.Thread(target=click)
+        thread.start()
+        return tunnel
+
+    monkeypatch.setattr(
+        "dokploy_wizard.claim_gateway.contabo.HttpPanelApi",
+        lambda: FakePanel(),
+    )
+    quiet = lambda text: None  # noqa: E731
+    receipt = run_claim_gateway(
+        env_path=env_file,
+        env_values=ENV_VALUES,
+        emails=["a@b.c"],
+        providers=["contabo"],
+        publish_fn=fake_publish,
+        say=quiet,
+        timeout_minutes=1,
+    )
+    assert tunnel.stopped is True
+    assert receipt.statuses == {"contabo": "done"}
+    assert receipt.env_written == ("CONTABO_API_CLIENT_SECRET",)
+    saved = env_file.read_text()
+    assert "CONTABO_API_CLIENT_SECRET=dw-new-secret" in saved
+    assert env_file.stat().st_mode & 0o077 == 0
+    lines = "\n".join(receipt.redacted_lines())
+    assert "https://dw-stopped-tries.trycloudflare.com/contabo/" in lines
+    assert PASSWORD not in lines
+
+
+def test_run_claim_gateway_timeout_reports_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / "claim.env"
+    env_file.write_text("X=1\n")
+
+    def silent_publish(origin_url: str, emails: Any, *, host: str | None = None) -> Any:
+        return FakeTunnel()
+
+    monkeypatch.setattr(
+        "dokploy_wizard.claim_gateway.contabo.HttpPanelApi",
+        lambda: FakePanel(fail_token="not reached"),
+    )
+    receipt = run_claim_gateway(
+        env_path=env_file,
+        env_values=ENV_VALUES,
+        emails=["a@b.c"],
+        providers=["contabo"],
+        publish_fn=silent_publish,
+        say=lambda text: None,
+        timeout_minutes=0.03,  # ~2s: the poll loop must notice the deadline
+    )
+    assert receipt.statuses == {"contabo": "pending"}
+    assert receipt.env_written == ()
+
+
+def test_run_claim_gateway_unknown_provider() -> None:
+    with pytest.raises(ClaimGatewayError, match="unknown provider"):
+        run_claim_gateway(
+            env_path=None,
+            env_values=ENV_VALUES,
+            emails=["a@b.c"],
+            providers=["nvidia"],
+        )
+
+
+def test_resolve_emails_precedence() -> None:
+    env = {"CLAIM_GATEWAY_EMAIL": "one@x.y, two@x.y", "WIZARD_ALERT_EMAIL": "alert@x.y"}
+    assert resolve_emails(["a@b.c"], env) == ("a@b.c",)
+    assert resolve_emails([], env) == ("one@x.y", "two@x.y")
+    assert resolve_emails([], {"WIZARD_ALERT_EMAIL": "alert@x.y"}) == ("alert@x.y",)
+    assert resolve_emails([], {}) == ()
+
+
+# -------------------------------------------------------------------- cli
+
+
+def test_cli_parser_shape(tmp_path: Path) -> None:
+    from dokploy_wizard.cli import build_parser
+
+    args = build_parser().parse_args(
+        [
+            "claim-gateway",
+            "--env-file",
+            str(tmp_path / "e.env"),
+            "--email",
+            "a@b.c",
+            "--provider",
+            "contabo",
+            "--host",
+            "claims.example.invalid",
+            "--timeout-minutes",
+            "5",
+        ]
+    )
+    assert args.email == ["a@b.c"]
+    assert args.provider == ["contabo"]
+    assert args.host == "claims.example.invalid"
+    assert args.timeout_minutes == 5.0 and args.check is False
+
+
+def test_cli_check_reports_readiness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokploy_wizard import cli
+
+    env_file = tmp_path / "e.env"
+    env_file.write_text("X=1\n")
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/" + name)
+    assert cli.main(["claim-gateway", "--env-file", str(env_file), "--check"]) == 0

@@ -1,0 +1,163 @@
+# 0038 — Claim gateway: PIN-gated anonymous tunnels via vendored cf-pin, one link per provider
+
+Date: 2026-12-17
+Status: Accepted
+
+## Context
+
+Several control planes hand out their credentials only through a **browser
+login** — there is no device-pair endpoint, no API token can bootstrap
+itself. ADR 0037's v2 backlog named two of them (Contabo's panel click for
+API credentials + a sub-user; headless GitHub/Codespaces sign-in for the
+tailnet claim's v2), and the operator named three more the same shape
+should cover: **OpenRouter**, **NVIDIA's developer portal**, and
+**OpenCode** (auto-create the id on first login). Cloudflare itself is *not*
+one of them — it has device pairing, and ADR 0029's B5 lane already rides
+it.
+
+The wanted flow, in the operator's words: hand a person a link to an
+anonymous Cloudflare tunnel; they log in there the way the local Playwright
+lane does, but from *their* browser on *their* device; the wizard waits
+headlessly for that half and then drives the rest. One tunnel reused, a
+different link path per provider.
+
+`borealBytes/cf-pin` is the tool for the first half: it publishes a local
+origin on a random `*.trycloudflare.com` URL gated by **email + one-time
+PIN** through Cloudflare Access — no Cloudflare account needed in quick
+mode, no inbound port, stdlib-only Python 3.9+. It was written for exactly
+this job, and the doctrine for a dependency you've spent effort making
+right is: **use the tool, don't reimplement the tool.**
+
+## Decision
+
+**Vendored, checksum-pinned dependency.**
+`vendor/cf-pin/` holds the upstream script, its installer, the skill docs,
+and the Apache-2.0 `LICENSE`, frozen at commit
+`2c9db97dcb6f5c4b71cf8eea1483e5f461b279b4` (v1.0.0). `PIN.json` records
+each file's sha256 *and* the upstream git-blob id (two independent hash
+algorithms), and `test_vendored_cf_pin_matches_pin_json` fails the suite on
+drift. Not pip (upstream publishes no package), not a submodule (the remote
+bundle tars the working tree and a shallow CI clone would not): the
+tested-bytes-are-the-shipped-bytes rule the `cntb` lane already enforces,
+applied to tracked files. Refresh procedure: `vendor/cf-pin/README.md`.
+The script runs as `python3 vendor/cf-pin/cf-pin …` (stdlib, no exec-bit
+or PATH dependency); `DOKPLOY_WIZARD_CFPIN` overrides for anyone who
+maintains their own checkout.
+
+**One tunnel, one hub, N links.** cf-pin publishes exactly one origin, so
+the multi-provider story is a routing decision made *here*: the claim hub
+(`claim_gateway/hub.py`) is a stdlib `ThreadingHTTPServer` bound to
+`127.0.0.1:0`; every provider flow gets the path `/<slug>/` under the one
+published URL. The email allowlist is the access control; past the gate a
+visitor sees the registered forms and nothing else (no listing, no
+directory). Two lifecycle facts came out of the same-day live proof:
+killing cf-pin does **not** cascade to its cloudflared child (the first,
+parent-only teardown orphaned a live tunnel over a dead hub), so the lane
+spawns cf-pin as a session leader and SIGTERMs the whole group; and a
+fresh quick-tunnel hostname can stay **NXDOMAIN at the edge for up to ten
+minutes** after cf-pin printed it — the connector is up, the origin is
+answering, and the DNS entry simply arrives late. The link handoff text
+says so; gate probes poll rather than assume.
+
+**Form capture on the browser half; the product lane stays headless.** A
+provider registers a `ProviderFlow(slug, title, blurb, fields, handler)`.
+The hub serves the form, the human fills it, and the `handler` — plain
+stdlib HTTP against the provider's API, the repo's existing transport
+conventions — does the real work synchronously and returns a
+`ClaimOutcome(receipts, env_updates)`. Receipt lines never carry secret
+values; `env_updates` is applied to the operator env file in **one**
+atomic `upsert_env_keys` pass at lane end (two lanes writing the same key
+is a named refusal). First submission wins: a refresh-repost is answered
+with the done page and cannot re-mint. A failed lane re-renders the form
+with the error, so retry costs the human one retype.
+
+**First adapter: Contabo — and the API is better than the panel.**
+Measured 2026-12-17 against the reference account (URL shapes from
+Contabo's own OpenAPI spec, published in `contabo/cntb` at
+`openapi/api/openapi.yaml`):
+
+* the password grant lives at Keycloak —
+  `POST https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token`
+  (form-encoded). `api.contabo.com/v1/public/token` answers an nginx 404
+  page, not an API error — a probe-cycle trap worth naming; access tokens
+  live 300 s;
+* `GET /v1/users` answers 200 for the password-grant bearer (the reference
+  account holds **two** user rows today — the second-user lane had already
+  been run by hand);
+* `PUT /v1/users/client/secret` rotates the *calling pair's* secret — the
+  new value ships in `data[0].secret` and the old one dies immediately, so
+  the env write-back is not optional, it is the recovery;
+* `POST /v1/users` creates a user (required: firstName, lastName, email,
+  enabled, locale, totp) and **Contabo itself emails them to set their own
+  password** — "You can't specify any password / secrets for the user", per
+  the spec. The wizard never sees, stores, or transmits the invitee's
+  secret. Role-scoping stays the open ledger line (the roles API is not
+  there yet); the invite lands enabled with no roles.
+* `x-request-id` (uuid4) is a **required** header on these endpoints.
+
+This is the answer to ADR 0037's "Still backlog: the panel click itself":
+not a Playwright lane at my.contabo.com, but the *API calls the panel
+button makes*, driven with credentials the human handed over once through
+the PIN gate. The first-ever credential pair still needs the human panel
+visit (chicken-and-egg: the client id/secret have no minting API); from
+pair two onward the lane owns rotation and invites.
+
+**`CLAIM_GATEWAY_EMAIL` joins `OPERATOR_ONLY_ENV_KEYS`** (with
+`WIZARD_ALERT_EMAIL` as the built-in fallback — a stack that already names
+an operator mailbox needs no second knob). It is not a credential; it is
+the PIN recipient's PII, and the box has no reason to see it — the opposite
+conclusion from `CONTABO_API_*`, which ride because the snapshot timer runs
+on the box (ADR 0037 contabo-claim addendum). The list holds what the box
+must not see, and now also what the box must not *hear about*.
+
+**Quick mode is the default; `--host` is the durable upgrade.** Quick:
+random URL, no Cloudflare account, allowlist frozen at launch, dies with
+the process. The upstream-documented limits are lane facts and are printed
+in the preflight and the receipt: several tunnels inside a minute answer
+**429 Tunnelstore** (wait 60–120 s — the wrapper's failure text says so
+before anyone reaches for the flag again), the URL **changes every
+restart**, 200 in-flight requests, no SSE. `--host` publishes on the
+operator's own Cloudflare zone (stable URL, editable allowlist via
+`cf-pin add/remove`), and needs the device-pair sign-in once per machine
+(`cf-pin login`) — the same auth shape as ADR 0029's B5 token mint.
+
+**The tool's own supply chain, stated honestly.** The vendored script is
+frozen, but at first use it downloads `cloudflared` from GitHub **latest**
+into `~/.local/bin` and, when `cf` is missing, tries
+`npm install --global cf`. For an operator-side, minute-long lane that is
+acceptable — the same posture as ADR 0029 accepting the official CF
+installer — and the preflight names both before the first request. A named
+`--host` tunnel run through `cf-pin service install` is the pinned,
+restart-stable shape when the link matters.
+
+## Consequences
+
+* `dokploy-wizard claim-gateway --env-file ./.install.env` now exists
+  (operator-side, no sudo, no box connection). `--check` verifies the vendored
+  pin and the machine's readiness without touching Cloudflare.
+* The next adapters (OpenRouter, NVIDIA developer portal, OpenCode, and the
+  ADR 0037 v2 GitHub/Codespaces sign-in) are **registrations, not
+  architecture**: one `ProviderFlow` each + a `PROVIDER_FACTORIES` line.
+  GitHub actually has device pairing — claim v2 may bypass the tunnel for
+  its GitHub half; the decision belongs to that slice.
+* A TUI button next to the tailnet claim rows is the obvious next face;
+  the gateway prints its links, so the terminal path is complete without
+  it.
+* The hub binds loopback only; the sole route to it is the tunnel. Closing
+  the lane is closing the process — nothing lingers on the box, because
+  nothing ever ran on the box.
+
+## Verification
+
+Unit: `tests/unit/test_claim_gateway.py` — pin manifest + drift, script
+resolution + override, banner-URL parsing, the 429 hint, the named-mode
+login hint, hub routing/done-page/refresh-repost/404s/secret-prefill rule,
+every Contabo branch (fresh creds → env write, rotation, invite body shape,
+both failure surfaces), the full service pass against a fake publish that
+actually POSTs over the real hub socket (env written 0600, tunnel stopped,
+receipts secret-free), timeout → pending, and the CLI surface.
+
+Live: `claim-gateway --check`, then a real publish against the reference
+env — `curl` at the link answers 30x to `*.cloudflareaccess.com` (gate
+present), and the operator's click-through completes the Contabo lane
+(rotation and invite rows are the account-side evidence).

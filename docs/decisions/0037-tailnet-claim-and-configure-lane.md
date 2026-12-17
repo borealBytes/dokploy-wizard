@@ -318,3 +318,19 @@ panel-minted set and printed the box's row without touching the file; the
 write pass pinned `CONTABO_INSTANCE_ID` (0600, region on the receipt); a
 second run answered `already pinned (and confirmed in the inventory)` —
 verify, never re-derive.
+
+## Addendum 2026-12-17 — the anonymous quick-tunnel backlog is ADR 0038
+
+The two v2 items that assumed an anonymous Cloudflare quick tunnel — the
+Contabo panel click and the GitHub/Codespaces headless sign-in — no longer
+wait on browser polish. The claim gateway (ADR 0038) publishes a local
+claim hub over the PIN gate via the vendored `cf-pin`, and the Contabo lane
+proved to be better than its own panel: the credentials ride the **public
+API** (Keycloak password grant, `PUT /v1/users/client/secret` rotation,
+`POST /v1/users` invites whose secrets Contabo emails itself). No
+Playwright at my.contabo.com is owed anymore — the human half is a form
+over the gate, the machine half is HTTP. The GitHub/Codespaces item stays
+open and should first consider GitHub's own device pairing (the tunnel may
+not be needed at all). The OpenRouter, NVIDIA developer portal, and
+OpenCode lanes named during the same design pass are `ProviderFlow`
+registrations against the shipped gateway.

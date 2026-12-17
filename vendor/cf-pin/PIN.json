@@ -1,0 +1,35 @@
+{
+  "upstream": "https://github.com/borealBytes/cf-pin",
+  "commit": "2c9db97dcb6f5c4b71cf8eea1483e5f461b279b4",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "fetched": "2026-12-17",
+  "why": "claim-gateway dependency (ADR 0038): the PIN-gated anonymous tunnel for browser-login claim lanes; vendored so the claim lane is hermetic and the tested bytes are the shipped bytes",
+  "files": {
+    "cf-pin": {
+      "upstream_path": "skills/cf-pin/scripts/cf-pin",
+      "sha256": "8357dc992d01a4dfe40eb449338391e22bc982dec871f41814536380cfe10159",
+      "git_blob": "b84c078eece72017dc3f22d96895a3426072a63d"
+    },
+    "install.sh": {
+      "upstream_path": "skills/cf-pin/scripts/install.sh",
+      "sha256": "ad370752d65bbca9dd0ffe5a2313c99e8c4482cd1b34262864cd9e021dfc4619",
+      "git_blob": "401d09fc9d48768f8b74bf02c85d74a2c2b44d21"
+    },
+    "SKILL.md": {
+      "upstream_path": "skills/cf-pin/SKILL.md",
+      "sha256": "51a8d58671efa032f3fd7d472fd11e87e4023d128013f1300e68eecb794c9f8c",
+      "git_blob": "aedccf99856cc7917eccf862374e94b476132370"
+    },
+    "references/troubleshooting.md": {
+      "upstream_path": "skills/cf-pin/references/troubleshooting.md",
+      "sha256": "6cca516ed332fa178fadfacd330625ba0d98ad1edf780617782855f7cee0bba0",
+      "git_blob": "54b58f02d1d33e2d0a7419725f5268054a95c26d"
+    },
+    "LICENSE": {
+      "upstream_path": "LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "git_blob": "d645695673349e3947e8e5ae42332d0ac3164cd7"
+    }
+  }
+}

@@ -112,7 +112,16 @@ handover. The same evening the last ADR 0037 follow-up closed as code: `contabo-
 cannot mint its own API credentials, the measured reason the lane starts after
 the panel click): one `get instances` proves the four-key set and pins
 CONTABO_INSTANCE_ID by the provider's own IP-match, user-installed cntb and no
-sudo anywhere in the pass.
+sudo anywhere in the pass. The same day the anonymous-tunnel half of the
+ADR 0037 v2 backlog landed as the claim gateway (ADR 0038): the wizard
+publishes a loopback hub through `borealBytes/cf-pin` — vendored
+checksum-pinned, not reimplemented — one PIN-gated link per provider, human
+fills the form from any browser, wizard drives the product API from there.
+Contabo wired first and measured better than its own panel: Keycloak password
+grant, `PUT /v1/users/client/secret` rotation, `POST /v1/users` invites whose
+password Contabo emails itself. The OpenRouter, NVIDIA developer portal, and
+OpenCode lanes named for the same flow are now registrations, not
+architecture.
 
 ## The pack graveyard
 

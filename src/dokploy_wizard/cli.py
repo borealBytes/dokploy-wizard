@@ -676,6 +676,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     contabo_claim_parser.set_defaults(handler=_handle_contabo_claim)
 
+    claim_gateway_parser = subparsers.add_parser(
+        "claim-gateway",
+        help=(
+            "publish the claim hub over a PIN-gated anonymous tunnel (vendored cf-pin, "
+            "ADR 0038): one link per provider, humans log in from their browser, the "
+            "wizard drives the rest headlessly and writes the env file"
+        ),
+    )
+    claim_gateway_parser.add_argument(
+        "--env-file", type=Path, required=True, help="the operator env file to read and update"
+    )
+    claim_gateway_parser.add_argument(
+        "--email",
+        action="append",
+        default=[],
+        metavar="ADDR",
+        help="address allowed through the PIN gate (repeatable); defaults to "
+        "CLAIM_GATEWAY_EMAIL, then WIZARD_ALERT_EMAIL, from the env file",
+    )
+    claim_gateway_parser.add_argument(
+        "--provider",
+        action="append",
+        default=[],
+        metavar="SLUG",
+        help="provider lane to open (repeatable); default: every wired lane (contabo)",
+    )
+    claim_gateway_parser.add_argument(
+        "--host",
+        help="named-tunnel hostname on your own Cloudflare zone (stable link); "
+        "default: anonymous quick tunnel",
+    )
+    claim_gateway_parser.add_argument(
+        "--timeout-minutes", type=float, default=30.0, help="how long to wait for the browser half"
+    )
+    claim_gateway_parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify the vendored pin and operator-machine readiness, then exit (no tunnel)",
+    )
+    claim_gateway_parser.set_defaults(handler=_handle_claim_gateway)
+
     tui_parser = subparsers.add_parser(
         "tui",
         help=(
@@ -1455,6 +1496,49 @@ def _handle_contabo_claim(args: argparse.Namespace) -> int:
         "a remote modify/upload carries the pin to the box"
     )
     return 0
+
+
+def _handle_claim_gateway(args: argparse.Namespace) -> int:
+    """ADR 0038: the PIN-gated browser-login gateway (operator-side)."""
+    from dokploy_wizard.claim_gateway import CfPinError, ClaimGatewayError
+    from dokploy_wizard.claim_gateway.service import resolve_emails, run_claim_gateway
+    from dokploy_wizard.claim_gateway.vendored import verify_vendor_manifest
+
+    values = dict(parse_env_file(args.env_file).values)
+    if args.check:
+        from dokploy_wizard.claim_gateway.vendored import tooling_notes
+
+        problems = list(verify_vendor_manifest())
+        for note in tooling_notes():
+            print(f"note: {note}")
+        if problems:
+            for problem in problems:
+                print(problem)
+            return 1
+        print("vendored cf-pin in-pin (sha256 verified); ready to publish")
+        return 0
+    emails = resolve_emails(args.email, values)
+    if not emails:
+        print(
+            "no gate addresses: pass --email or set CLAIM_GATEWAY_EMAIL "
+            "(WIZARD_ALERT_EMAIL works too) in the env file"
+        )
+        return 2
+    try:
+        receipt = run_claim_gateway(
+            env_path=args.env_file,
+            env_values=values,
+            emails=emails,
+            providers=args.provider,
+            host=args.host,
+            timeout_minutes=args.timeout_minutes,
+        )
+    except (ClaimGatewayError, CfPinError) as error:
+        print(str(error))
+        return 1
+    for line in receipt.redacted_lines():
+        print(line)
+    return 0 if all(status == "done" for status in receipt.statuses.values()) else 1
 
 
 def _handle_snapshot(args: argparse.Namespace) -> int:

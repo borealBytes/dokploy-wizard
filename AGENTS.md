@@ -75,6 +75,36 @@ only: needs the optional `[claim]` extra (`uv sync --extra claim` +
 `playwright install chromium`). The TUI's network rows carry the same lane
 as a **Claim & configure (browser)…** button.
 
+### Claim gateway (PIN-gated links, ADR 0038)
+
+```bash
+./bin/dokploy-wizard claim-gateway --env-file ./.install.env --check   # readiness, no tunnel
+./bin/dokploy-wizard claim-gateway --env-file ./.install.env          # publish + wait
+```
+
+For providers whose credentials exist only behind a **browser login** (no
+device pairing): the lane starts a loopback claim hub, publishes it through
+the vendored, checksum-pinned `borealBytes/cf-pin` (`vendor/cf-pin/`,
+`PIN.json` — drift fails the suite), and prints one link per provider under
+one random `*.trycloudflare.com` URL — e.g. `…/contabo/`. The visitor
+passes Cloudflare's email + one-time-PIN gate (recipient defaults to
+`CLAIM_GATEWAY_EMAIL`, then `WIZARD_ALERT_EMAIL`; both scrubbed from the box
+bundle), fills the small form, and the wizard drives the product API
+headlessly from there (measured: Keycloak token endpoint at
+auth.contabo.com — `api.contabo.com/v1/public/token` is an nginx 404;
+secret rotation via `PUT /v1/users/client/secret` (the old secret dies on
+return); invites via `POST /v1/users` — the invitee's password never
+transits our lane, Contabo emails it). Env write-back is one atomic 0600
+pass; receipts never carry secrets. Quick tunnels are rate-limited (429 a
+few per minute), the URL changes every restart, and a fresh hostname takes
+**up to ~10 minutes to resolve at the edge** (measured — the connector and
+origin are healthy the whole time; poll, don't assume); `--host` opts into a
+named tunnel (stable URL, `cf-pin login` device pairing first).
+Operator-side: needs `cf` on PATH (and `cloudflared`, which cf-pin
+downloads on first use); the box sees nothing. Next adapters (OpenRouter,
+NVIDIA developer portal, OpenCode, GitHub/Codespaces) are `ProviderFlow`
+registrations, not architecture.
+
 ### Upgrade (drift check / gated LiteLLM pin bump)
 
 ```bash
