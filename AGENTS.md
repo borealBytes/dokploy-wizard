@@ -102,10 +102,15 @@ observed, and a new digest auto-adopts only after holding unchanged for the quie
 ./bin/dokploy-wizard-remote verify-jail --host <host> ...  # live ban proof (TEST-NET source, self-cleaning)
 ./bin/dokploy-wizard snapshot --env-file ./.install.env --status   # ADR 0034 roster + GFS prune plan
 ./bin/dokploy-wizard snapshot --env-file ./.install.env --now      # take one whole-VM snapshot
+./bin/dokploy-wizard contabo-claim --env-file ./.install.env [--check]  # ADR 0037 addendum: verify the
+    # four CONTABO_API_* values + pin CONTABO_INSTANCE_ID from the VPS_HOST IP match (operator-side)
 ```
 
 The snapshot lane needs `SNAPSHOT_PROVIDER=contabo` + the five `CONTABO_*` keys in the env file
-(panel-minted, token-scoped; see docs/deployment.md). The alert lane is opt-in via
+(panel-minted, token-scoped; see docs/deployment.md). `contabo-claim` is the operator-side
+preflight for that lane — Contabo has no credential-minting API, so the panel click stays human
+and the verb proves everything after it; unlike the Tailscale OAuth pair these credentials ride
+to the box (the snapshot timer runs there), so the pin is a plain env key the next upload carries. The alert lane is opt-in via
 `WIZARD_ALERT_EMAIL` and rides the shared-core Postfix relay. All three verbs forward through the
 remote helper.
 
