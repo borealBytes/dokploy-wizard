@@ -215,7 +215,7 @@ def test_minimal_env_uses_packs_for_enablement_and_defaults_optional_hostnames()
     assert desired_state.enable_tailscale is False
     assert desired_state.tailscale_hostname is None
     assert desired_state.hostnames["coder"] == "coder.example.test"
-    assert desired_state.hostnames["coder-wildcard"] == "*.example.test"
+    assert desired_state.hostnames["coder-wildcard"] == "*.coder.example.test"
     assert desired_state.hostnames["moodle"] == "moodle.example.test"
     assert desired_state.hostnames["dokploy"] == "dokploy.example.test"
 
@@ -478,7 +478,7 @@ def test_coder_can_be_enabled_by_packs_without_duplicate_flag() -> None:
     assert desired_state.selected_packs == ("coder",)
     assert desired_state.enabled_packs == ("coder",)
     assert desired_state.hostnames["coder"] == "coder.example.com"
-    assert desired_state.hostnames["coder-wildcard"] == "*.example.com"
+    assert desired_state.hostnames["coder-wildcard"] == "*.coder.example.com"
 
 
 def test_litellm_canonical_env_rejects_missing_local_endpoint_with_actionable_error() -> None:

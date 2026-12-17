@@ -356,15 +356,17 @@ def test_resolver_builds_root_and_wildcard_coder_hostnames() -> None:
     assert selection.enabled_packs == ("coder",)
     assert selection.hostnames == {
         "coder": "coder.example.com",
-        "coder-wildcard": "*.example.com",
+        # ADR 0029's DNS-01 lane made the nested wildcard free; the default
+        # now puts workspace app hosts under coder (open-ledger flip).
+        "coder-wildcard": "*.coder.example.com",
     }
 
 
-def test_resolver_preserves_explicit_nested_coder_wildcard_opt_in() -> None:
+def test_resolver_honours_explicit_root_coder_wildcard_opt_out() -> None:
     selection = resolve_pack_selection(
         {
             "ENABLE_CODER": "true",
-            "CODER_WILDCARD_SUBDOMAIN": "*.coder",
+            "CODER_WILDCARD_SUBDOMAIN": "*",
         },
         root_domain="example.com",
     )
@@ -372,7 +374,7 @@ def test_resolver_preserves_explicit_nested_coder_wildcard_opt_in() -> None:
     assert selection.enabled_packs == ("coder",)
     assert selection.hostnames == {
         "coder": "coder.example.com",
-        "coder-wildcard": "*.coder.example.com",
+        "coder-wildcard": "*.example.com",
     }
 
 
@@ -396,7 +398,7 @@ def test_resolver_full_pack_list_has_no_hostname_collisions() -> None:
     assert selection.enabled_packs == selection.selected_packs
     assert selection.hostnames == {
         "coder": "coder.example.com",
-        "coder-wildcard": "*.example.com",
+        "coder-wildcard": "*.coder.example.com",
         "docuseal": "docuseal.example.com",
         "filex": "filex.example.com",
         "gitea": "gitea.example.com",
@@ -489,7 +491,7 @@ def test_resolved_state_includes_coder_shared_core_allocation() -> None:
 
     assert desired_state.enabled_packs == ("coder",)
     assert desired_state.hostnames["coder"] == "coder.example.com"
-    assert desired_state.hostnames["coder-wildcard"] == "*.example.com"
+    assert desired_state.hostnames["coder-wildcard"] == "*.coder.example.com"
     assert [allocation.pack_name for allocation in desired_state.shared_core.allocations] == [
         "coder"
     ]

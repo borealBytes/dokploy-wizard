@@ -258,7 +258,13 @@ _PACK_CATALOG: tuple[PackDefinition, ...] = (
             ),
             PackHostname(
                 key="coder-wildcard",
-                default_subdomain="*",
+                # ADR 0029 made the nested wildcard free (grey A + Traefik
+                # DNS-01 via letsencrypt-dns — no Cloudflare Advanced
+                # Certificate Manager, no tunnel); the open-ledger flip lands
+                # the app hosts under coder, out of the root's wildcard.
+                # CODER_WILDCARD_SUBDOMAIN=* opts back to the old root-wide
+                # form for anyone who wants it.
+                default_subdomain="*.coder",
                 env_key="CODER_WILDCARD_SUBDOMAIN",
             ),
         ),

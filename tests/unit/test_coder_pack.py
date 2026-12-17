@@ -1353,11 +1353,11 @@ def test_reconcile_coder_creates_service_and_data() -> None:
 
     assert phase.result.outcome == "applied"
     assert phase.result.hostname == "coder.example.com"
-    assert phase.result.wildcard_hostname == "*.example.com"
+    assert phase.result.wildcard_hostname == "*.coder.example.com"
     assert phase.service_resource_id == "coder-service-1"
     assert phase.data_resource_id == "coder-data-1"
     assert phase.result.config is not None
-    assert phase.result.config.wildcard_access_url == "*.example.com"
+    assert phase.result.config.wildcard_access_url == "*.coder.example.com"
 
 
 def test_reconcile_coder_runs_application_bootstrap_before_final_health_gate_on_first_apply() -> (

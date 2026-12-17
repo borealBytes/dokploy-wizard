@@ -134,8 +134,11 @@ sudo anywhere in the pass.
   panel's local form can hide (ADR 0020). Until then local auth is doctrine:
   the door needs an anchor that is not the door.
 - **Public S3 re-exposure** — once there is an identity story.
-- **`*.coder.<root-domain>` as the app-host default** — the fee-free
-  off-tunnel TLS shipped with ADR 0029; only the default flip is left.
+- **`*.coder.<root-domain>` as the app-host default** — CLOSED 2026-12-17:
+  the fee-free off-tunnel TLS shipped with ADR 0029 and the default flipped
+  (ADR 0029 addendum) — workspace apps ride `*.coder.<root>`; the old
+  zone-wide shape stays one env key away
+  (`CODER_WILDCARD_SUBDOMAIN=*`).
 - **Whole-box backup** — the provider-snapshot lane landed and went LIVE
   2026-12-15 (ADR 0034, first snapshot taken on the reference box): whole-VM,
   same-datacenter rollback points on the box's own

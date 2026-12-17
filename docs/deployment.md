@@ -151,7 +151,10 @@ Two ways in, both first-class:
 #### What the wizard does to your zone (and when it tears down)
 
 The wizard reconciles **only its own managed set** — the A records for the
-hostnames of your enabled packs, the `*.<root>` wildcard (optional), and the
+hostnames of your enabled packs, the `*.<root>` wildcard (optional), the coder pack's
+app-host wildcard (`*.coder.<root>` — the default since ADR 0029's DNS-01 lane made it
+free; `CODER_WILDCARD_SUBDOMAIN=*` opts back to the zone-wide wildcard covering
+workspace apps directly), and the
 mail TXT trio. Everything else in the zone is foreign and stays untouched:
 
 | Zone state at install | What happens |

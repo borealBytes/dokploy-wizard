@@ -19,7 +19,7 @@ reference box ([how we prove it](docs/validation.md)).
 | Layer | What ships | Notes |
 |---|---|---|
 | Control plane | **Dokploy** | bootstrapped, admin account, API key; panel keeps its local login — the door needs an anchor that is not the door |
-| Edge | **Cloudflare DNS + Traefik TLS** | grey A per hostname, `*.<root>` wildcard, mail SPF/DMARC TXT trio; HTTP-01 per hostname + DNS-01 for workspace-app hosts |
+| Edge | **Cloudflare DNS + Traefik TLS** | grey A per hostname, `*.<root>` + `*.coder.<root>` wildcards, mail SPF/DMARC TXT trio; HTTP-01 per hostname + DNS-01 for workspace-app hosts |
 | Perimeter | **host cage** | UFW + DOCKER-USER (v4+v6 drops) + fail2ban (sshd and panel jails); system-default headers incl. HSTS 2y; full-traffic JSON access log feeding the jail, a zero-idle static traffic report, and edge-triggered mail alerts (ADR 0033); the panel's raw :3000 never answers off-box; `HOST_CAGE_DISABLE=true` is the debug hatch |
 | Host lanes | **swap + SSH key** | `/swapfile` converges to 50% of RAM (ADR 0028); root SSH becomes key-only after the first session, deploy key saved beside your env file (ADR 0030) |
 | Shared core | **Postgres, Redis, Postfix relay, LiteLLM, Casdoor** | one core, per-pack allocations; every later pack is born federated; the mail relay ships SASL-free on :587 |

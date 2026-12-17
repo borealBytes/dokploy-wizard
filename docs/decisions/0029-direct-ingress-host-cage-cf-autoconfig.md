@@ -907,3 +907,19 @@ accounts raises with that advice instead of guessing. Related measurement:
 the legacy tunnel-teardown probe (`/accounts/{id}/cfd_tunnel`) 403s to a
 zone-scoped token, which the ledger-only post-cutover world never notices.
 The hand-made lane's required key set is now the API token alone.
+
+### Addendum (2026-12-17): the open-ledger flip — workspace app hosts move to `*.coder.<root>` by default
+
+The plan of record anticipated this moment: "ACME on the wildcard coder
+surface (`*.coder.*` needs DNS-01)" — and the fix-9/fix-10 lanes shipped
+exactly that plumbing (declared SAN, `letsencrypt-dns` resolver, `Host()`
+single-star router). Once grey ingress made the nested wildcard fee-free,
+the open ledger kept only one line for it: "only the default flip is left".
+The flip is now landed: the coder pack's `coder-wildcard` hostname default
+moved from `*` to `*.coder`, so workspace apps ride
+`<app>--<ws>--<user>.coder.<root>` instead of squatting on the zone-wide
+wildcard. `CODER_WILDCARD_SUBDOMAIN=*` is the deliberate opt-out back to the
+old shape (the resolver honors either; both stay optional/degradable DNS
+specs, so a foreign record at the name lands as a noted skip, never a
+collision). The zone wildcard `*.<root>` remains a managed singleton either
+way — other hosts may count on it and opt-out boxes need it.

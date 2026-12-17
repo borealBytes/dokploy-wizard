@@ -83,9 +83,11 @@ seconds.
 
 ![Coder dashboard](../screenshots/coder/coder-dashboard.png)
 
-App tiles ride the workspace: OpenCode, Hermes, Gitea, FileX, DocuSeal —
-per-person, pre-authenticated. The template is plain Terraform; the wizard
-bakes the box topology into it at plan time.
+App tiles ride the workspace, per-person and pre-authenticated: OpenCode,
+Hermes, Gitea, FileX, DocuSeal — each at
+`<app>--<workspace>--<user>.coder.<root-domain>`, one DNS-01 wildcard cert
+covering them all (ADR 0029 addendum). The template is plain Terraform; the
+wizard bakes the box topology into it at plan time.
 
 ![Coder app tiles](../screenshots/coder/coder-tiles.png)
 
