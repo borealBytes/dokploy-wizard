@@ -1636,3 +1636,36 @@ Probe caution for future measurements: the counter survives correct logins
 during the window, and a stale "too many times" answer is the product
 behaving, not a breakage. No installer throttle lane is warranted; the
 Traefik jail (0029) and casdoor's own counter are the two layers.
+
+## Addendum 2026-12-17 (the fresh-box first flip — the weld ate its own token)
+
+The from-zero proof (ADR 0036's box, Coder's database brand new) measured
+the first-flip ordering this ADR had only ever run on a converted box:
+
+- The first coder pass renders the OIDC provider but DEFERS
+  `CODER_DISABLE_PASSWORD_AUTH` (no token document yet — the lane's own
+  gate), mints the document over the open password door, then the
+  same-pass ship-the-flag re-apply restarts Coder welded. **The welded
+  boot invalidates the just-minted document: a PAT minted from a password
+  session carries `LoginType=password`, and once password auth is off the
+  server rejects the key itself** (`401 "API key is invalid"`, measured on
+  the reference box 2026-12-17). The lane fails LOUD, as designed.
+- The prescribed heal works through the env file, no UI: flip
+  `CASDOOR_FRONT_DOOR=0`, run one pass (door opens, lane re-mints over the
+  proven-live password login — 201 measured), flip back to `1`, run again
+  (identity rows convert, the flag re-ships).
+- Control experiment pinning the cause: a PAT minted on the un-welded
+  server SURVIVES a plain `docker restart` of the coder container (200
+  after) — it is the WELDED boot that kills password-derived keys, not the
+  restart itself.
+- Receipt (same box, same day): the door-off pass re-mints the document;
+  the identity pass re-types the owner row to `oidc`; the next
+  `CASDOOR_FRONT_DOOR=1` pass ships the flag in the same pass as the
+  conversion (the ADR's own correction 21) and the document then SURVIVES
+  the welded boot — `GET /users/me` answers 200 over the stored token,
+  `CODER_DISABLE_PASSWORD_AUTH=true` and the lifetime ceiling render in
+  the container, and the wizard completes the pass green. No code change
+  was owed: the deferral gate + loud failure + env-flip heal is the
+  designed shape; what this proof adds is the fresh-box sequence pinned
+  above. A box whose first flip dies this way is one modify away from the
+  door, not one UI visit.

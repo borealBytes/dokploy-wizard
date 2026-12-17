@@ -80,9 +80,15 @@ echoed verbatim.
 
 ### 6 — Private network
 
-headscale, tailscale, none — or the honest fourth shape the reference box
-actually runs: both at once. Tailscale (either lane that needs it) reveals
-the auth-key fields; the hostname hint says why the name matters.
+The ADR 0036 row list: the radio picks a *preset* (headscale-only,
+tailscale-only, none, both — the honest fourth shape the reference box
+actually runs), the rows are the truth. Each row edits its own mode,
+hostname, tags, and key; **Claim & configure (browser)…** on a joined row
+runs the ADR 0037 claim lane in-pane — a disclosure panel first (pinned
+origins, what gets minted, where the secret lives, how to revoke), then one
+sign-in and the wizard fills the row's auth key itself, no pasting. The
+paste lane stays: type or hydrate a `TAILNET_<ID>_AUTH_KEY` and the button
+never has to be touched. The hostname hint says why the name matters.
 
 ![network](../screenshots/tui/tui-network.png)
 

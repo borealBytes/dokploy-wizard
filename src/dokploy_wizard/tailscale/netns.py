@@ -14,7 +14,9 @@ Layout for a network whose id is ``hosted``:
     script   /usr/lib/dokploy-wizard/tailnet/<id>/setup.sh
     state    /var/lib/dokploy-wizard-tailnet-<id>
     socket   /run/dokploy-wizard-tailnet-<id>/tailscaled.sock
-    addressing 169.254.<B>.0/30 — host side .1, netns side .2. ``B`` is
+    addressing 169.253.<B>.0/30 — host side .1, netns side .2. ``B`` is
+    (NOT 169.254/16: tailscaled's netmon refuses link-local-only links as
+    "network down" and defers login forever — box-measured),
     derived from the id so a list reorder never moves a node's plumbing.
 
 The control-plane toggle IS the plumbing: when a network carries the control
@@ -95,8 +97,8 @@ def net_names(
         veth_ns="ts0",
         tun=f"dw{token}",
         octet=octet,
-        host_ip=f"169.254.{octet}.1",
-        ns_ip=f"169.254.{octet}.2",
+        host_ip=f"169.253.{octet}.1",
+        ns_ip=f"169.253.{octet}.2",
         socket_path=f"{run_root}/{net_id}/tailscaled.sock",
         statedir=f"{state_root}/{net_id}",
         unit_path=f"{unit_root}/{UNIT_PREFIX}{net_id}.service",
@@ -107,6 +109,10 @@ def net_names(
 
 def render_setup_script(names: NetNames, *, dnat_ports: tuple[int, ...]) -> str:
     """Idempotent netns plumbing: re-running the script converges, never doubles."""
+    # Lanes rendered before the transit moved out of the link-local range
+    # (tailscaled ignores 169.254/16 — ADR 0036 addendum); swept away below.
+    legacy_host_ip = names.host_ip.replace("169.253.", "169.254.", 1)
+    legacy_ns_ip = names.ns_ip.replace("169.253.", "169.254.", 1)
     lines = [
         "#!/usr/bin/env bash",
         "# dokploy-wizard tailnet lane (ADR 0036) — idempotent, run by the unit.",
@@ -128,13 +134,73 @@ def render_setup_script(names: NetNames, *, dnat_ports: tuple[int, ...]) -> str:
         f"ip netns exec \"$NS\" ip addr add {names.ns_ip}/30 dev {names.veth_ns}",
         "ip netns exec \"$NS\" ip link set lo up",
         f"ip netns exec \"$NS\" ip link set {names.veth_ns} up",
-        f"ip netns exec \"$NS\" ip route replace default via {names.host_ip} dev {names.veth_ns}",
+        "ip netns exec \"$NS\" ip route replace default via {host} dev {veth_ns}".format(
+            host=names.host_ip, veth_ns=names.veth_ns
+        ),
         "sysctl -q -w net.ipv4.ip_forward=1",
+        # The lane's own FORWARD accept (noble defaults ship
+        # DEFAULT_FORWARD_POLICY="DROP", box-measured): the hosted node must
+        # reach the box's edge (headscale over its public hostname) and, for
+        # joined nets, DERP/peers on the open internet. Inbound-on-our-veth
+        # plus the conntrack reply leg — nothing else routes through here.
+        (
+            f"iptables -C FORWARD -i {names.veth_host} -j ACCEPT 2>/dev/null || "
+            f"iptables -A FORWARD -i {names.veth_host} -j ACCEPT"
+        ),
+        (
+            f"iptables -C FORWARD -o {names.veth_host} -m conntrack "
+            "--ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || "
+            f"iptables -A FORWARD -o {names.veth_host} -m conntrack "
+            "--ctstate RELATED,ESTABLISHED -j ACCEPT"
+        ),
+        # Host-side masquerade for the transit /30 (box-measured): without it
+        # the namespace speaks with a link-local source the VPS uplink never
+        # answers — DNS from inside the netns goes out unanswered, so the
+        # daemon can't even resolve its control plane, let alone reach DERP
+        # or peers on joined nets. The egress device is read from the host's
+        # own default route, not hardcoded. The legacy sweep retires the
+        # pre-169.253 (link-local) transit rules on already-provisioned lanes.
+        (
+            'MASQ_DEV=$(ip -4 route get 1.1.1.1 2>/dev/null '
+            '| sed -n "s/.* dev \\([^ ]*\\).*/\\1/p") && [ -n "$MASQ_DEV" ] '
+            f"&& {{ iptables -t nat -C POSTROUTING -s {names.host_ip}/30 "
+            f"-o \"$MASQ_DEV\" -j MASQUERADE 2>/dev/null "
+            f"|| iptables -t nat -A POSTROUTING -s {names.host_ip}/30 "
+            f"-o \"$MASQ_DEV\" -j MASQUERADE; "
+            f'for DEV in "$MASQ_DEV" {names.veth_host}; do iptables -t nat '
+            f"-D POSTROUTING -s {legacy_host_ip}/30 -o \"$DEV\" "
+            "-j MASQUERADE 2>/dev/null || true; done; } || true"
+        ),
+        # DNS for the namespace: a fresh netns inherits the host's
+        # /etc/resolv.conf, whose systemd-resolved stub lives on the HOST
+        # loopback — unreachable in here (box-measured: registration stall
+        # with an empty AuthURL). /etc/netns/<ns>/resolv.conf is mounted at
+        # netns create; an existing netns gets the bind explicitly.
+        f"mkdir -p /etc/netns/{names.netns}",
+        (
+            f"if [ -s /run/systemd/resolve/resolv.conf ]; then "
+            f"install -m 0644 /run/systemd/resolve/resolv.conf "
+            f"/etc/netns/{names.netns}/resolv.conf; else "
+            f"printf 'nameserver 1.1.1.1\\nnameserver 9.9.9.9\\n' "
+            f"> /etc/netns/{names.netns}/resolv.conf; fi"
+        ),
+        (
+            f"ip netns exec \"$NS\" cmp -s /etc/netns/{names.netns}/resolv.conf "
+            f"/etc/resolv.conf || ip netns exec \"$NS\" mount --bind "
+            f"/etc/netns/{names.netns}/resolv.conf /etc/resolv.conf"
+        ),
         (
             f"ip netns exec \"$NS\" iptables -t nat -C POSTROUTING -o {names.veth_ns} "
             f"-s {names.ns_ip}/32 -j MASQUERADE 2>/dev/null || "
             f"ip netns exec \"$NS\" iptables -t nat -A POSTROUTING -o {names.veth_ns} "
             f"-s {names.ns_ip}/32 -j MASQUERADE"
+        ),
+        # Legacy sweep (inside the netns too): retire the pre-169.253 transit
+        # rules an older render left behind, so the set converges to exactly
+        # this pass's posture instead of accumulating dead-address matches.
+        (
+            f"ip netns exec \"$NS\" iptables -t nat -D POSTROUTING -o {names.veth_ns} "
+            f"-s {legacy_ns_ip}/32 -j MASQUERADE 2>/dev/null || true"
         ),
         (
             f"ip netns exec \"$NS\" iptables -C FORWARD -i {names.tun} "
@@ -152,8 +218,23 @@ def render_setup_script(names: NetNames, *, dnat_ports: tuple[int, ...]) -> str:
             f"-p tcp --dport {port} -j DNAT --to-destination {names.host_ip}:{port} "
             "2>/dev/null; do :; done"
         )
+        lines.append(
+            f"while ip netns exec \"$NS\" iptables -t nat -D PREROUTING -i {names.tun} "
+            f"-p tcp --dport {port} -j DNAT --to-destination {legacy_host_ip}:{port} "
+            "2>/dev/null; do :; done"
+        )
     for port in sorted(dnat_ports):
         lines.append(
+            f"while ip netns exec \"$NS\" iptables -t nat -D PREROUTING -i {names.tun} "
+            f"-p tcp --dport {port} -j DNAT --to-destination {legacy_host_ip}:{port} "
+            "2>/dev/null; do :; done"
+        )
+        # -C guard: netns nat rules survive unit restarts, so a plain -A
+        # would pile a new copy of the same door on every ExecStartPre.
+        lines.append(
+            f"ip netns exec \"$NS\" iptables -t nat -C PREROUTING -i {names.tun} "
+            f"-p tcp --dport {port} -j DNAT --to-destination {names.host_ip}:{port} "
+            "2>/dev/null || "
             f"ip netns exec \"$NS\" iptables -t nat -A PREROUTING -i {names.tun} "
             f"-p tcp --dport {port} -j DNAT --to-destination {names.host_ip}:{port}"
         )
@@ -172,7 +253,7 @@ def render_unit(names: NetNames) -> str:
         f"ExecStartPre=/usr/bin/env bash {names.script_path}\n"
         f"ExecStart=/usr/bin/ip netns exec {names.netns} {TAILSCALED_BIN} "
         f"--statedir={names.statedir} --socket={names.socket_path} "
-        f"--tun-name={names.tun}\n"
+        f"--tun={names.tun}\n"
         "Restart=always\n"
         "RestartSec=2\n"
         "\n"
@@ -250,17 +331,29 @@ class ShellNetnsProvisioner:
 
         The key is stored in the state directory's key lane (0600) and read
         back on every later pass — exactly the deploy-key discipline, and the
-        reason a re-login never burns the secret.
+        reason a re-login never burns the secret. The stored key is still
+        *checked* against the server's list every pass: headscale v0.29.8
+        mints with an implicit 1 h expiry (box-measured — a stored key that
+        outlives its hour answers registration as "authkey expired"), so an
+        expired or server-lost key transparently re-mints into the same file.
         """
         if self._state_dir is None:
             raise TailscaleError(
                 f"cannot mint the join key for hosted tailnet '{net_id}': "
                 "no state directory is wired for the key lane."
             )
+        container: str | None = None
         stored = read_stored_tailnet_key(self._state_dir, net_id)
         if stored is not None:
-            return stored
-        container = find_headscale_container(self._runner, service_name=service_name)
+            container = find_headscale_container(
+                self._runner, service_name=service_name
+            )
+            if _hosted_key_alive(self._runner, container=container, key=stored):
+                return stored
+        if container is None:
+            container = find_headscale_container(
+                self._runner, service_name=service_name
+            )
         key = headscale_preauth_key(
             runner=self._runner, container=container, user_login=user_login
         )
@@ -311,6 +404,11 @@ class ShellNetnsProvisioner:
             TAILSCALE_BIN,
             f"--socket={names.socket_path}",
             "up",
+            # Fail loudly instead of hanging the whole pass: an unreachable
+            # control plane (or a silent one) makes `up` block forever —
+            # box-measured, 80+ minutes behind a DROPped FORWARD chain with
+            # an empty AuthURL.
+            "--timeout=120s",
             f"--hostname={hostname}",
             f"--auth-key={auth_key}",
         ]
@@ -425,21 +523,22 @@ def headscale_preauth_key(
     container: str,
     user_login: str,
     reusable: bool = True,
+    expiration: str = "87600h",
 ) -> str:
     """Mint a headscale preauth key through the server's own CLI (ADR 0027).
 
     The user is created first when missing (headscale has no implicit users);
     the key is reusable so a re-login never consumes the stored secret.
+    ``--user`` takes the user's NUMERIC id at the v0.29.8 pin (box-measured:
+    a login name answers strconv.ParseUint — the name-accepting behaviour is
+    a newer CLI), so the login is resolved through ``users list`` first.
+    ``--expiration`` is NOT optional at this pin (box-measured): the CLI
+    applies an implicit 1 h hour to a created key, so the lane mints 10 years
+    — a stored-but-expired key would otherwise fail the next re-auth, and
+    ``ensure_hosted_key`` re-mints when the liveness check sees the hour gone.
     """
-    listed = runner(
-        ["docker", "exec", container, "headscale", "users", "list", "--format", "json"]
-    )
-    exists = listed.returncode == 0 and user_login in listed.stdout
-    if listed.returncode != 0:
-        # Older/newer CLI format flags: fall back to the default table.
-        listed = runner(["docker", "exec", container, "headscale", "users", "list"])
-        exists = listed.returncode == 0 and user_login in listed.stdout
-    if not exists:
+    user_id = _headscale_user_id(runner, container=container, user_login=user_login)
+    if user_id is None:
         created = runner(
             ["docker", "exec", container, "headscale", "users", "create", user_login]
         )
@@ -447,14 +546,31 @@ def headscale_preauth_key(
             detail = created.stderr.strip()
             msg = f"headscale user '{user_login}' could not be created"
             raise TailscaleError(f"{msg}: {detail}" if detail else msg)
+        user_id = _headscale_user_id(runner, container=container, user_login=user_login)
+    if user_id is None:
+        raise TailscaleError(
+            f"headscale user '{user_login}' exists but its numeric id was not "
+            "readable from `users list`."
+        )
     create = [
         "docker", "exec", container, "headscale", "preauthkeys", "create",
-        "--user", user_login,
+        "--user", str(user_id),
     ]
     if reusable:
         create.append("--reusable")
-    result = runner(create + ["--format", "json"])
-    key = _parse_preauth_json(result.stdout) if result.returncode == 0 else None
+    if expiration:
+        create.extend(["--expiration", expiration])
+    # measured at the v0.29.8 pin: structured output is `-o json` (the
+    # older `--format json` answers "unknown flag"), and the payload carries
+    # the secret under lowercase "key". Both flag shapes are attempted, then
+    # the default table, oldest CLIs first-class.
+    key = None
+    for structured in (["-o", "json"], ["--format", "json"]):
+        result = runner(create + structured)
+        if result.returncode == 0:
+            key = _parse_preauth_json(result.stdout)
+            if key is not None:
+                break
     if key is None:
         result = runner(create)
         if result.returncode != 0:
@@ -465,6 +581,56 @@ def headscale_preauth_key(
     if key is None:
         raise TailscaleError("headscale preauth key output could not be parsed.")
     return key
+
+
+def _headscale_user_id(
+    runner: CommandRunner, *, container: str, user_login: str
+) -> int | None:
+    """Numeric id of ``user_login`` from ``users list`` (json, table fallback).
+
+    ``preauthkeys create --user`` parses as uint at the v0.29.8 pin (login
+    names answer strconv.ParseUint), so the lane resolves login -> id here.
+    """
+    import json
+    for flags in (["-o", "json"], ["--format", "json"]):
+        listed = runner(
+            ["docker", "exec", container, "headscale", "users", "list", *flags]
+        )
+        if listed.returncode != 0:
+            continue
+        try:
+            rows = json.loads(listed.stdout or "[]")
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and (
+                    row.get("name") or row.get("Name")
+                ) == user_login:
+                    raw_id = row.get("id")
+                    if raw_id is None:
+                        return None
+                    try:
+                        return int(str(raw_id))
+                    except ValueError:
+                        return None
+            return None  # structured answer received; the user is absent
+    # No structured output on this CLI: fall back to the default table
+    # (measured: pipe-separated columns behind ANSI colour codes; the login
+    # sits under the legacy "Username" header — match any exact cell).
+    listed = runner(["docker", "exec", container, "headscale", "users", "list"])
+    if listed.returncode != 0:
+        return None
+    import re
+
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", listed.stdout).splitlines():
+        cells = [cell.strip() for cell in line.split("|")]
+        if user_login in cells and len(cells) >= 2:
+            try:
+                return int(cells[0])
+            except ValueError:
+                continue
+    return None
 
 
 def find_headscale_container(runner: CommandRunner, *, service_name: str) -> str:
@@ -503,6 +669,48 @@ def read_stored_tailnet_key(state_dir: Path, net_id: str) -> str | None:
     return value or None
 
 
+def _hosted_key_alive(
+    runner: CommandRunner, *, container: str, key: str
+) -> bool:
+    """Whether the stored preauth key is still usable on the headscale server.
+
+    Box-measured at the v0.29.8 pin: ``preauthkeys list -o json`` masks the
+    secret (``hskey-auth-<prefix>-***``) but carries the absolute expiry as
+    ``{"seconds": <unix>}`` — enough to answer alive/expired without ever
+    reading a secret back out of the server. Anything the lane cannot prove
+    dead is trusted (a CLI that answers nothing readable must not cause a
+    key re-mint storm).
+    """
+    result = runner(
+        ["docker", "exec", container, "headscale", "preauthkeys", "list", "-o", "json"]
+    )
+    if result.returncode != 0:
+        return True
+    import json
+    import time
+
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        return True
+    if not isinstance(payload, list):
+        return True
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        listed = str(item.get("key", ""))
+        if listed == key or (
+            listed.endswith("-***") and key.startswith(listed[:-3])
+        ):
+            expiry = item.get("expiration")
+            if isinstance(expiry, dict) and isinstance(
+                expiry.get("seconds"), (int, float)
+            ):
+                return float(expiry["seconds"]) > time.time() + 300  # 5 min margin
+            return True
+    return False
+
+
 def _parse_preauth_json(raw: str) -> str | None:
     import json
 
@@ -512,7 +720,7 @@ def _parse_preauth_json(raw: str) -> str | None:
         return None
     for item in payload if isinstance(payload, list) else [payload]:
         if isinstance(item, dict):
-            secret = item.get("Secret") or item.get("secret") or item.get("Key")
+            secret = item.get("Secret") or item.get("secret") or item.get("Key") or item.get("key")
             if isinstance(secret, str) and secret.strip():
                 return secret.strip()
     return None

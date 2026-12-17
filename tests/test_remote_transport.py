@@ -10,8 +10,14 @@ import pytest
 
 
 class FakeTransport:
-    def __init__(self, *, failures: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        failures: dict[str, str] | None = None,
+        record_upload_text: list[str] | None = None,
+    ) -> None:
         self.failures = failures or {}
+        self.record_upload_text = record_upload_text
         self.created_directories: list[str] = []
         self.uploads: list[tuple[str, str]] = []
         self.chmod_calls: list[tuple[str, int]] = []
@@ -23,6 +29,10 @@ class FakeTransport:
 
     def upload(self, local_path: Path, remote_path: str) -> None:
         self.uploads.append((str(local_path), remote_path))
+        if self.record_upload_text is not None:
+            # snapshot NOW: scrubbed env copies are temp files and vanish
+            # the moment upload_bundle returns.
+            self.record_upload_text.append(local_path.read_text(encoding="utf-8", errors="replace"))
 
     def chmod(self, remote_path: str, mode: int) -> None:
         self.chmod_calls.append((remote_path, mode))
@@ -75,8 +85,12 @@ def install_env_file(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def make_fake_transport() -> Any:
-    def _make(*, failures: dict[str, str] | None = None) -> FakeTransport:
-        return FakeTransport(failures=failures)
+    def _make(
+        *,
+        failures: dict[str, str] | None = None,
+        record_upload_text: list[str] | None = None,
+    ) -> FakeTransport:
+        return FakeTransport(failures=failures, record_upload_text=record_upload_text)
 
     return _make
 
@@ -117,6 +131,39 @@ def test_upload_records_remote_path_and_env_chmod(
         (str(repo_archive), "/root/dokploy-wizard/repo.tar.gz"),
         (str(install_env_file), "/root/dokploy-wizard/.install.env"),
     ]
+    assert transport.chmod_calls == [("/root/dokploy-wizard/.install.env", 0o600)]
+
+
+def test_upload_bundle_scrubs_operator_only_keys(
+    remote_transport_subject: ModuleType,
+    make_fake_transport: Any,
+    repo_archive: Path,
+    install_env_file: Path,
+) -> None:
+    # ADR 0037: the OAuth pair is operator-only. The box must receive the
+    # env file WITHOUT those lines, and the scrub copy must not survive the
+    # upload (no stray 0600 files in /tmp).
+    install_env_file.write_text(
+        "VPS_HOST=box.example\n"
+        "TAILSCALE_OAUTH_CLIENT_ID=kid\n"
+        "TAILSCALE_OAUTH_CLIENT_SECRET=tskey-client-kid-secret\n"
+        "PACKS=dokploy\n",
+        encoding="utf-8",
+    )
+    seen: list[str] = []
+    transport = make_fake_transport(record_upload_text=seen)
+    session = _build_session(remote_transport_subject, transport=transport)
+
+    session.upload_bundle(
+        repo_archive=repo_archive,
+        install_env_file=install_env_file,
+        redact_env_keys=["TAILSCALE_OAUTH_CLIENT_ID", "TAILSCALE_OAUTH_CLIENT_SECRET"],
+    )
+
+    assert len(seen) == 2  # archive then env — and only ONE temp copy
+    env_payload = seen[1]
+    assert "TAILSCALE_OAUTH" not in env_payload
+    assert "VPS_HOST=box.example" in env_payload and "PACKS=dokploy" in env_payload
     assert transport.chmod_calls == [("/root/dokploy-wizard/.install.env", 0o600)]
 
 

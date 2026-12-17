@@ -46,6 +46,64 @@ class FakeRunner:
         return CommandResult(returncode=0, stdout="", stderr="")
 
 
+def test_find_node_by_name_ignores_offline_cached_self() -> None:
+    # Box-measured 2026-12-16 (from-zero rerun): after an uninstall logout —
+    # and after the tailnet-side device rows were deleted out from under it —
+    # `tailscale status --json` still answered NeedsLogin with the OLD Self
+    # hostname. The adoption guard must not read that daemon residue as an
+    # unowned live node, or the re-registration can never claim the name.
+    raw_env = _tailscale_raw_env()
+    runner = FakeRunner()
+    stale = (
+        '{"BackendState":"NeedsLogin","HaveNodeKey":true,'
+        '"Self":{"HostName":"wizard-admin","Online":false}}'
+    )
+
+    def needs_login(command: list[str]) -> CommandResult:
+        if command[:3] == ["tailscale", "status", "--json"] and not runner.up_applied:
+            return CommandResult(returncode=0, stdout=stale, stderr="")
+        return runner(command)
+
+    backend = ShellTailscaleBackend(raw_env, runner=needs_login)
+    assert backend.find_node_by_name("wizard-admin") is None
+
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=raw_env,
+        desired_state=_tailscale_desired_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+    )
+    assert phase.result.outcome == "applied"
+    assert any(command[:2] == ["tailscale", "up"] for command in runner.commands)
+
+
+def test_online_unowned_self_is_adopted_not_refused() -> None:
+    # Box-measured 2026-12-16 (from-zero): a pass that ran the host-lane
+    # `tailscale up` and then died later in the same phase (the hosted-lane
+    # mint) left a RUNNING daemon answering as the desired hostname while the
+    # ownership ledger carried no tailscale row at all. The old guard refused
+    # the box's own join forever; the re-claim posture re-authorizes the same
+    # identity with the wizard's reusable key and re-lands the ledger row.
+    raw_env = _tailscale_raw_env()
+    runner = FakeRunner(up_applied=True)  # daemon already answers, online
+    backend = ShellTailscaleBackend(raw_env, runner=runner)
+
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=raw_env,
+        desired_state=_tailscale_desired_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=backend,
+    )
+    assert phase.result.outcome == "applied"
+    assert any("adopted" in note for note in phase.result.notes)
+    # apply()'s healthy short-circuit means the live join needs no `up` at
+    # all — the key stays unspent; re-auth happens only when the node drifts.
+    assert not any(command[:2] == ["tailscale", "up"] for command in runner.commands)
+    assert phase.node_resource_id == "wizard-admin"  # ledger row rewritten
+
+
 def _tailscale_raw_env(**overrides: str) -> RawEnvInput:
     values = {
         "STACK_NAME": "wizard-stack",

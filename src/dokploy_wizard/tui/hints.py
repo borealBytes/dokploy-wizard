@@ -58,10 +58,12 @@ HINTS: dict[str, str] = {
     "tailnet_id": "lowercase name for this network (used in env keys and the key "
     "file name: tailnet-keys/<id>.key). The FIRST joined network owns the host "
     "daemon; every other network gets its own namespace node.",
-    "tailnet_auth_key": "SaaS: console.tailscale.com/admin → Keys → generate (a "
+    "tailnet_auth_key": "paste lane: console.tailscale.com/admin → Keys → generate (a "
     "REUSABLE key lets the wizard re-login unattended — one-shot keys log the "
-    "node out on every re-auth, measured). Hosted rows mint their own preauth "
-    "key on apply and save it to the key lane, 0600, like the deploy key.",
+    "node out on every re-auth, measured) — or press Claim & configure below "
+    "and sign in once: the wizard mints its own credential and fills this "
+    "field (ADR 0037). Hosted rows mint their own preauth key on apply and "
+    "save it to the key lane, 0600, like the deploy key.",
     "tailnet_control_plane": "on = SSH :22, the Dokploy panel :3000, and the report "
     ":8124 answer on this network. At least one network must be on or the box "
     "locks its operator out; more than one may be on.",

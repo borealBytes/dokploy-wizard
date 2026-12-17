@@ -96,6 +96,15 @@ class ShellTailscaleBackend:
             raise
         if status is None:
             return None
+        if not status.online:
+            # A NeedsLogin/Stopped daemon keeps a CACHED Self — measured
+            # 2026-12-16 on the from-zero box: after uninstall logout (and a
+            # tailnet-side device delete) `tailscale status --json` still
+            # answered BackendState NeedsLogin with the old Self hostname.
+            # That residue is not an adoptable node; refusing here turned the
+            # ghost-swept re-registration into a deadlock. Offline self is
+            # exactly what the re-claim lane re-authenticates.
+            return None
         return TailscaleManagedResource(
             action="reuse_existing",
             resource_id=resource_name,
@@ -125,6 +134,10 @@ class ShellTailscaleBackend:
         command = [
             "tailscale",
             "up",
+            # Fail loudly instead of hanging the whole pass: an unreachable
+            # control plane makes `up` block indefinitely (box-measured — the
+            # hosted join sat 80+ minutes behind a DROPped FORWARD chain).
+            "--timeout=120s",
             f"--auth-key={auth_key}",
             f"--hostname={resource_name}",
         ]
@@ -551,8 +564,23 @@ def _reconcile_host_daemon(
             node_resource_id=applied.resource_id,
         )
     collision = backend.find_node_by_name(hostname)
+    adopt_notes: tuple[str, ...] = ()
     if collision is not None:
-        raise TailscaleError(f"Refusing to adopt existing unowned Tailscale node '{hostname}'.")
+        # ADR 0036 addendum (2026-12-16, from-zero box): a ledger row can be
+        # lost between the phase's `tailscale up` and its checkpoint (the pass
+        # died in the hosted-lane mint AFTER the host join landed). The name
+        # the old guard refused is THIS box's own daemon self — an online self
+        # is exactly what the re-claim lane re-authenticates — so the
+        # collision falls through to apply: the wizard's reusable key
+        # re-authorizes the same identity in place and the row re-lands. A
+        # daemon answering a foreign tailnet still fails loudly at up time,
+        # and an offline cached Self never reaches here (find_node_by_name
+        # requires online).
+        adopt_notes = (
+            "Existing Tailscale join with a lost ledger row adopted: the node is this "
+            "box's own online daemon self; re-authorized with the wizard's reusable key "
+            "and re-ledgered (ADR 0036 crash-residue lane).",
+        )
     if dry_run:
         planned_id = f"planned:{hostname}"
         return TailscalePhase(
@@ -569,7 +597,8 @@ def _reconcile_host_daemon(
                 tags=net.tags,
                 subnet_routes=net.subnet_routes,
                 status=None,
-                notes=("Tailscale would be installed if needed and enrolled with tailscale up.",),
+                notes=adopt_notes
+                or ("Tailscale would be installed if needed and enrolled with tailscale up.",),
             ),
             node_resource_id=None,
         )
@@ -597,7 +626,10 @@ def _reconcile_host_daemon(
             tags=net.tags,
             subnet_routes=net.subnet_routes,
             status=status,
-            notes=("Tailscale host access is configured and verified.",),
+            notes=adopt_notes
+            + (
+                "Tailscale host access is configured and verified.",
+            ),
         ),
         node_resource_id=applied.resource_id,
     )

@@ -57,6 +57,24 @@ this command every 5 minutes, so new Coder users get working accounts without
 any wizard pass. `dokploy-wizard-remote sync-identities` forwards the same run
 with a fresh bundle upload.
 
+### Tailnet claim (sign in once, ADR 0037)
+
+```bash
+./bin/dokploy-wizard tailscale-claim --env-file ./.install.env            # mint: browser sign-in
+./bin/dokploy-wizard tailscale-claim --env-file ./.install.env --check    # verify/repair, no browser
+```
+
+The claim lane opens Tailscale's own sign-in page in a wizard-owned browser
+(pinned origins, disclosure first) and mints the wizard's least-privilege
+OAuth client, repairs the policy tags, sweeps stale device rows, and writes
+`TAILSCALE_OAUTH_CLIENT_ID/SECRET` (plus an optional `--rotate-auth-key`
+reusable 90d key) into the env file (0600, atomic). The pair is
+`OPERATOR_ONLY_ENV_KEYS`: scrubbed from every remote upload, stripped from
+state, invisible to the plan diff — the box never sees it. Operator-side
+only: needs the optional `[claim]` extra (`uv sync --extra claim` +
+`playwright install chromium`). The TUI's network rows carry the same lane
+as a **Claim & configure (browser)…** button.
+
 ### Upgrade (drift check / gated LiteLLM pin bump)
 
 ```bash
@@ -142,7 +160,11 @@ ssh $SSHOPTS root@<host> '<many commands>'   # first call opens the master; all 
   ORIGINAL reusable auth key and every non-default flag restated (or
   `--reset`); a spent single-use key logs the node out mid-session
   (measured 2026-12-16 — the node went NeedsLogin and the tailnet lane died
-  under us). Tag a node once at registration via `TAILSCALE_TAGS` + a
+  under us). On a hosted (headscale) net the key needs an explicit
+  `--expiration` at mint — headscale v0.29.8 defaults to 1 h and the
+  re-auth dies on `authkey expired` hours later (measured 2026-12-17, ADR
+  0036 addendum; the wizard's key lane mints 10 years and self-heals).
+- Tag a node once at registration via `TAILSCALE_TAGS` + a
   reusable key; never improvise tag changes over a live link.
 - Close deliberately with `ssh -O exit` when a lane's work is done.
 

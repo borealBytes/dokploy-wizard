@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TextIO
 
 from dokploy_wizard.host_ssh import HostSshError, public_key_fingerprint
+from dokploy_wizard.operator_keys import OPERATOR_ONLY_ENV_KEYS
 from dokploy_wizard.packs.catalog import iter_pack_catalog
 from dokploy_wizard.remote_transport import (
     ParamikoRemoteTransport,
@@ -930,7 +931,11 @@ def _upload_remote_bundle(
             "uploading repo archive and install env file "
             f"to {session.remote_root} (env contents redacted)"
         )
-        session.upload_bundle(repo_archive=archive_path, install_env_file=args.env_file)
+        session.upload_bundle(
+            repo_archive=archive_path,
+            install_env_file=args.env_file,
+            redact_env_keys=sorted(OPERATOR_ONLY_ENV_KEYS),
+        )
     elapsed = time.monotonic() - started
     reporter.progress(f"uploaded remote bundle ({elapsed:.1f}s)")
 

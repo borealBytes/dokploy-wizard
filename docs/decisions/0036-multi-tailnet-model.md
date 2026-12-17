@@ -135,11 +135,15 @@ the radio reseeds rows and carries typed credentials across.
   `<env-stem>.collect/` beside the env file. `install` and `proof` run it
   best-effort at the end of a successful pass; a failed collect is a
   progress line, never a red pass.
-- ⏳ Box proof mid-pass (first attempt 2026-12-16, addendum below): the
-  headscale server and the networking lane are LIVE on the reference box;
-  the namespace lane waits on a rerun after operator console work (delete
-  the stale duplicate device rows, add the device tag to the ACL, mint a
-  REUSABLE key).
+- ✅ Box proof (2026-12-16, same-day third pass): the switch-over env
+   (`TAILNETS=tailscale,hosted`) converges end to end — the tailscale phase
+   FINISHED live on the reference box, the host node registered to the SaaS
+   tailnet with `tag:dokploy`, and the hosted node rides its own namespace
+   daemon (`openmerge-me-hosted`, `100.64.0.x`, online in the box's own
+   headscale). The lane needed the three stacked netns fixes and the two
+   headscale/tailscale pin findings in the addenda below; the console
+   cleanup (ghost rows, ACL tag, reusable key) landed via the ADR 0037
+   claim lane, which retired the hand-minted client in the same sitting.
 
 ## Verification checklist
 
@@ -163,10 +167,11 @@ the radio reseeds rows and carries typed credentials across.
   (`test_host_lane_drift_*`). `collect-state`: command shape, sidecar
   default, and a full pull-back round-trip incl. the 0600 key member —
   `tests/test_remote_cli.py` / `tests/test_remote_transport.py`.
-- Box (mid-pass, same ledger as the 0035 from-zero proof): flip the reference
-  box env onto the join + `hosted` list, run `modify`, and verify the
-  netns unit, the preauth key file, the DNAT/ufw posture per toggle, and the
-  tailscale0 reuse guard (no re-enrollment of the existing node).
+- Box (proved 2026-12-16): reference box env flipped to the list model,
+  `modify` converged the netns unit, the key lane file, the DNAT/ufw posture
+  per toggle, and the tailscale0 reuse guard (the existing host node rode
+  the lane untouched, no re-enrollment). The hosted join's path there is the
+  three-plus-two findings in the addenda below.
 
 ## Addendum — 2026-12-16 (box proof, first pass: the drift lane and the pull-back)
 
@@ -210,3 +215,148 @@ posture.
 This ADR lands with the engine + TUI + docs commit (ADR 0031/0036
 doctrine: behavior change and its record in one pass); the drift lane and
 `collect-state` land with the addendum commit.
+
+## Addendum 2026-12-16 (from-zero, second attempt — the guard was lying locally)
+
+The console-cleanup list above is done (all three `openmerge*` device rows
+removed, `tagOwners["tag:dokploy"]` added to the policy, OAuth pair in the
+env file), and two corrections this pass earned the right to overwrite
+earlier reads:
+
+- **The env auth key was never spent.** The refusal that started the ghost
+  chase was tags-only (`requested tags [tag:dokploy] are invalid or not
+  permitted`) — the key itself is reusable-valid (proven by the passes that
+  did register). "Spent key" was a wrong read of the first incident; the
+  reusable requirement stands (it is what makes the re-claim lane work), but
+  the key here was fine all along.
+- **The daemon's cached `Self` is what the adoption guard actually saw.**
+  After the tailnet rows were deleted, the next pass STILL died on
+  `Refusing to adopt existing unowned Tailscale node 'openmerge'` — because
+  a NeedsLogin `tailscaled` keeps answering `tailscale status --json` with
+  the OLD `Self.HostName` (box-measured: `BackendState: NeedsLogin`, `Self`
+  still `openmerge`, NodeID of a row that no longer exists). The ghost was
+  local, not remote. `find_node_by_name` now requires an ONLINE self — an
+  offline cached Self is exactly what the re-claim lane re-authenticates
+  (regression: `test_find_node_by_name_ignores_offline_cached_self`).
+- **Device deletion lives on the cookie lane now.** The v2
+  `/devices/{id}` family (numeric, nodeId, FQDN, IP) is 404 on this control
+  plane; the console's own `DELETE /admin/api/public/device/<numericId>`
+  (cookie, in-page fetch) took all three rows with 200s. The ghost sweep is
+  therefore a step of the ADR 0037 claim moment, not of the bearer lane —
+  measured contracts and the full list are there, not duplicated here.
+- **Operator-only scrub is box-proven**: the re-uploaded `.install.env` on
+  the box carries zero `TAILSCALE_OAUTH*` lines at mode 600 while the
+  wizard still plans the tailscale row off the auth key (ADR 0037).
+
+## Addendum 2026-12-16 (hosted-net mint, headscale v0.29.8 CLI)
+
+The next pass cleared the adoption guard and died one step later, on the
+HOSTED net's own mint — three CLI-shape facts at the pin, all box-measured
+against the live container:
+
+- `preauthkeys create --user` **parses as uint**: passing the login answers
+  `strconv.ParseUint: parsing "openmerge-me-node": invalid syntax`. The lane
+  now resolves login → numeric id through `users list` first (the name-
+  accepting behaviour is a newer CLI; the fix rides both eras).
+- Structured output is **`-o json`**; `--format json` answers
+  `unknown flag` at this pin (it is the older flag shape — the lane tries
+  both, then the table).
+- The table is pipe-separated **behind ANSI colour codes**, and the login
+  sits under the legacy `Username` header with `Name` empty — the fallback
+  matcher strips ANSI and takes the row containing the exact cell, id from
+  column zero. The `-o json` payload puts the login under `name` and the
+  preauth secret under lowercase `key` (both parsed now).
+
+## Addendum 2026-12-16 (crash-residue adoption — the guard refused the box its OWN join)
+
+The next two passes died on `Refusing to adopt existing unowned Tailscale
+node 'openmerge'` with the tailnet GHOST-FREE and the daemon HEALTHY.
+Box state explained it: the earlier pass had run the host-lane `tailscale
+up` (registration landed: Running, online, `tag:dokploy`) and then died in
+the same phase at the hosted-lane mint — before the phase checkpoint wrote
+the ledger row. The re-run therefore saw an online name-collision with no
+owned row and the guard, designed for foreign joins, refused forever.
+
+- The collision branch now falls through to apply instead of raising: the
+  collision can only be THIS box's own daemon (the backend resolves status
+  from the local daemon Self), an online self is exactly what the re-claim
+  lane re-authorizes, and apply's healthy short-circuit costs the pass no
+  `up` and no key spend at all. The receipt carries an adoption note and
+  the ledger row re-lands. (Regression:
+  `test_online_unowned_self_is_adopted_not_refused`.)
+- A foreign-tailnet join still fails where it always did — at `up`/key
+  time, loudly — and the uninstall comment in the destroy-data lane was
+  corrected: the logout there is tailnet hygiene (destroyed rows must not
+  leave claimed devices), not a refusal workaround.
+
+## Addendum 2026-12-16 (the namespace unit's flag — a test that pinned the bug)
+
+The hosted lane's unit came up `activating (auto-restart)` forever: the
+template wrote `--tun-name=dw…`, and tailscaled 1.106's flag is **`--tun`**
+(its usage dump, captured from the unit's journal, lists `-tun string` and
+no `--tun-name`), so the daemon exited `2/INVALIDARGUMENT` in a loop and
+`tailscale up` for the hosted net found no socket. The render test had been
+asserting the wrong flag verbatim — a unit-test pinning its own bug — so
+the fix and the corrected assertion land together, with the journal quote
+as the witness.
+
+## Addendum 2026-12-16 (the hosted join's silence — three layered netns kills)
+
+The namespace lane was healthy (daemon up, tun attached) but the hosted
+`tailscale up` blocked forever and the node sat at `NeedsLogin` with an
+**empty AuthURL** — silent, not refused. Three stacked causes, each hidden
+behind the previous, all box-measured on the reference box:
+
+- **The host's FORWARD chain drops the lane.** Ubuntu noble ships
+  `DEFAULT_FORWARD_POLICY="DROP"` and ufw enforces it. Traffic from the
+  namespace traverses FORWARD, not INPUT — so the ufw 443 ALLOW lines never
+  apply to it however many are added. `iptables -L FORWARD` counted
+  exactly the namespace's SYNs against the DROP policy. The setup script
+  now owns an idempotent per-lane pair: ACCEPT on `-i <veth_host>` plus the
+  conntrack reply leg on `-o <veth_host>`.
+- **A netns has no usable DNS.** The netns inherits the host's
+  `/etc/resolv.conf`, whose systemd-resolved stub points at the HOST
+  loopback (127.0.0.53) — unreachable from inside a fresh namespace. The
+  script now provisions `/etc/netns/<ns>/resolv.conf` (from
+  `/run/systemd/resolve/resolv.conf`, the real upstream list, falling back
+  to 1.1.1.1/9.9.9.9) and bind-mounts it into an already-existing netns
+  behind a `cmp -s` guard, so re-runs converge without piling up mounts.
+- **Nothing answers a link-local source.** The netns spoke to upstream DNS
+  with its `169.254.x.2` transit address, unmasqueraded — the VPS uplink
+  never replies to a link-local source, so resolution went out and died
+  back (a UDP `nc -zuv` happily reports a send even when the world ignores
+  it). The setup script now adds host-side
+  `POSTROUTING -s <transit>/30 -o <default-dev> -j MASQUERADE` — the egress
+  device read from the host's own route, not hardcoded. Receipt after all
+  three landed: `curl` from inside the netns answers `404` on the box's own
+  edge (headscale's `/machine` GET shape) and `301` on the open internet —
+  the exact pre-state was `000` on both.
+- **Hygiene: `tailscale up` gains `--timeout=120s` in both lanes.** The
+  flag exists at the 1.106 pin (box-measured). Without it an unreachable
+  control plane hangs a pass for 80+ minutes on a silent wait; with it the
+  pass fails loudly at two minutes and the phase's own error names the net.
+- **tailscaled refuses link-local transit by design.** With masquerade and
+  FORWARD solved, netcheck from the netns still answered `UDP: false,
+  IPv4: (no addr found)` while DERPs measured 4 ms — the daemon's netmon
+  drops interfaces whose only address is `169.254/16` (RFC 3927 link-local)
+  and defers login forever under a `network-status: the network is down`
+  health flag. The transit /30 moved a byte over: **`169.253.<B>.0/30`**
+  (IANA legacy-use, effectively unassigned), with the setup script sweeping
+  the legacy `169.254` masq/DNAT rules out of both the host and the netns
+  so already-provisioned lanes renumber in place.
+- **headscale v0.29.8 mints preauth keys with an implicit `--expiration
+  1h`** (box-measured: both early keys' `expiration` fields are their
+  `created_at + 3600 s`). "Mint once, reuse forever" was quietly false: a
+  re-auth hours later died as `authkey expired` even though the key read as
+  reusable. The lane now mints with an explicit `--expiration 87600h` (10
+  years) AND probes the stored key against `preauthkeys list -o json` every
+  pass — the server masks the secret (`hskey-auth-<prefix>-***`) but
+  carries the absolute expiry, which is exactly enough to answer
+  alive/expired without ever reading a secret back. An expired or
+  server-lost key transparently re-mints into the same 0600 file lane.
+  (Regressions: `test_ensure_hosted_key_remints_when_the_stored_key_expired`,
+  `test_ensure_hosted_key_keeps_a_live_stored_key`.)
+- **DNAT adds gained a `-C` guard**: netns nat rules survive unit restarts,
+  so the old plain `-A` piled one more copy of every public-port door on
+  every `ExecStartPre`. (The management-port while-delete loops were already
+  idempotent; the adds were not.)

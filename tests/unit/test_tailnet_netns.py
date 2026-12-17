@@ -48,10 +48,11 @@ def test_net_names_are_deterministic_and_disjoint() -> None:
     assert a.veth_ns == "ts0"
     assert a.veth_host == f"v-{a.token}h" and len(a.token) == 6
     assert a.tun == f"dw{a.token}"
-    # 169.254.<B>.0/30: B divisible by 4, inside 4..248, host .1 / node .2.
+    # 169.253.<B>.0/30 (not link-local — tailscaled ignores 169.254/16
+    # links): B divisible by 4, inside 4..248, host .1 / node .2.
     octet = a.octet
     assert octet % 4 == 0 and 4 <= octet <= 248
-    assert (a.host_ip, a.ns_ip) == (f"169.254.{octet}.1", f"169.254.{octet}.2")
+    assert (a.host_ip, a.ns_ip) == (f"169.253.{octet}.1", f"169.253.{octet}.2")
     # A list reorder never moves plumbing: names derive from the id alone.
     assert b.netns == "dw-work" and a.octet != b.octet
 
@@ -90,6 +91,18 @@ def test_setup_script_deletes_then_adds_so_toggle_off_converges() -> None:
     # Always-on plumbing: netns, veth, MASQUERADE, forwarding, default route.
     for needle in ("ip netns add", "type veth", "MASQUERADE", "ip route replace default"):
         assert needle in off
+    # Box-measured survival lines (ADR 0036 addenda): a host with a DROP
+    # FORWARD policy needs the lane's own accepts; a netns with no DNS needs
+    # its own resolv.conf; and internet-transit traffic from the /30 needs
+    # host-side masquerade or the uplink silently never answers.
+    for needle in (
+        f"iptables -A FORWARD -i {names.veth_host} -j ACCEPT",
+        f"iptables -A FORWARD -o {names.veth_host} -m conntrack",
+        f"/etc/netns/{names.netns}/resolv.conf",
+        "mount --bind",
+        "MASQ_DEV",
+    ):
+        assert needle in off
 
 
 def test_render_unit_runs_script_then_namespace_daemon() -> None:
@@ -99,7 +112,8 @@ def test_render_unit_runs_script_then_namespace_daemon() -> None:
     assert f"ip netns exec {names.netns}" in unit
     assert f"--statedir={names.statedir}" in unit
     assert f"--socket={names.socket_path}" in unit
-    assert f"--tun-name={names.tun}" in unit
+    # box-measured: tailscaled's flag is --tun; --tun-name looped the unit INVALIDARGUMENT
+    assert f"--tun={names.tun}" in unit
     assert "Restart=always" in unit
 
 
@@ -130,8 +144,9 @@ class Runner:
     upped: bool = False
     self_hostname: str = "box-h"
     json_flag_ok: bool = True
-    users: str = '[{"Name": "dw-node"}]'
-    preauth_json: str = '{"Secret": "pak-abc123"}'
+    users: str = '[{"id": 1, "name": "dw-node"}]'  # v0.29.8 `-o json` shape (measured)
+    preauth_json: str = '{"user": {"id": 1}, "id": 1, "key": "hskey-auth-pak-abc"}'
+    preauth_list_json: str | None = None  # overrides the LIST reply (masked keys)
     users_created: list[str] = field(default_factory=list)
 
     def __call__(self, command: list[str]) -> CommandResult:
@@ -171,14 +186,19 @@ class Runner:
             return CommandResult(0, "abc123\n", "")
         if command[:5] == ["docker", "exec", "abc123", "headscale", "users"]:
             if "create" in command:
-                self.users_created.append(command[-1])
+                login = command[-1]
+                self.users_created.append(login)
+                if self.users.strip() == "[]":  # the create becomes listable
+                    self.users = f'[{{"id": 1, "name": "{login}"}}]'
                 return CommandResult(0, "", "")
-            if not self.json_flag_ok and "--format" in command:
+            if not self.json_flag_ok and ("--format" in command or "-o" in command):
                 return CommandResult(2, "", "unknown flag")
             return CommandResult(0, self.users, "")
         if command[:5] == ["docker", "exec", "abc123", "headscale", "preauthkeys"]:
-            if not self.json_flag_ok and "--format" in command:
+            if not self.json_flag_ok and ("--format" in command or "-o" in command):
                 return CommandResult(2, "", "unknown flag")
+            if "list" in command and self.preauth_list_json is not None:
+                return CommandResult(0, self.preauth_list_json, "")
             return CommandResult(0, self.preauth_json, "")
         return CommandResult(0, "", "")
 
@@ -298,19 +318,87 @@ def test_ensure_hosted_key_mints_once_and_stores_0600(tmp_path: Path) -> None:
     key = provisioner.ensure_hosted_key(
         net_id="hosted", service_name="st-headscale", user_login="dw-node"
     )
-    assert key == "pak-abc123"
+    assert key == "hskey-auth-pak-abc"
+    # box-measured v0.29.8: `preauthkeys create --user` parses as uint —
+    # the lane must pass the numeric id, never the login.
+    preauth = next(c for c in runner.calls if "preauthkeys" in c)
+    assert preauth[preauth.index("--user") + 1] == "1"
     path = tmp_path / "state-dir" / "tailnet-keys" / "hosted.key"
-    assert path.read_text(encoding="utf-8").strip() == "pak-abc123"
+    assert path.read_text(encoding="utf-8").strip() == "hskey-auth-pak-abc"
     assert path.stat().st_mode & 0o777 == 0o600
-    # Second call reads the file lane: no docker traffic, key stays reusable.
+    # Second call reads the file lane: the stored key is only PROBED
+    # (list, never create) — the liveness check is what lets an expired key
+    # re-mint transparently instead of failing the join with "authkey expired".
     runner.calls.clear()
     assert (
         provisioner.ensure_hosted_key(
             net_id="hosted", service_name="st-headscale", user_login="dw-node"
         )
-        == "pak-abc123"
+        == "hskey-auth-pak-abc"
     )
-    assert not any(call[:1] == ["docker"] for call in runner.calls)
+    preauth_calls = [c for c in runner.calls if "preauthkeys" in c]
+    assert all("list" in c for c in preauth_calls)  # probe only, no re-mint
+
+
+def _preauth_list(seconds_left: int) -> str:
+    """A v0.29.8 `preauthkeys list -o json` entry for hskey-auth-pak-abc.
+
+    The mask shape is box-measured: headscale replaces the trailing secret
+    segments with *** but keeps the prefix and the absolute expiry.
+    """
+    import json as _json
+    import time as _time
+
+    return _json.dumps(
+        [
+            {
+                "id": 7,
+                "key": "hskey-auth-pak-***",
+                "reusable": True,
+                "expiration": {
+                    "seconds": int(_time.time()) + seconds_left,
+                    "nanos": 0,
+                },
+            }
+        ]
+    )
+
+
+def test_ensure_hosted_key_remints_when_the_stored_key_expired(tmp_path: Path) -> None:
+    # box-measured: headscale v0.29.8 applies an implicit 1 h expiry — a lane
+    # that trusted its stored file forever died on "authkey expired" hours in.
+    provisioner0 = ShellNetnsProvisioner(
+        VALUES, Runner(), state_dir=tmp_path / "state-dir", roots=_roots(tmp_path)
+    )
+    provisioner0.ensure_hosted_key(
+        net_id="hosted", service_name="st-headscale", user_login="dw-node"
+    )  # seeds the file with hskey-auth-pak-abc
+    runner = Runner(preauth_list_json=_preauth_list(-1))  # the hour is long gone
+    provisioner = _provisioner(tmp_path, runner)
+    key = provisioner.ensure_hosted_key(
+        net_id="hosted", service_name="st-headscale", user_login="dw-node"
+    )
+    assert key == "hskey-auth-pak-abc"  # fake create returns the same value…
+    creates = [c for c in runner.calls if "preauthkeys" in c and "create" in c]
+    assert creates  # …but a fresh mint demonstrably ran
+    assert "--expiration" in creates[0]  # and it will not expire in an hour
+    assert creates[0][creates[0].index("--expiration") + 1] == "87600h"
+
+
+def test_ensure_hosted_key_keeps_a_live_stored_key(tmp_path: Path) -> None:
+    provisioner0 = ShellNetnsProvisioner(
+        VALUES, Runner(), state_dir=tmp_path / "state-dir", roots=_roots(tmp_path)
+    )
+    provisioner0.ensure_hosted_key(
+        net_id="hosted", service_name="st-headscale", user_login="dw-node"
+    )
+    runner = Runner(preauth_list_json=_preauth_list(3600))
+    provisioner = _provisioner(tmp_path, runner)
+    key = provisioner.ensure_hosted_key(
+        net_id="hosted", service_name="st-headscale", user_login="dw-node"
+    )
+    assert key == "hskey-auth-pak-abc"
+    assert not [c for c in runner.calls if "preauthkeys" in c and "create" in c]
 
 
 def test_ensure_hosted_key_creates_the_missing_user(tmp_path: Path) -> None:
@@ -330,7 +418,12 @@ def test_ensure_hosted_key_creates_the_missing_user(tmp_path: Path) -> None:
 
 def test_key_mint_falls_back_when_the_json_flag_is_rejected(tmp_path: Path) -> None:
     runner = Runner(json_flag_ok=False, preauth_json="pak-table-shape-0123456789")
-    runner.users = "ID  NAME\n1   dw-node\n"  # table fallback sees the user
+    # measured table shape (ANSI-stripped): pipe columns, login under the
+    # legacy Username header — the matcher takes the exact cell, id column 0
+    runner.users = (
+        "ID | Name | Username | Email | Created\n"
+        "1 |  | dw-node |  | 2026-12-16 20:19:20\n"
+    )
     provisioner = _provisioner(tmp_path, runner)
     key = provisioner.ensure_hosted_key(
         net_id="hosted", service_name="st-headscale", user_login="dw-node"

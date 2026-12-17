@@ -32,6 +32,11 @@ dev = [
 tui = [
   "textual>=1.0",
 ]
+# ADR 0037: the tailnet claim lane's browser, operator-side only — the box
+# wheel and the remote bundle never carry playwright or a browser binary.
+claim = [
+  "playwright>=1.48",
+]
 
 [project.scripts]
 dokploy-wizard = "dokploy_wizard.cli:main"
@@ -62,3 +67,9 @@ files = ["src", "tests"]
 strict = true
 warn_unreachable = true
 show_error_codes = true
+
+# ADR 0037: the claim lane's browser extra is optional (the box wheel and
+# the core suite never need it), so the module is absent from the dev env.
+[[tool.mypy.overrides]]
+module = ["playwright.*"]
+ignore_missing_imports = true

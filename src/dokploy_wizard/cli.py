@@ -91,6 +91,7 @@ from dokploy_wizard.networking.cf_bootstrap import (
     ensure_cloudflare_bootstrap_token,
     with_cloudflare_state,
 )
+from dokploy_wizard.operator_keys import OPERATOR_ONLY_ENV_KEYS
 from dokploy_wizard.packs.coder import CoderBackend, CoderError, ShellCoderBackend
 from dokploy_wizard.packs.docuseal import (
     DocuSealBackend,
@@ -229,7 +230,12 @@ _PERSISTED_RETRY_KEYS = {
 }
 _EPHEMERAL_DOCKER_AUTH_KEYS = {"DOCKER_USERNAME", "DOCKER_PAT"}
 _EPHEMERAL_REMOTE_HELPER_KEYS = {"VPS_HOST", "VPS_ROOT_PASSWORD"}
-_EPHEMERAL_RAW_ENV_STATE_KEYS = _EPHEMERAL_DOCKER_AUTH_KEYS | _EPHEMERAL_REMOTE_HELPER_KEYS
+# ADR 0037: the Tailscale operator pair rides the env file only; the state
+# document must not carry it even on local passes.
+_EPHEMERAL_OPERATOR_KEYS = set(OPERATOR_ONLY_ENV_KEYS)
+_EPHEMERAL_RAW_ENV_STATE_KEYS = (
+    _EPHEMERAL_DOCKER_AUTH_KEYS | _EPHEMERAL_REMOTE_HELPER_KEYS | _EPHEMERAL_OPERATOR_KEYS
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -589,6 +595,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="timer mode: no-op when the lane is off, mailed failure otherwise",
     )
     snapshot_parser.set_defaults(handler=_handle_snapshot)
+
+    tailscale_claim_parser = subparsers.add_parser(
+        "tailscale-claim",
+        help=(
+            "claim and configure the tailnet: sign in once, the wizard mints its own "
+            "least-privilege credential (ADR 0037; optional extra: 'dokploy-wizard[claim]')"
+        ),
+    )
+    tailscale_claim_parser.add_argument(
+        "--env-file", type=Path, required=True, help="the operator env file to read and update"
+    )
+    tailscale_claim_parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify and repair with the credential already in the env file; never open a browser",
+    )
+    tailscale_claim_parser.add_argument(
+        "--force-mint",
+        action="store_true",
+        help="replace an existing env credential with a freshly minted client",
+    )
+    tailscale_claim_parser.add_argument(
+        "--rotate-auth-key",
+        action="store_true",
+        help="mint a fresh reusable (90d) auth key into the env file",
+    )
+    tailscale_claim_parser.add_argument(
+        "--net-id",
+        default="tailscale",
+        help="which tailnet row's AUTH_KEY field receives a rotated key (default: tailscale)",
+    )
+    tailscale_claim_parser.add_argument(
+        "--hostname",
+        default="",
+        help="sweep stale device rows claiming this hostname (blank: derived from the env file)",
+    )
+    tailscale_claim_parser.add_argument(
+        "--tags",
+        default="",
+        help="csv of tag:… to guarantee in the policy (blank: the env row's advertised tags)",
+    )
+    tailscale_claim_parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="force a headless browser (only useful when the profile is already signed in)",
+    )
+    tailscale_claim_parser.set_defaults(handler=_handle_tailscale_claim)
 
     tui_parser = subparsers.add_parser(
         "tui",
@@ -1245,6 +1298,79 @@ def _handle_security(args: argparse.Namespace) -> int:
         print(f"  tailnet: http://{tailscale_ip.splitlines()[0]}:{REPORT_HTTPD_PORT}/")
     print(f"  on-box:  http://127.0.0.1:{REPORT_HTTPD_PORT}/")
     print("  (page refreshes hourly via dokploy-wizard-report.timer; force: systemctl start dokploy-wizard-report)")
+    return 0
+
+
+def _handle_tailscale_claim(args: argparse.Namespace) -> int:
+    """ADR 0037: claim (or verify-and-reuse) the wizard's tailnet credential."""
+    from dokploy_wizard.tailnets import env_field_for, resolve_tailnets
+    from dokploy_wizard.tailscale import claim as tailnet_claim
+
+    values = dict(parse_env_file(args.env_file).values)
+    net_id = args.net_id.strip().lower() or "tailscale"
+    stack_name = (values.get("STACK_NAME") or "").strip()
+    try:
+        tailnets = resolve_tailnets(values, stack_name=stack_name or "wizard")
+    except ValueError as error:
+        print(str(error))
+        return 2
+    net = next((item for item in tailnets if item.net_id == net_id), None)
+    if net is None:
+        print(f"no tailnet row {net_id!r} in this env file; rows: {[t.net_id for t in tailnets]}")
+        return 2
+    tags = tuple(
+        (tag.strip() for tag in args.tags.split(",") if tag.strip())
+        if args.tags
+        else (net.tags or ())
+    )
+    hostname = args.hostname or net.hostname or (f"{stack_name}-box" if stack_name else "")
+    session_factory = None
+    if not args.check:
+        try:
+            from dokploy_wizard.tailscale.console_browser import make_session_factory
+        except ImportError:  # pragma: no cover - optional extra
+            print(
+                "the claim flow needs the optional browser extra:\n"
+                "  uv sync --extra claim                  (this checkout)\n"
+                "  pip install 'dokploy-wizard[claim]'    (installed wheel)\n"
+                "then run `playwright install chromium` once.\n"
+                "With a credential already in the env file, --check works without it.",
+                file=sys.stderr,
+            )
+            return 2
+        session_factory = make_session_factory(
+            headless=True if args.headless else None,
+        )
+    try:
+        receipt, oauth = tailnet_claim.run_claim(
+            env_values=values,
+            tags=tags,
+            hostname=hostname,
+            session_factory=session_factory,
+            on_status=lambda message: print(message, file=sys.stderr),
+            mint_auth_key=args.rotate_auth_key,
+            force_mint=args.force_mint,
+        )
+    except tailnet_claim.TailscaleClaimError as error:
+        print(str(error))
+        return 2
+    updates: dict[str, str] = {}
+    if oauth is not None:
+        updates.update(oauth.as_env())
+    minted_key = tailnet_claim.take_minted_key(receipt)
+    if minted_key:
+        key_field = (
+            "TAILSCALE_AUTH_KEY"
+            if net_id == "tailscale" and not (values.get("TAILNETS") or "").strip()
+            else env_field_for(net_id, "AUTH_KEY")
+        )
+        updates[key_field] = minted_key
+    if updates:
+        tailnet_claim.upsert_env_keys(args.env_file, updates)
+    for line in receipt.redacted_lines():
+        print(line)
+    if updates:
+        print(f"  env: wrote {', '.join(sorted(updates))} to {args.env_file} (0600)")
     return 0
 
 

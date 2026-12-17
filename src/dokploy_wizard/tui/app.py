@@ -45,6 +45,7 @@ from dokploy_wizard.networking.cf_bootstrap import (
     login_for_mint,
     mint_zone_wizard_token,
 )
+from dokploy_wizard.tailscale import claim as tailnet_claim
 from dokploy_wizard.tui.hints import HINTS
 from dokploy_wizard.tui.plan import (
     MODES,
@@ -423,6 +424,10 @@ class NetworkScreen(FormScreen):
             value=row.enable_ssh,
             id=f"check-tailnet{index}ssh",
         )
+        if row.mode == "join":
+            # ADR 0037: sign in once, the wizard mints and stores its own
+            # credential — the no-paste lane beside the paste lane.
+            yield Button("Claim & configure (browser)…", id=f"tailnet-{index}-claim")
         yield Button("Remove network", id=f"tailnet-{index}-remove")
 
     async def _remount_rows(self) -> None:
@@ -475,12 +480,30 @@ class NetworkScreen(FormScreen):
     @on(Button.Pressed)
     async def _remove_row(self, event: Button.Pressed) -> None:
         button_id = event.button.id or ""
+        if button_id.endswith("-claim"):
+            self._start_claim(int(button_id.removeprefix("tailnet-").removesuffix("-claim")))
+            return
         if not button_id.endswith("-remove"):
             return
         index = int(button_id.removeprefix("tailnet-").removesuffix("-remove"))
         await self._mutate_rows(
             lambda rows: rows.pop(index) if index < len(rows) else None
         )
+
+    def _start_claim(self, index: int) -> None:
+        self.collect()
+        rows = self.plan.effective_tailnets()
+        if not (0 <= index < len(rows)) or rows[index].mode != "join":
+            return
+        self.app.push_screen(
+            TailscaleClaimScreen(self.plan, rows[index]),
+            callback=lambda _ok: self._refill_claimed_key(index),
+        )
+
+    def _refill_claimed_key(self, index: int) -> None:
+        rows = self.plan.effective_tailnets()
+        if 0 <= index < len(rows) and rows[index].auth_key:
+            self.query_one(f"#input-tailnet{index}key", Input).value = rows[index].auth_key
 
     @on(RadioSet.Changed, "#radio-private_network")
     async def _preset_changed(self, event: RadioSet.Changed) -> None:
@@ -1018,6 +1041,99 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
         def apply() -> None:
             try:
                 self.query_one("#pair-status", Static).update(text)
+            except Exception:
+                pass
+
+        self._ui(apply)
+
+
+class TailscaleClaimScreen(_ThreadUiMixin, ModalScreen[bool]):
+    """Claim & configure the tailnet inside the app (ADR 0037).
+
+    The disclosure panel is the whole point: a scripted browser that signs
+    you in can read like a phishing kit, so the screen states the pinned
+    origins, what gets created, where it is stored, and how to revoke it
+    BEFORE any window opens. The blocking lane runs as a thread worker
+    (Playwright's sync API owns that thread); only redacted receipts
+    return.
+    """
+
+    def __init__(self, plan: InstallPlan, row: "TailnetRow") -> None:
+        super().__init__()
+        self.plan = plan
+        self.row = row
+        self._done = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="claim-body"):
+            yield Static("[b]Claim & configure your tailnet[/b]", markup=True)
+            yield Static(
+                "The wizard opens Tailscale's own sign-in page "
+                "([link=https://login.tailscale.com]login.tailscale.com[/link]) in a "
+                "local browser window. You sign in however you normally do — IdP, OTP, "
+                "passkey — the wizard never sees those credentials. "
+                "Once signed in, it asks the console itself (same window, same cookies) "
+                "to mint one least-privilege OAuth client named [b]dokploy-wizard[/b] "
+                "(scopes: devices, auth keys, policy file), repairs the policy so the "
+                "advertised tags exist, and writes the client pair into the env file "
+                "(0600, operator-side only — it never ships to the box). "
+                "Browser profile: [i]~/.dokploy-wizard/[/i]. Revoke anytime: Settings → "
+                "Trust credentials in the admin console.",
+                id="claim-disclosure",
+                markup=True,
+            )
+            yield Static("", id="claim-status", markup=True)
+            with Horizontal(id="claim-actions"):
+                yield Button("Cancel", id="cancel", variant="default")
+
+    def on_mount(self) -> None:
+        self._status("starting the sign-in window…")
+        self.run_worker(self._claim, thread=True, exclusive=True, group="tailscale-claim")
+
+    @on(Button.Pressed, "#cancel")
+    def cancel(self) -> None:
+        self._done = True
+        self.dismiss(False)
+
+    def _claim(self) -> None:
+        try:
+            stack_name = self.plan.resolved_stack_name or "stack"
+            receipt, oauth = tailnet_claim.run_claim(
+                env_values=dict(self.plan.build_raw_env().values),
+                tags=tuple(
+                    tag.strip() for tag in self.row.tags.split(",") if tag.strip()
+                ),
+                hostname=self.row.hostname or f"{stack_name}-{self.row.net_id}",
+                session_factory=self._session_factory(),
+                on_status=self._status,
+                mint_auth_key=True,
+            )
+        except Exception as error:  # noqa: BLE001 - the message IS the UI
+            self._status(f"[red]{error}[/red]")
+            return
+        key = tailnet_claim.take_minted_key(receipt)
+        rows = self.plan.effective_tailnets()
+        for index, row in enumerate(rows):
+            if row is self.row or (row.net_id == self.row.net_id and row.mode == self.row.mode):
+                if key:
+                    rows[index].auth_key = key
+                break
+        self.plan.set_tailnets(rows)
+        if oauth is not None:
+            self.plan.extra.update(oauth.as_env())
+        if not self._done:
+            self._ui(self.dismiss, True)
+
+    @staticmethod
+    def _session_factory() -> tailnet_claim.ConsoleSessionFactory:
+        from dokploy_wizard.tailscale.console_browser import make_session_factory
+
+        return make_session_factory()
+
+    def _status(self, text: str) -> None:
+        def apply() -> None:
+            try:
+                self.query_one("#claim-status", Static).update(text)
             except Exception:
                 pass
 

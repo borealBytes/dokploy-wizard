@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import posixpath
 import shlex
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -22,6 +23,28 @@ def _redact_secret(value: str, password: str | None) -> str:
     if password is not None and password != "":
         value = value.replace(password, "<redacted>")
     return redact_text(value)
+
+
+def _scrub_env_file(env_file: Path, keys: Sequence[str]) -> Path:
+    """ADR 0037: a copy of the operator env file without the operator-only
+    credential lines, uploaded to the box in place of the original so those
+    secrets never land on the VPS filesystem. Key matching is on the exact
+    ``KEY=`` prefix, line structure otherwise preserved."""
+    banned = {key for key in keys if key}
+    kept = [
+        line
+        for line in env_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        if line.partition("=")[0].strip() not in banned
+    ]
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", suffix=".env", delete=False
+    )
+    try:
+        handle.writelines(kept)
+    finally:
+        handle.close()
+    Path(handle.name).chmod(0o600)
+    return Path(handle.name)
 
 
 # Must match cf_bootstrap._BOOTSTRAP_TRUTHY; duplicated to keep this module
@@ -120,10 +143,25 @@ class RemoteTransportSession:
         downloader(remote_path, local_path)
         return True
 
-    def upload_bundle(self, repo_archive: Path, install_env_file: Path) -> None:
+    def upload_bundle(
+        self,
+        repo_archive: Path,
+        install_env_file: Path,
+        *,
+        redact_env_keys: Sequence[str] = (),
+    ) -> None:
         self.transport.ensure_dir(self.remote_root)
         self.transport.upload(repo_archive, self.remote_archive_path)
-        self.transport.upload(install_env_file, self.remote_install_env_path)
+        env_source = install_env_file
+        scrubbed: Path | None = None
+        if redact_env_keys:
+            scrubbed = _scrub_env_file(install_env_file, redact_env_keys)
+            env_source = scrubbed
+        try:
+            self.transport.upload(env_source, self.remote_install_env_path)
+        finally:
+            if scrubbed is not None:
+                scrubbed.unlink(missing_ok=True)
         self.local_install_env_path = install_env_file
         self.transport.chmod(self.remote_install_env_path, 0o600)
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from dokploy_wizard.core.models import COLLABORATOR_PASSWORD_PREFIX, SharedCorePlan
+from dokploy_wizard.operator_keys import TAILSCALE_OAUTH_ENV_KEYS
 from dokploy_wizard.packs.catalog import (
     get_mutable_pack_env_keys,
     get_mutable_pack_resource_keys,
@@ -150,6 +151,11 @@ _OPS_LANE_ENV_KEYS = {
     SNAPSHOT_AUTO_BACKUP_ENV_KEY,
     SNAPSHOT_MAX_SLOTS_ENV_KEY,
     *CONTABO_ENV_KEYS,
+    # ADR 0037: the Tailscale operator-credential pair is consumed by the
+    # operator-side claim lane and scrubbed from the box bundle, so the box
+    # never sees it; the ignore entry is the second line of defense for
+    # local passes that read the operator env file directly.
+    *TAILSCALE_OAUTH_ENV_KEYS,
 }
 # The HOST_PREREQ_* family asserts MACHINE facts (declared readiness that
 # skips a probe) — structurally plan-neutral, same reason as the preflight

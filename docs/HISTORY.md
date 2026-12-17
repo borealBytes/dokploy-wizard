@@ -71,6 +71,17 @@ bugs a leftover-laden dev box can no longer show: cage-parent creation (ADR
 0033), the Moodle first-boot source race, and the failed-pass key gap (ADR
 0030). See the ADR 0035 addendum.
 
+The same box went from zero again that night, this time as the first real
+two-tailnet env (ADR 0036) driven by the new claim lane (ADR 0037): the
+tailscale phase took five stacked layers to land — a DROP-default FORWARD
+chain, a namespace without DNS, an unmasqueraded link-local transit,
+tailscaled's refusal of 169.254/16 interfaces, and headscale's implicit
+1 h preauth expiry (all pinned in the ADR 0036 addenda) — and behind it
+the full pack set finally shipped: Matrix, DocuSeal, FileX, Gitea, and
+Coder with karl seeded. The front door's fresh-box first flip then ate its
+own token on the same-pass weld; the documented one-pass recovery closed
+the loop with the token alive behind the welded door (ADR 0020 addendum).
+
 ## The pack graveyard
 
 - **OpenClaw, Nexa, Telly, My Farm Advisor, SurfSense** — retired in

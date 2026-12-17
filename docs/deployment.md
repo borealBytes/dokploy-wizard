@@ -43,7 +43,10 @@ where the key comes from and what the wizard does with it; the pack picker
 starts at the shipped defaults; collaborators get their own screen. The
 Cloudflare lane asks for a paste-ready token **or** walks the device flow
 in-pane — pairing URL and one-time code rendered as the cf CLI polls, with
-the one checkbox you must not uncheck called out inline:
+the one checkbox you must not uncheck called out inline. The network screen
+applies the same posture to tailnet credentials: a per-row **Claim &
+configure (browser)…** button signs you in once and fills its own auth key
+(ADR 0037).
 
 ![TUI pairing](../screenshots/tui/tui-pairing.png)
 
@@ -184,7 +187,7 @@ Heads-ups before pointing the wizard at a domain that is already in service:
 | Root SSH to it, ports 22/80/443 reachable | :80 must answer from anywhere — ACME HTTP-01 mints the box's own TLS, and the cage verifies its panel rule by iptables probe plus a live ban proof; :3000 must be free — the Dokploy bootstrap health check holds it |
 | One Cloudflare zone for your root domain | Cloudflare is DNS-only here: every wizard hostname is an unproxied grey A on the box's IPv4 (ADR 0029). Bring an API token (Zone Read + DNS Edit) or ship none and let the cf-CLI device flow mint one — see [The Cloudflare lane](#the-cloudflare-lane) for the pairing screen and the one checkbox to leave ticked |
 | The repo on the operator machine | The remote helper needs `paramiko` (a declared dependency). Where the system interpreter lacks it, run the shim through the project venv: `uv run ./bin/dokploy-wizard-remote …` |
-| Optional: a Tailscale auth key | Only for joined tailnets (`ENABLE_TAILSCALE`, or `TAILNETS` + `TAILNET_<ID>_AUTH_KEY`, below); mint it **reusable** — a one-shot key is consumed by the first login and the next re-auth logs the node out (ADR 0036, measured); the headscale pack manages its own OIDC client end to end and needs nothing from you |
+| Optional: a Tailscale auth key | Only for joined tailnets (`ENABLE_TAILSCALE`, or `TAILNETS` + `TAILNET_<ID>_AUTH_KEY`, below); you do NOT need to pre-mint one — `dokploy-wizard tailscale-claim` (or the per-row **Claim & configure (browser)…** button in the TUI) signs you in once and mints the wizard's own credential plus a reusable key (ADR 0037). If you hand-mint instead, mint it **reusable** — a one-shot key is consumed by the first login and the next re-auth logs the node out (ADR 0036, measured); the headscale pack manages its own OIDC client end to end and needs nothing from you |
 | Optional: AI provider keys | At least one of OpenRouter / OpenCode Go / NVIDIA / a private OpenAI-compatible endpoint turns LiteLLM from idle machinery into a live gateway |
 
 ## Seed the env file
@@ -216,7 +219,8 @@ planned even with no mail pack.
 |---|---|
 | `VPS_ROOT_PASSWORD` | Remote-helper only, and only for the FIRST session — see the SSH lane below; plan-neutral either way |
 | `ENABLE_TAILSCALE=true` + `TAILSCALE_AUTH_KEY` + `TAILSCALE_HOSTNAME` | Single-tailnet (legacy) form of admin host access; optional `TAILSCALE_ENABLE_SSH` / `_TAGS` / `_SUBNET_ROUTES`. (The headscale pack's door login uses its own wizard-managed OIDC client — file-sourced secret, nothing to seed) |
-| `TAILNETS=<id>[,<id>…]` + `TAILNET_<ID>_MODE/_LABEL/_CONTROL_PLANE/_HOSTNAME/_AUTH_KEY/_TAGS/_SUBNET_ROUTES/_ENABLE_SSH` | Multi-tailnet form (ADR 0036): the first `join` net owns the host daemon (today's `tailscale0` lane); every additional join and the box's own `hosted` (headscale) net rides a namespace-local node. The per-net `_CONTROL_PLANE` toggle is the SSH/panel/report DNAT + ufw plumbing — at least one net on. Join keys may instead sit in `tailnet-keys/<id>.key` (0600) under the state dir; a hosted net mints its reusable preauth key through the headscale CLI on apply and stores it there. Cannot be mixed with the legacy `TAILSCALE_*` values |
+| `TAILNETS=<id>[,<id>…]` + `TAILNET_<ID>_MODE/_LABEL/_CONTROL_PLANE/_HOSTNAME/_TAGS/_SUBNET_ROUTES/_ENABLE_SSH` + `…_AUTH_KEY` | Multi-tailnet form (ADR 0036): the first `join` net owns the host daemon (today's `tailscale0` lane); every additional join and the box's own `hosted` (headscale) net rides a namespace-local node. The per-net `_CONTROL_PLANE` toggle is the SSH/panel/report DNAT + ufw plumbing — at least one net on. Join keys may instead sit in `tailnet-keys/<id>.key` (0600) under the state dir; a hosted net mints its reusable preauth key through the headscale CLI on apply and stores it there. Cannot be mixed with the legacy `TAILSCALE_*` values |
+| `TAILSCALE_OAUTH_CLIENT_ID` + `TAILSCALE_OAUTH_CLIENT_SECRET` | Operator-only pair (ADR 0037) — the wizard's own least-privilege tailnet credential. `dokploy-wizard tailscale-claim` mints it for you (sign in once; the SECRET is the full `tskey-client-…` string); hand-made works too. It never ships to the box (scrubbed from the upload, stripped from state, invisible to the plan diff); `--check` verifies/repairs the pair without ever opening a browser. The box keeps using the auth key — the one secret with box-side business |
 | `OUTBOUND_SMTP_*` | An external relay instead of the internal postfix lane |
 | `LITELLM_OPENROUTER_API_KEY`, `LITELLM_OPENCODE_GO_API_KEY`, `LITELLM_NVIDIA_API_KEY` (+`_BASE_URL`), `LITELLM_LOCAL_BASE_URL` | At least one makes the gateway live; none still installs it idle. Tuning: `LITELLM_MODEL_SYNC_*`, `AI_DEFAULT_MODEL_PATTERN` |
 | `CODER_COLLABORATOR_PASSWORD_<LOGIN>` | Declared joiners; the password lands in Casdoor and is never reset |
@@ -318,6 +322,7 @@ flip is convergent) or `host-ssh --rollback`.
 | `snapshot --now` / `snapshot --status` | Whole-VM rollback points (ADR 0034): take one on demand / show the provider's roster, the plan's slot cap once learned (`max_snapshots`), and the next pass's prune plan; the GFS shape adapts to the cap (full: 3 dailies + oldest ≥7d + oldest ≥14d; cap ≤3: daily tier only; newest never pruned) and the pre-create prune reserves the new snapshot's slot; the `dokploy-wizard-snapshot` timer runs `snapshot --automatic` every 24h and failures mail through the alert lane |
 | `uninstall --retain-data\|--destroy-data --confirm-file f` | Ledger-driven physical teardown — the ownership ledger (ADR 0006) is the sole uninstall authority. Always `--confirm-file`; never hand-remove volumes the ledger owns; ad-hoc CLI-created resources are invisible to it |
 | `collect-state` | Pulls the remote state dir + wizard logs down for local inspection (default target `<env-stem>.collect/` beside the env file — same sidecar convention as the deploy key; upgrade snapshots excluded unless `--include-snapshots`). The pull-back carries the whole state dir — ledger, state docs, `ssh/`, and the `tailnet-keys/` lane (0600 kept); `install` and `proof` run it best-effort at the end of a successful pass |
+| `tailscale-claim --env-file f [--check] [--force-mint] [--rotate-auth-key]` | The tailnet claim lane (ADR 0037, optional `[claim]` extra + `playwright install chromium`, operator-side): opens Tailscale's own sign-in page in a wizard-owned browser, you sign in once, and the console's own API mints the wizard's least-privilege OAuth client (`dokploy-wizard`), repairs the policy so your advertised tags exist, sweeps stale device rows for the box hostname, and writes the pair (and optionally a reusable 90 d auth key) into the env file (0600, atomic). With a pair already in the env, `--check` verifies and repairs with no browser at all |
 
 The remote mirror covers the lifecycle directly —
 `./bin/dokploy-wizard-remote {install, modify, upgrade, sync-identities,

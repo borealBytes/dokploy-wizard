@@ -196,10 +196,11 @@ class ShellUninstallBackend:
             if self._destroy_data:
                 # Pass 3 of the from-zero loop measured why this is needed:
                 # `down` leaves the node AUTHENTICATED, so the surviving
-                # registration made the next from-zero install refuse adoption
-                # ("Refusing to adopt existing unowned Tailscale node") —
-                # destroy-data must unregister, or the loop can never terminate
-                # without manual tailnet surgery. Retain keeps the registration
+                # registration stayed claimed on the tailnet while its ledger
+                # row was being destroyed — destroy-data must unregister, or
+                # the tailnet keeps rows nobody owns any more. (Before the
+                # ADR 0036 adopt lane this residue also hard-refused the next
+                # from-zero install.) Retain keeps the registration
                 # (a reinstall adopts it back through the retained ledger).
                 logout = subprocess.run(
                     ["tailscale", "logout"],
