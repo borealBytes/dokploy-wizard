@@ -665,7 +665,20 @@ def _reconcile_namespace_lane(
         login_server = f"https://{headscale_hostname}"
     if dry_run:
         plan = node_plan(net.net_id, control_plane=net.control_plane)
-        return {**identity, **plan, "outcome": "plan_only", "resource_id": None}
+        row: dict[str, object] = {
+            **identity,
+            **plan,
+            "outcome": "plan_only",
+            "resource_id": None,
+        }
+        if provisioner is not None and net.hostname is not None:
+            # ADR 0036 drift lane: with a provisioner wired, the dry-run pass
+            # reports the lane's LIVE health too, so a namespace node that
+            # went offline (or drifted off the desired name) fails the drift
+            # check instead of being proved only by the next apply.
+            status = provisioner.status(net_id=net.net_id, hostname=str(net.hostname))
+            row["online"] = status is not None and status.online
+        return row
     if provisioner is None:
         raise TailscaleError(
             f"Tailnet '{net.net_id}' needs the namespace lane but no provisioner is wired."
@@ -692,6 +705,12 @@ def _reconcile_namespace_lane(
             enable_ssh=net.enable_ssh,
             control_plane=net.control_plane,
         )
+    else:
+        # A live lane still converges: the setup script and unit re-render, the
+        # veth firewall posture re-applies, and the daemon only restarts when a
+        # rendered byte actually moved (ADR 0036 addendum — the reference box
+        # kept a lane whose on-disk plumbing was a revision behind its live one).
+        provisioner.refresh(net_id=net.net_id, control_plane=net.control_plane)
     plan = node_plan(net.net_id, control_plane=net.control_plane)
     return {
         **identity,

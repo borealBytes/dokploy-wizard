@@ -199,3 +199,17 @@ One pitfall earned the right to be recorded:
 when any other Chromium (including the standalone `playwright cli` daemon
 era) still holds the profile directory — the lane surfaces the raw error
 today; v2 polishes it into a named refusal with the kill hint.
+
+## Addendum 2026-12-17 (the pitfall became a named refusal)
+
+The handoff is no longer a raw driver error. Before Playwright starts, the lane
+reads Chromium's own ownership marker — the profile's `SingletonLock` symlink,
+whose target is `<hostname>-<pid>` — and refuses by name when that pid is
+alive: the message carries the pid, the holder's own argv[0], and the remedy
+(close it, or `rm -f …/SingletonLock`). The two benign cases stay silent: a
+dead owner (a stale lock, which Chromium steals anyway) and a recycled pid
+whose cmdline never mentioned this profile. On a host without `/proc` the probe
+can only prove liveness and refuses on that — one honest refusal costs less
+than a window handed to the operator's daily browser. Regressions:
+`tests/unit/test_tailscale_claim.py` (foreign holder, stale lock, recycled pid,
+no-`/proc` live owner, and the no-lock normal case).

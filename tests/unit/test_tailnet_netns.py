@@ -21,6 +21,7 @@ from dokploy_wizard.tailscale import CommandResult, TailscaleError
 from dokploy_wizard.tailscale.models import (
     TailscaleManagedResource,
     TailscaleNodeStatus,
+    TailscalePhase,
 )
 from dokploy_wizard.tailscale.netns import (
     ShellNetnsProvisioner,
@@ -142,6 +143,11 @@ class Runner:
     calls: list[list[str]] = field(default_factory=list)
     online_after_up: bool = True
     upped: bool = False
+    # The live-lane case: the node is already registered and online before
+    # this pass (so `up` must never run again).
+    already_online: bool = False
+    # The probe-lane case: the socket's binary vanished from the host.
+    missing_binary: bool = False
     self_hostname: str = "box-h"
     json_flag_ok: bool = True
     users: str = '[{"id": 1, "name": "dw-node"}]'  # v0.29.8 `-o json` shape (measured)
@@ -171,6 +177,18 @@ class Runner:
                 return CommandResult(0, "", "")
             return CommandResult(1, "", "never connected")
         if "status" in command:
+            if self.missing_binary:
+                raise FileNotFoundError("tailscale")
+            if self.already_online:
+                payload = {
+                    "Self": {
+                        "HostName": self.self_hostname,
+                        "Online": True,
+                        "LoginName": "svc@hosted",
+                        "TailscaleIPs": ["100.64.0.7"],
+                    }
+                }
+                return CommandResult(0, json.dumps(payload), "")
             if not self.online_after_up or not self.upped:
                 return CommandResult(1, "", "stopped")
             payload = {
@@ -502,6 +520,10 @@ class FakeBackend:
 class FakeProvisioner:
     ensured: list[dict[str, object]] = field(default_factory=list)
     torn: list[str] = field(default_factory=list)
+    refreshed: list[dict[str, object]] = field(default_factory=list)
+    # Live health by net id: an absent (or None) entry means the socket answers
+    # nothing, a status means the lane is up under that name.
+    live: dict[str, TailscaleNodeStatus | None] = field(default_factory=dict)
 
     def ensure(self, **kwargs: object) -> TailscaleNodeStatus:
         self.ensured.append(kwargs)
@@ -513,9 +535,12 @@ class FakeProvisioner:
             ipv6=None,
         )
 
+    def refresh(self, *, net_id: str, control_plane: bool) -> None:
+        self.refreshed.append({"net_id": net_id, "control_plane": control_plane})
+
     def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None:
-        del net_id, hostname
-        return None
+        del hostname
+        return self.live.get(net_id)
 
     def teardown(self, *, net_id: str) -> None:
         self.torn.append(net_id)
@@ -626,6 +651,63 @@ def test_dry_run_plans_every_lane_without_a_provisioner() -> None:
         "work": "namespace",
         "hosted": "namespace",
     }
+    # No provisioner means no probe: the rows carry the plan, not health.
+    assert "online" not in _lane_rows(phase)["work"]
+    assert "online" not in _lane_rows(phase)["hosted"]
+
+
+def _lane_rows(phase: TailscalePhase) -> dict[str, dict[str, object]]:
+    return {str(row["net_id"]): row for row in phase.result.tailnets}
+
+
+def _online(hostname: str) -> TailscaleNodeStatus:
+    return TailscaleNodeStatus(
+        hostname=hostname,
+        online=True,
+        login_name=None,
+        ipv4="100.64.0.9",
+        ipv6=None,
+    )
+
+
+def test_dry_run_with_a_provisioner_probes_live_netns_health() -> None:
+    # ADR 0036 drift lane: the dry-run pass reports a namespace lane's live
+    # health, so a silent socket reads as offline instead of as "unknown".
+    provisioner = FakeProvisioner(live={"work": _online("box-w")})
+    phase = reconcile_tailscale(
+        dry_run=True,
+        raw_env=_three_raw(),
+        desired_state=_three_net_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=FakeBackend(),
+        provisioner=provisioner,
+        state_dir=None,
+    )
+    assert phase.result.outcome == "plan_only"
+    rows = {row["net_id"]: row for row in phase.result.tailnets}
+    assert rows["work"]["online"] is True
+    assert rows["hosted"]["online"] is False
+    assert provisioner.ensured == [] and provisioner.refreshed == []
+
+
+def test_live_lane_converges_by_refresh_not_a_rejoin() -> None:
+    # A lane that is already up must still re-render its files and firewall
+    # posture (the reference box kept a setup script one revision behind the
+    # live plumbing); it does not need `tailscale up` again.
+    provisioner = FakeProvisioner(live={"work": _online("box-w")})
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=_three_raw(),
+        desired_state=_three_net_state(),
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=FakeBackend(),
+        provisioner=provisioner,
+        state_dir=None,
+    )
+    assert [kwargs["net_id"] for kwargs in provisioner.ensured] == ["hosted"]
+    assert provisioner.refreshed == [{"net_id": "work", "control_plane": True}]
+    rows = {row["net_id"]: row for row in phase.result.tailnets}
+    assert rows["work"]["online"] is True
 
 
 def test_missing_join_key_names_its_own_env_field() -> None:
@@ -875,3 +957,75 @@ def test_host_lane_drift_reclaim_failure_names_the_ghost_rows() -> None:
             provisioner=None,
             state_dir=None,
         )
+
+
+# -- live-lane convergence + probe hardening (ADR 0036 addendum) --------------------
+
+
+def test_status_treats_a_missing_binary_as_an_offline_lane(tmp_path: Path) -> None:
+    # The drift probe must not explode on a host whose tailscale vanished: an
+    # unreadable lane is an offline one, and the apply re-claims it.
+    provisioner = _provisioner(tmp_path, Runner(missing_binary=True))
+    assert provisioner.status(net_id="hosted", hostname="box-h") is None
+
+
+def test_ensure_lands_the_veth_posture_before_the_online_shortcut(tmp_path: Path) -> None:
+    runner = Runner(already_online=True)
+    status = _provisioner(tmp_path, runner).ensure(
+        net_id="hosted",
+        hostname="box-h",
+        login_server="https://head.example.com",
+        auth_key="pak-abc123",
+        tags=(),
+        subnet_routes=(),
+        enable_ssh=False,
+        control_plane=True,
+    )
+    assert status.online is True
+    # No re-join for a node that is already up…
+    assert not [call for call in runner.calls if call[:1] == ["tailscale"] and "up" in call]
+    # …but the firewall posture still lands: the pre-fix code returned early
+    # here and the reference box's veth allow never existed because of it.
+    assert ["ufw", "allow", "in", "on", net_names("hosted").veth_host] in runner.calls
+
+
+def test_ensure_denies_the_trio_on_a_data_only_live_lane(tmp_path: Path) -> None:
+    runner = Runner(already_online=True)
+    _provisioner(tmp_path, runner).ensure(
+        net_id="hosted",
+        hostname="box-h",
+        login_server="https://head.example.com",
+        auth_key="pak-abc123",
+        tags=(),
+        subnet_routes=(),
+        enable_ssh=False,
+        control_plane=False,
+    )
+    guards = [call for call in runner.calls if call[:2] == ["sh", "-c"]]
+    assert len(guards) == 3
+    assert all("ufw insert 1 deny" in call[2] for call in guards)
+
+
+def test_refresh_restarts_only_when_a_rendered_byte_moved(tmp_path: Path) -> None:
+    runner = Runner(already_online=True)
+    provisioner = _provisioner(tmp_path, runner)
+    veth = net_names("hosted").veth_host
+
+    def _restarts() -> int:
+        return len([call for call in runner.calls if call[:2] == ["systemctl", "restart"]])
+
+    provisioner.refresh(net_id="hosted", control_plane=True)
+    # First pass writes the lane's files: a fresh render is a real change.
+    assert _restarts() == 1
+    assert ["ufw", "allow", "in", "on", veth] in runner.calls
+    runner.calls.clear()
+    provisioner.refresh(net_id="hosted", control_plane=True)
+    # Steady state: files rewritten with the same bytes, so the live daemon is
+    # never blinked — but the posture still re-applies.
+    assert _restarts() == 0
+    assert ["ufw", "allow", "in", "on", veth] in runner.calls
+    runner.calls.clear()
+    # A toggle flip changes the rendered DNAT lines, so the lane restarts once
+    # onto the new plumbing.
+    provisioner.refresh(net_id="hosted", control_plane=False)
+    assert _restarts() == 1

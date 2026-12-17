@@ -120,15 +120,17 @@ the radio reseeds rows and carries typed credentials across.
   (the cage allows the veth), and the unit does not run the `tailscale` SSH
   fork inside the namespace. Documented gap, not a silent break: the field
   round-trips but only the first join net's value reaches `tailscale up`.
-- ⚠️ Live drift check (drift.py) verifies the host-daemon lane's owned
-  reuse; netns lanes are proved by the phase's own apply/verify, and a
-  live netns-health drift probe is an open item.
-- ⚠️ Flipping the control-plane toggle for the **host-daemon** net on a live
-  box changes ufw posture through the cage, which renders in the host-prereq
-  lane: run the modify with the cage re-applying (`--force-phase preflight`)
-  or the netns lanes will converge while `tailscale0`'s blanket allow lags.
-  The netns-side toggle needs no such help (the setup script + provisioner
-  re-render ufw during the tailscale phase itself).
+- ✅ Live drift check (drift.py) verifies the host-daemon lane's owned reuse
+  AND probes every namespace lane's live health through the provisioner's
+  status socket: a lane that went offline — or answers under another name —
+  reports `drift`, the phase folds back into the plan, and the apply
+  re-claims it in place (addendum 2026-12-17).
+- ✅ Flipping the control-plane toggle for the **host-daemon** net on a live
+  box changes ufw posture, and the cage now sees it: `cage_drift()` reads the
+  posture per interface (blanket allow vs the management deny trio), and the
+  ADR 0029 cage lane is plan-neutral, so any real pass — dry runs report,
+  mutation passes converge — lands the new posture without
+  `--force-phase preflight` (addendum 2026-12-17).
 - ✅ The remote helper's pull-back lands as `collect-state`: one tar of the
   whole state dir (snapshots excluded by default; `tailnet-keys/` included,
   modes preserved) plus the wizard-owned systemd journals, unpacked under
@@ -161,6 +163,17 @@ the radio reseeds rows and carries typed credentials across.
 - TUI: the pilot happy path now writes the list model
   (`TAILNETS=headscale`), and the rewritten contract tests cover
   multi-net writes, per-row validation, and the all-cp-off error.
+- Netns live-health probe (addendum 2026-12-17): the dry-run reports a lane's
+  real socket health (online/offline/silent), a lane that is already up
+  converges by refresh (re-render + re-posture, restart only on a byte
+  change), and the veth firewall lands before the online shortcut —
+  `tests/unit/test_tailnet_netns.py`. Drift entries for both verdicts and for
+  the no-provisioner case: `tests/unit/test_lifecycle_drift.py`.
+- Cage posture drift (addendum 2026-12-17): the interface probes match the
+  reference box's verbatim `ufw status` (both the blanket-allow and the
+  per-port deny shapes, v4 and v6), the guard greps that shape and not the
+  numbered one, and a toggle flip / a missing veth allow each surface as drift
+  lines — `tests/unit/test_tailnets.py`, `tests/unit/test_host_cage.py`.
 - Host-lane drift lane (addendum): dry-run plans the re-claim, apply
   re-claims in place and re-keys the ledger row, failed re-claim names
   the stale rows — `tests/unit/test_tailnet_netns.py`
@@ -360,3 +373,68 @@ behind the previous, all box-measured on the reference box:
   so the old plain `-A` piled one more copy of every public-port door on
   every `ExecStartPre`. (The management-port while-delete loops were already
   idempotent; the adds were not.)
+
+## Addendum — 2026-12-17 (the two open items, closed on box evidence)
+
+Both ⚠️ lines from Consequences are now ✅, and the box itself supplied the
+proof that the second one was not hypothetical.
+
+- **The netns live-health probe.** `reconcile_tailscale(dry_run=True)` now
+  takes the namespace provisioner and, for every netns lane, reads the lane's
+  OWN status socket (`tailscale --socket=/run/dokploy-wizard-tailnet/<id>/…
+  status --json`). A silent socket, an unreadable one, or a `Self.HostName`
+  that answers under another name all read as `online: false`; the drift entry
+  names the net ids and says the apply re-claims them in place, so the phase
+  folds back into the plan instead of waiting for the next apply to notice.
+  A missing binary is an OFFLINE lane, not a crash (the probe swallows
+  `OSError`): the drift check must be able to report the wreck. Without a
+  provisioner wired the dry-run carries the plan alone — the pre-addendum
+  behavior — so the ledger rows remain the proof there.
+  (`tests/unit/test_tailnet_netns.py::test_dry_run_with_a_provisioner_probes_live_netns_health`,
+  `tests/unit/test_lifecycle_drift.py::test_preserved_tailscale_phase_flags_an_offline_namespace_lane`.)
+- **A live lane now converges instead of being skipped.** The apply path used
+  to return the moment a lane answered online, which meant the setup script
+  and unit stopped re-rendering while the lane stayed healthy. The reference
+  box shows what that costs: its live transit had moved to `169.253.60.1/30`
+  while the on-disk `/usr/lib/dokploy-wizard/tailnet/hosted/setup.sh` still
+  carried the pre-fix `169.254` addressing — one `systemctl restart` away
+  from a node parked back on the range tailscaled's netmon refuses. The lane
+  now gets a `refresh()` on the online path: files re-render, the veth
+  firewall posture re-applies, and the daemon restarts ONLY when a rendered
+  byte actually moved, so steady-state passes never blink the node. The
+  hosted key probe (the expiry self-heal) rides the same pass.
+- **The veth posture landed before the online shortcut.** Same early return
+  also skipped the ufw half of `ensure()`, which is why the reference box —
+  `TAILNET_HOSTED_CONTROL_PLANE=true`, lane online for days — had no
+  `Anywhere on v-4ca5c7h ALLOW` row in `ufw status` at all. The posture is
+  now applied before the shortcut, so a lane that joined under any earlier
+  posture still converges the firewall.
+- **The deny guard was matching a listing ufw never prints.** The pre-fix
+  guard grepped `'<port>/tcp[[:space:]].*DENY IN[[:space:]]+<iface>$'`, but
+  `ufw status` puts the interface in the **To** column and prints the plain
+  action without `IN`. Measured on the box (2026-12-17, scratch rule on an
+  unused port, inserted and deleted):
+
+  ```text
+  8123/tcp on tailscale0     DENY        Anywhere
+  8123/tcp (v6) on tailscale0 DENY        Anywhere (v6)
+  ```
+
+  So the guard never matched, and every cage re-apply inserted a fresh copy of
+  the trio — a rule pile-up on exactly the interface the toggle controls. The
+  guard and the drift probe now share one pattern
+  (`^<port>/tcp( \(v6\))? on <iface>( \(v6\))?\s+DENY`; `\s` is the GNU-grep
+  twin of `[[:space:]]`, so the same string serves both).
+- **The toggle flip needs no forced preflight.** `converge_host_cage()` runs
+  on every real pass (ADR 0029, plan-neutral by construction), so the fix is
+  in the probe, not the planner: `cage_drift()` now derives the expected
+  posture per interface — blanket allow where the net carries the control
+  plane, the management trio denied where it does not — and reports a stale
+  row of the wrong kind as drift (`tailscale0 management deny missing for
+  22, 3000, 8124`, `v-<tok>h interface allow missing`). A dry run prints it,
+  the next real pass fixes it. Hosted-only boxes are covered too: the
+  namespace veths are checked whether or not a host daemon exists.
+  (`tests/unit/test_host_cage.py::test_cage_drift_flags_a_stale_blanket_allow_after_the_toggle_moves`,
+  `::test_cage_drift_flags_a_namespace_lane_missing_its_veth_allow`.)
+- Still open, unchanged in status: `ENABLE_SSH` reaches `tailscale up` on the
+  first join net only.

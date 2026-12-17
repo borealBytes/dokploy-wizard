@@ -82,6 +82,15 @@ Coder with karl seeded. The front door's fresh-box first flip then ate its
 own token on the same-pass weld; the documented one-pass recovery closed
 the loop with the token alive behind the welded door (ADR 0020 addendum).
 
+The next morning closed ADR 0036's two open items on that same box, and the
+box paid for the proof: the netns live-health probe caught a namespace lane
+deliberately stopped mid-pass and the modify resumed at `tailscale` and
+healed it, and the now posture-aware cage probe found — on a plain noop
+modify — the veth allow that the old early-return had never applied. The
+lane's stale on-disk setup script (one revision behind its own live plumbing)
+re-rendered in the same pass, and the deny guard that had been matching a
+listing `ufw` never prints now matches the shape the box actually shows.
+
 ## The pack graveyard
 
 - **OpenClaw, Nexa, Telly, My Farm Advisor, SurfSense** — retired in

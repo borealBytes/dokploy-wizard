@@ -44,7 +44,11 @@ from dokploy_wizard.packs.seaweedfs import (
     reconcile_seaweedfs,
 )
 from dokploy_wizard.state.models import DesiredState, OwnershipLedger, RawEnvInput
-from dokploy_wizard.tailscale import TailscaleBackend, reconcile_tailscale
+from dokploy_wizard.tailscale import (
+    NetnsNodeProvisioner,
+    TailscaleBackend,
+    reconcile_tailscale,
+)
 
 
 class LifecycleDriftError(RuntimeError):
@@ -95,6 +99,7 @@ def validate_preserved_phases(
     docuseal_backend: DocuSealBackend | None = None,
     filex_backend: FilexBackend | None = None,
     gitea_backend: GiteaBackend | None = None,
+    tailscale_netns_backend: NetnsNodeProvisioner | None = None,
 ) -> DriftReport:
     applicable = applicable_phases_for(desired_state)
     entries: list[DriftEntry] = []
@@ -120,6 +125,7 @@ def validate_preserved_phases(
                 gitea_backend=gitea_backend,
                 seaweedfs_backend=seaweedfs_backend,
                 coder_backend=coder_backend,
+                tailscale_netns_backend=tailscale_netns_backend,
             )
         )
     report = DriftReport(entries=tuple(entries))
@@ -153,6 +159,7 @@ def _validate_phase(
     docuseal_backend: DocuSealBackend | None = None,
     filex_backend: FilexBackend | None = None,
     gitea_backend: GiteaBackend | None = None,
+    tailscale_netns_backend: NetnsNodeProvisioner | None = None,
 ) -> DriftEntry:
     try:
         if phase == "preflight":
@@ -173,14 +180,17 @@ def _validate_phase(
                 desired_state=desired_state,
                 ownership_ledger=ownership_ledger,
                 backend=tailscale_backend,
+                provisioner=tailscale_netns_backend,
             ).result
             if tailscale.outcome == "skipped":
                 return DriftEntry(phase=phase, status="ok", detail="Tailscale remains skipped.")
             # ADR 0036: the host-daemon lane must still be owned-reuse when a
-            # join network rides it. Namespace-only postures (hosted tailnet
-            # without a host-daemon join) carry their proof in the ledger
-            # rows; live netns health is verified by the phase itself, not
-            # this dry-run pass.
+            # join network rides it. Namespace lanes (hosted nodes, extra joins)
+            # are probed through the provisioner's live status socket, so a node
+            # that went offline — or answered under another name — surfaces here
+            # instead of waiting for the next apply to notice. Without a
+            # provisioner the dry-run carries the plan alone and the ledger rows
+            # remain the only proof.
             host_lane = any(row.get("lane") == "host-daemon" for row in tailscale.tailnets)
             if host_lane and (
                 tailscale.node is None or tailscale.node.action != "reuse_owned"
@@ -190,6 +200,20 @@ def _validate_phase(
                     phase=phase,
                     status="drift",
                     detail=f"Tailscale expected owned reuse, found action {action!r}.",
+                )
+            offline = sorted(
+                str(row.get("net_id"))
+                for row in tailscale.tailnets
+                if row.get("lane") == "namespace" and row.get("online") is False
+            )
+            if offline:
+                return DriftEntry(
+                    phase=phase,
+                    status="drift",
+                    detail=(
+                        f"Namespace tailnet lane(s) offline or not registered under the "
+                        f"desired hostname: {', '.join(offline)}; the apply re-claims them in place."
+                    ),
                 )
             return DriftEntry(
                 phase=phase, status="ok", detail="Tailscale ownership remains aligned."

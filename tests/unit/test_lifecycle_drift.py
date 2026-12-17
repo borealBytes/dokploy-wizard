@@ -30,6 +30,7 @@ from dokploy_wizard.state import (
     ensure_litellm_generated_keys,
     resolve_desired_state,
 )
+from dokploy_wizard.tailscale.models import TailscaleNodeStatus
 
 _UNUSED_BACKEND = cast(Any, object())
 
@@ -51,6 +52,7 @@ def _validate(
     coder_backend: Any = _UNUSED_BACKEND,
     moodle_backend: Any | None = None,
     docuseal_backend: Any | None = None,
+    tailscale_netns_backend: Any = None,
 ) -> Any:
     return validate_preserved_phases(
         raw_env=raw_env,
@@ -68,6 +70,7 @@ def _validate(
         coder_backend=coder_backend,
         moodle_backend=moodle_backend,
         docuseal_backend=docuseal_backend,
+        tailscale_netns_backend=tailscale_netns_backend,
     )
 
 
@@ -948,3 +951,112 @@ def test_preserved_access_probe_resumes_pending_teardown(
             ownership_ledger=OwnershipLedger(format_version=1, resources=()),
             preserved_phases=("cloudflare_access",),
         )
+
+
+# -- namespace-lane live health probe (ADR 0036 open item, landed) ------------------
+
+
+class _HostedLaneProvisioner:
+    """One namespace lane whose status socket either answers or stays silent."""
+
+    def __init__(self, *, online: bool) -> None:
+        self.status_calls = 0
+        self._status = (
+            TailscaleNodeStatus(
+                hostname="st-hosted",
+                online=True,
+                login_name=None,
+                ipv4="100.64.0.1",
+                ipv6=None,
+            )
+            if online
+            else None
+        )
+
+    def ensure(self, **kwargs: object) -> TailscaleNodeStatus:
+        raise AssertionError(f"dry run must not ensure: {kwargs}")
+
+    def refresh(self, *, net_id: str, control_plane: bool) -> None:
+        del net_id, control_plane
+        raise AssertionError("dry run must not refresh")
+
+    def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None:
+        del net_id, hostname
+        self.status_calls += 1
+        return self._status
+
+    def teardown(self, *, net_id: str) -> None:
+        del net_id
+        raise AssertionError("dry run must not tear down")
+
+
+def _hosted_only_posture() -> tuple[RawEnvInput, Any]:
+    raw_env = RawEnvInput(
+        format_version=1,
+        values={
+            "STACK_NAME": "st",
+            "ROOT_DOMAIN": "example.com",
+            "VPS_HOST": "203.0.113.9",
+            "ENABLE_HEADSCALE": "true",
+            "TAILNETS": "hosted",
+            "TAILNET_HOSTED_MODE": "hosted",
+            "TAILNET_HOSTED_HOSTNAME": "st-hosted",
+            "TAILNET_HOSTED_AUTH_KEY": "pak-abc123",
+        },
+    )
+    return raw_env, resolve_desired_state(raw_env)
+
+
+def _hosted_ledger() -> OwnershipLedger:
+    return OwnershipLedger(
+        format_version=1,
+        resources=(
+            OwnedResource(
+                resource_type="tailscale_node",
+                resource_id="st-hosted@hosted",
+                scope="stack:st:tailscale:hosted",
+            ),
+        ),
+    )
+
+
+def test_preserved_tailscale_phase_flags_an_offline_namespace_lane() -> None:
+    raw_env, desired_state = _hosted_only_posture()
+    provisioner = _HostedLaneProvisioner(online=False)
+    with pytest.raises(LifecycleDriftError, match="hosted") as excinfo:
+        _validate(
+            raw_env=raw_env,
+            desired_state=desired_state,
+            ownership_ledger=_hosted_ledger(),
+            preserved_phases=("tailscale",),
+            tailscale_netns_backend=provisioner,
+        )
+    entries = cast(Any, excinfo.value).report.entries
+    assert entries[0].status == "drift"
+    assert "offline" in entries[0].detail
+    assert provisioner.status_calls == 1
+
+
+def test_preserved_tailscale_phase_accepts_an_online_namespace_lane() -> None:
+    raw_env, desired_state = _hosted_only_posture()
+    report = _validate(
+        raw_env=raw_env,
+        desired_state=desired_state,
+        ownership_ledger=_hosted_ledger(),
+        preserved_phases=("tailscale",),
+        tailscale_netns_backend=_HostedLaneProvisioner(online=True),
+    )
+    assert [entry.status for entry in report.entries] == ["ok"]
+
+
+def test_namespace_lane_without_a_provisioner_keeps_the_ledger_proof() -> None:
+    # The probe needs the provisioner; without it the dry-run carries the plan
+    # alone, so a hosted-only box stays as green as it was before the probe.
+    raw_env, desired_state = _hosted_only_posture()
+    report = _validate(
+        raw_env=raw_env,
+        desired_state=desired_state,
+        ownership_ledger=_hosted_ledger(),
+        preserved_phases=("tailscale",),
+    )
+    assert [entry.status for entry in report.entries] == ["ok"]

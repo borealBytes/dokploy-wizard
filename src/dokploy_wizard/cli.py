@@ -2832,6 +2832,7 @@ def _run_lifecycle_flow(
             gitea_backend=gitea_phase_backend,
             seaweedfs_backend=seaweedfs_phase_backend,
             coder_backend=coder_phase_backend,
+            tailscale_netns_backend=tailscale_netns_phase_backend,
         )
     except LifecycleDriftError as error:
         lifecycle_plan = _resume_plan_from_drift(

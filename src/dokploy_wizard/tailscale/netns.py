@@ -284,6 +284,10 @@ class NetnsNodeProvisioner(Protocol):
 
     def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None: ...
 
+    def refresh(self, *, net_id: str, control_plane: bool) -> None:
+        """Re-render a live lane's files + firewall posture; no re-join."""
+        ...
+
     def teardown(self, *, net_id: str) -> None: ...
 
 
@@ -303,6 +307,19 @@ def node_plan(net_id: str, *, control_plane: bool) -> dict[str, object]:
         "dnat_ports": list(MANAGEMENT_PORTS) if control_plane else [],
         "ufw_allow_iface": names.veth_host if control_plane else None,
     }
+
+
+def _write_if_changed(path: str, content: str) -> bool:
+    """Write only on a real change; True when bytes moved (or the file is new)."""
+    target = Path(path)
+    if target.is_file():
+        try:
+            if target.read_text(encoding="utf-8") == content:
+                return False
+        except OSError:
+            pass  # unreadable (or vanished mid-probe): rewrite and report
+    target.write_text(content, encoding="utf-8")
+    return True
 
 
 class ShellNetnsProvisioner:
@@ -379,24 +396,17 @@ class ShellNetnsProvisioner:
                 detail = installed.stderr.strip()
                 msg = "tailscale install failed for the namespace lane"
                 raise TailscaleError(f"{msg}: {detail}" if detail else msg)
-        Path(names.script_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(names.unit_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(names.script_path).write_text(
-            render_setup_script(
-                names,
-                dnat_ports=MANAGEMENT_PORTS if control_plane else (),
-            ),
-            encoding="utf-8",
-        )
-        Path(names.script_path).chmod(0o755)
-        Path(names.unit_path).write_text(render_unit(names), encoding="utf-8")
+        changed = self._write_lane_files(names, control_plane=control_plane)
         self._run_ok(["systemctl", "daemon-reload"])
         unit = f"{UNIT_PREFIX}{net_id}.service"
         self._run_ok(["systemctl", "enable", "--now", unit])
-        # enable --now is a no-op on an already-running unit; a re-render must
-        # still take effect, so restart when the daemon is already up.
-        if self.status(net_id=net_id, hostname=hostname) is not None:
+        # enable --now is a no-op on an already-running unit, so a re-render
+        # only takes effect when the rendered bytes actually moved the
+        # plumbing; steady-state passes write identical files and the live
+        # node never blinks.
+        if changed and self.status(net_id=net_id, hostname=hostname) is not None:
             self._run_ok(["systemctl", "restart", unit])
+        self._apply_iface_posture(names, control_plane=control_plane)
         up = self.status(net_id=net_id, hostname=hostname)
         if up is not None and up.online:
             return up
@@ -431,22 +441,65 @@ class ShellNetnsProvisioner:
                 f"tailscale up completed for tailnet '{net_id}' but the node "
                 "never reported online."
             )
+        return status
+
+    def refresh(self, *, net_id: str, control_plane: bool) -> None:
+        """Re-render a LIVE lane's files and firewall posture, no re-join.
+
+        An online lane never needs ``tailscale up``, but the renderer may have
+        moved under it: the reference box ran a lane whose on-disk setup script
+        still carried the pre-fix 169.254 transit while the live plumbing had
+        moved to 169.253, so the next unit restart would have parked the node
+        on the range tailscaled's netmon refuses (ADR 0036 addendum). Writing
+        the files is cheap; restarting a working daemon is not, so the restart
+        only rides an actual byte change.
+        """
+        names = self._names(net_id)
+        changed = self._write_lane_files(names, control_plane=control_plane)
+        self._run_ok(["systemctl", "daemon-reload"])
+        unit = f"{UNIT_PREFIX}{net_id}.service"
+        self._run_ok(["systemctl", "enable", unit])
+        self._apply_iface_posture(names, control_plane=control_plane)
+        if changed:
+            self._run_ok(["systemctl", "restart", unit])
+
+    def _write_lane_files(self, names: NetNames, *, control_plane: bool) -> bool:
+        """Write the unit + setup script; True when a rendered byte moved."""
+        Path(names.script_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(names.unit_path).parent.mkdir(parents=True, exist_ok=True)
+        changed = _write_if_changed(names.unit_path, render_unit(names))
+        changed = _write_if_changed(
+            names.script_path,
+            render_setup_script(
+                names,
+                dnat_ports=MANAGEMENT_PORTS if control_plane else (),
+            ),
+        ) or changed
+        Path(names.script_path).chmod(0o755)
+        return changed
+
+    def _apply_iface_posture(self, names: NetNames, *, control_plane: bool) -> None:
+        """The veth half of the control-plane toggle, interface-scoped."""
         if control_plane:
             # The DNAT'd management traffic arrives from the veth; the cage's
             # blanket tailscale0 doctrine repeats here, interface-scoped.
             self._run_ok(["ufw", "allow", "in", "on", names.veth_host])
-        else:
-            from dokploy_wizard.host_cage import tailnet_management_deny_commands
+            return
+        from dokploy_wizard.host_cage import tailnet_management_deny_commands
 
-            for rule in tailnet_management_deny_commands(iface=names.veth_host):
-                self._run_ok(list(rule))
-        return status
+        for rule in tailnet_management_deny_commands(iface=names.veth_host):
+            self._run_ok(list(rule))
 
     def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None:
         names = self._names(net_id)
-        result = self._runner(
-            [TAILSCALE_BIN, f"--socket={names.socket_path}", "status", "--json"]
-        )
+        try:
+            result = self._runner(
+                [TAILSCALE_BIN, f"--socket={names.socket_path}", "status", "--json"]
+            )
+        except OSError:
+            # A lane whose binary or socket vanished is an OFFLINE lane, not a
+            # crash: the drift probe must report it, and the apply re-claims it.
+            return None
         if result.returncode != 0 or result.stdout.strip() == "":
             return None
         import json

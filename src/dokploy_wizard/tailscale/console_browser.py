@@ -60,9 +60,10 @@ class PlaywrightConsole:
         if headless is None:
             headless = not _has_display()
         self._on_status = on_status
-        self._playwright = sync_playwright().start()
         profile_dir.mkdir(parents=True, exist_ok=True)
         profile_dir.chmod(0o700)
+        _refuse_a_held_profile(profile_dir)
+        self._playwright = sync_playwright().start()
         self._context = self._playwright.chromium.launch_persistent_context(
             user_data_dir=str(profile_dir),
             headless=headless,
@@ -161,6 +162,67 @@ def _error_text(payload: dict[str, Any]) -> str:
     if isinstance(body, dict):
         return str(body.get("error") or body.get("message") or body)
     return str(body)
+
+
+_PROFILE_LOCK = "SingletonLock"
+
+
+def _refuse_a_held_profile(profile_dir: Path) -> None:
+    """Name the browser that owns the profile instead of failing cryptically.
+
+    Measured (ADR 0037 addendum): while any other Chromium holds the profile
+    directory — a leftover Playwright instance, or the operator's daily
+    browser opened with ``--user-data-dir`` pointed at it —
+    ``launch_persistent_context`` answers ``Opening in existing browser
+    session`` and the lane dies on a raw driver error. The lock is Chromium's
+    own ownership marker: a ``SingletonLock`` symlink whose target is
+    ``<hostname>-<pid>``. A dead owner is no problem (Chromium steals a stale
+    lock), and neither is a recycled pid that never opened this profile; a
+    live one gets the operator a sentence with a pid and a remedy in it.
+    """
+    holder = _profile_holder(profile_dir)
+    if holder is None:
+        return
+    pid, owner = holder
+    msg = (
+        f"the claim profile {profile_dir} is held by a running browser "
+        f"(pid {pid}: {owner}); the lane would hand its window to that session. "
+        f"Close that browser and rerun, or clear the lock by hand: "
+        f"rm -f {profile_dir / _PROFILE_LOCK}"
+    )
+    raise TailscaleClaimError(msg)
+
+
+def _profile_holder(profile_dir: Path) -> tuple[int, str] | None:
+    """(pid, description) for a live lock owner, or None when the lane may launch."""
+    try:
+        target = os.readlink(profile_dir / _PROFILE_LOCK)
+    except OSError:
+        return None
+    _, _, pid_text = target.rpartition("-")
+    if not pid_text.isdigit():
+        return None
+    pid = int(pid_text)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None  # dead owner: the lock is stale and Chromium takes it over
+    except PermissionError:
+        return pid, "a process owned by another user"
+    cmdline = _process_cmdline(pid)
+    if cmdline is None:
+        return pid, "a live process"  # non-Linux: liveness is all that can be proven
+    if str(profile_dir) not in cmdline:
+        return None  # pid recycled by something that never opened this profile
+    return pid, cmdline.split("\0", 1)[0] or "chromium"
+
+
+def _process_cmdline(pid: int) -> str | None:
+    try:
+        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return None
+    return raw.decode("utf-8", "replace").strip("\0") or None
 
 
 def _has_display() -> bool:

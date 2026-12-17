@@ -29,6 +29,8 @@ from dokploy_wizard.host_cage import (
     render_daemon_posture,
     ufw_edge_commands,
     ufw_pre_enable_commands,
+    ufw_status_has_iface_allow,
+    ufw_status_has_iface_deny,
 )
 from dokploy_wizard.host_ssh import (
     LEGACY_SSHD_DROPIN_PATH,
@@ -44,6 +46,7 @@ from dokploy_wizard.preflight import (
     _is_supported_ubuntu_version,
 )
 from dokploy_wizard.state import RawEnvInput, StateValidationError
+from dokploy_wizard.tailnets import MANAGEMENT_PORTS
 
 APT_INSTALL_PREFIX = "sudo apt-get update && sudo apt-get install -y"
 APT_LOCK_TIMEOUT_SECONDS = "600"
@@ -570,8 +573,7 @@ class UbuntuAptHostPrerequisiteBackend:
             for port in ("80/tcp", "443/tcp", "443/udp"):
                 if port not in status:
                     drift.append(f"ufw allow {port} missing")
-            if self._tailscale_enabled and "tailscale0" not in status:
-                drift.append("tailscale0 interface allow missing")
+            drift.extend(self._tailnet_ufw_drift(status))
 
         probe = (*docker_user_drop_rule(),)
         if subprocess.run(probe, check=False, capture_output=True).returncode != 0:
@@ -612,6 +614,38 @@ class UbuntuAptHostPrerequisiteBackend:
         if TRAEFIK_ACCESS_LOG_PATH not in monitored:
             drift.append("traefik jail is not tailing the edge access log")
         return tuple(drift)
+
+    def _tailnet_ufw_drift(self, status: str) -> list[str]:
+        """ADR 0036: the per-interface tailnet posture, in both directions.
+
+        A control-plane network needs its blanket interface allow; a data-only
+        network needs the management trio denied on that same interface. A
+        stale row of the wrong kind is as much drift as a missing one — the
+        toggle flip lands here, so the plan-neutral cage lane (ADR 0029)
+        re-renders the posture on the next real pass instead of waiting for an
+        operator to force the preflight phase by hand.
+        """
+        if not self._tailscale_enabled and not self._tailnet_ifaces:
+            return []
+        drift: list[str] = []
+        ifaces: list[tuple[str, bool]] = []
+        if self._tailscale_enabled:
+            # tailscale0 only exists when a join network owns the host daemon;
+            # a hosted-only box still carries its namespace lanes' veth postures.
+            ifaces.append(("tailscale0", self._tailscale0_control_plane))
+        ifaces.extend(self._tailnet_ifaces)
+        for iface, control_plane in ifaces:
+            if control_plane:
+                if not ufw_status_has_iface_allow(status, iface):
+                    drift.append(f"{iface} interface allow missing")
+                continue
+            missing = [
+                port for port in MANAGEMENT_PORTS if not ufw_status_has_iface_deny(status, iface, port)
+            ]
+            if missing:
+                ports = ", ".join(str(port) for port in missing)
+                drift.append(f"{iface} management deny missing for {ports}")
+        return drift
 
     def apply_cage(self) -> None:
         if self._cage_disabled:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -41,6 +42,7 @@ from dokploy_wizard.host_prereqs import (
 )
 from dokploy_wizard.preflight import HostFacts
 from dokploy_wizard.state import RawEnvInput
+from tests.unit.test_tailnets import BOX_UFW_STATUS, BOX_UFW_STATUS_BLANKET
 
 
 def _raw_env(values: dict[str, str]) -> RawEnvInput:
@@ -842,3 +844,101 @@ def test_apply_cage_creates_file_parents_before_teeing() -> None:
     write = "tee /var/lib/dokploy-wizard/goaccess.conf"
     assert parent in seen, seen
     assert seen.index(parent) < seen.index(write), seen
+
+
+# -- per-interface tailnet posture in the drift probe (ADR 0036) --------------------
+
+_BASE_ENV = {"STACK_NAME": "st", "ROOT_DOMAIN": "example.com", "HOST_CAGE_DISABLE": "false"}
+
+
+class _UfwListing:
+    """Seals every cage probe except the ufw listing the posture check reads."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, backend: Any, status: str) -> None:
+        import subprocess as subprocess_module
+
+        from dokploy_wizard.host_cage import TRAEFIK_ACCESS_LOG_PATH
+
+        self.status = status
+        monkeypatch.setattr(backend, "_run_capture", lambda command: self.status)
+        monkeypatch.setattr(backend, "_path_matches_rendered", lambda *a, **k: True)
+        monkeypatch.setattr(backend, "_daemon_posture_current", lambda: True)
+
+        class Result:
+            returncode = 0
+            stdout = TRAEFIK_ACCESS_LOG_PATH + "\n"
+
+        monkeypatch.setattr(subprocess_module, "run", lambda *a, **k: Result())
+
+
+def test_cage_drift_flags_a_stale_blanket_allow_after_the_toggle_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dokploy_wizard.tailscale.netns import net_names
+
+    veth = net_names("hosted").veth_host
+    backend = UbuntuAptHostPrerequisiteBackend(
+        _raw_env(
+            {
+                **_BASE_ENV,
+                "ENABLE_HEADSCALE": "true",
+                "TAILNETS": "personal,hosted",
+                "TAILNET_PERSONAL_AUTH_KEY": "tskey-p",
+                "TAILNET_PERSONAL_HOSTNAME": "box-p",
+                "TAILNET_PERSONAL_CONTROL_PLANE": "false",
+                "TAILNET_HOSTED_MODE": "hosted",
+                "TAILNET_HOSTED_CONTROL_PLANE": "true",
+            }
+        )
+    )
+    listing = _UfwListing(monkeypatch, backend, BOX_UFW_STATUS_BLANKET)
+    # The box still carries the blanket allow the pre-flip posture rendered,
+    # and has never learned the namespace lane's veth allow — the exact lag
+    # ADR 0036 flagged as an open item, now visible to the plan-neutral cage
+    # lane on every real pass instead of waiting on a forced preflight.
+    assert set(backend.cage_drift()) == {
+        "tailscale0 management deny missing for 22, 3000, 8124",
+        f"{veth} interface allow missing",
+    }
+    listing.status = BOX_UFW_STATUS
+    assert backend.cage_drift() == ()
+
+
+def test_cage_drift_flags_a_namespace_lane_missing_its_veth_allow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dokploy_wizard.tailscale.netns import net_names
+
+    backend = UbuntuAptHostPrerequisiteBackend(
+        _raw_env(
+            {
+                **_BASE_ENV,
+                "ENABLE_HEADSCALE": "true",
+                "TAILNETS": "hosted",
+                "TAILNET_HOSTED_MODE": "hosted",
+                "TAILNET_HOSTED_CONTROL_PLANE": "true",
+            }
+        )
+    )
+    _UfwListing(monkeypatch, backend, BOX_UFW_STATUS_BLANKET)
+    veth = net_names("hosted").veth_host
+    # Reference-box shape: the lane is live and control-plane, yet the cage
+    # never learned the veth allow because the old probe only knew tailscale0.
+    assert backend.cage_drift() == (f"{veth} interface allow missing",)
+
+
+def test_cage_drift_still_flags_the_legacy_missing_allow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = UbuntuAptHostPrerequisiteBackend(
+        _raw_env(
+            {
+                **_BASE_ENV,
+                "ENABLE_TAILSCALE": "true",
+                "TAILSCALE_AUTH_KEY": "tskey-x",
+                "TAILSCALE_HOSTNAME": "box-1",
+            }
+        )
+    )
+    _UfwListing(monkeypatch, backend, BOX_UFW_STATUS)
+    assert "tailscale0 interface allow missing" in backend.cage_drift()

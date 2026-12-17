@@ -7,7 +7,12 @@ import json
 
 import pytest
 
-from dokploy_wizard.host_cage import tailnet_management_deny_commands, ufw_pre_enable_commands
+from dokploy_wizard.host_cage import (
+    tailnet_management_deny_commands,
+    ufw_pre_enable_commands,
+    ufw_status_has_iface_allow,
+    ufw_status_has_iface_deny,
+)
 from dokploy_wizard.lifecycle import LifecyclePlan, classify_modify_request
 from dokploy_wizard.lifecycle.changes import applicable_phases_for
 from dokploy_wizard.state.env import resolve_desired_state
@@ -314,8 +319,13 @@ def test_ufw_pre_enable_renders_the_per_interface_posture() -> None:
     shells = _deny_shells(commands)
     # tailscale0 and v-bbb222h each get the guarded trio.
     assert len(shells) == 6
-    assert any("DENY IN[[:space:]]+tailscale0$" in s for s in shells)
-    assert any("DENY IN[[:space:]]+v-bbb222h$" in s for s in shells)
+    assert any(r"on tailscale0( \(v6\))?\s+DENY" in s for s in shells)
+    assert any(r"on v-bbb222h( \(v6\))?\s+DENY" in s for s in shells)
+    # Box-measured (ADR 0036 addendum): `ufw status` prints the interface in
+    # the To column — `22/tcp on tailscale0     DENY   Anywhere` — so a guard
+    # written as `DENY IN … <iface>$` never matched and re-inserted the trio
+    # on every apply.
+    assert not any("DENY IN[[:space:]]+" in s for s in shells)
     assert all("ufw insert 1 deny" in s for s in shells)
     # Lockout-safe ordering survives: enable lands last.
     assert flat[-1] == ("ufw", "--force", "enable")
@@ -334,6 +344,59 @@ def test_deny_commands_are_port_scoped_guarded_inserts() -> None:
         assert rule[0:2] == ("sh", "-c")
         assert f"port {port} proto tcp" in rule[2]
         assert "ufw insert 1 deny" in rule[2]
+
+
+# The reference box's own ``ufw status`` (2026-12-17), quoted verbatim apart
+# from whitespace: the interface rides the To column, and the plain listing
+# prints ``DENY`` where ``ufw status numbered`` prints ``DENY IN``. Both the
+# apply guard and the drift probe must match THIS shape.
+BOX_UFW_STATUS = """Status: active
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     LIMIT       Anywhere
+22/tcp on tailscale0       DENY        Anywhere
+3000/tcp on tailscale0     DENY        Anywhere
+8124/tcp on tailscale0     DENY        Anywhere
+8124/tcp (v6) on tailscale0 DENY        Anywhere (v6)
+Anywhere on v-4ca5c7h      ALLOW       Anywhere
+80/tcp                     ALLOW       Anywhere
+443/tcp                    ALLOW       Anywhere
+443/udp                    ALLOW       Anywhere
+"""
+
+BOX_UFW_STATUS_BLANKET = """Status: active
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     LIMIT       Anywhere
+Anywhere on tailscale0     ALLOW       Anywhere
+Anywhere (v6) on tailscale0 ALLOW       Anywhere (v6)
+80/tcp                     ALLOW       Anywhere
+443/tcp                    ALLOW       Anywhere
+443/udp                    ALLOW       Anywhere
+"""
+
+
+def test_iface_probes_match_the_measured_ufw_rendering() -> None:
+    for port in (22, 3000, 8124):
+        assert ufw_status_has_iface_deny(BOX_UFW_STATUS, "tailscale0", port)
+    assert not ufw_status_has_iface_deny(BOX_UFW_STATUS_BLANKET, "tailscale0", 22)
+    assert not ufw_status_has_iface_deny(BOX_UFW_STATUS, "tailscale1", 22)
+    assert ufw_status_has_iface_allow(BOX_UFW_STATUS_BLANKET, "tailscale0")
+    assert not ufw_status_has_iface_allow(BOX_UFW_STATUS, "tailscale0")
+
+
+def test_deny_guard_greps_the_measured_shape_not_the_numbered_one() -> None:
+    # One shape, two consumers: the guard that decides whether to insert must
+    # match what the drift probe parses, or every cage re-apply would pile a
+    # fresh deny trio on the box (the pre-fix guard's `DENY IN … <iface>$` read
+    # `ufw status numbered` off a plain `ufw status` and never matched).
+    for rule in tailnet_management_deny_commands(iface="tailscale0"):
+        guard = rule[2].split("||")[0]
+        assert "on tailscale0" in guard
+        assert r"\s+DENY" in guard
+        assert "DENY IN" not in guard
 
 
 # -- modify classifier ---------------------------------------------------------------

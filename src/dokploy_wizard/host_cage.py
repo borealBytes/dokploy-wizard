@@ -48,6 +48,7 @@ between; an optional daily heartbeat line proves the box alive on request.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -222,12 +223,39 @@ def tailnet_management_deny_commands(*, iface: str) -> tuple[tuple[str, ...], ..
                 "sh",
                 "-c",
                 (
-                    f"ufw status | grep -qE '{port}/tcp[[:space:]].*DENY IN[[:space:]]+{iface}$'"
+                    f"ufw status | grep -qE '{_iface_deny_pattern(port, iface)}'"
                     f" || ufw insert 1 deny in on {iface} to any port {port} proto tcp"
                 ),
             )
         )
     return tuple(guards)
+
+
+def _iface_deny_pattern(port: int, iface: str) -> str:
+    r"""The ``ufw status`` shape of one interface-scoped management deny.
+
+    ``ufw status`` prints an interface-scoped rule with the interface in the
+    To column, not beside the action: the reference box measured
+    ``8123/tcp on tailscale0     DENY        Anywhere`` plus the ``(v6)``
+    twin. A guard that looks for ``DENY IN … <iface>$`` never matches that
+    and re-inserts the trio on every apply (ADR 0036 addendum), so the
+    guard and the drift probe read this one shape. ``\s`` is the GNU-grep twin
+    of ``[[:space:]]``, so one pattern serves both. Interface names are the
+    deterministic lane names (``tailscale0``, ``v-<token>h``), never operator
+    text, so they interpolate as-is.
+    """
+    return rf"^{port}/tcp( \(v6\))? on {iface}( \(v6\))?\s+DENY"
+
+
+def ufw_status_has_iface_allow(status_text: str, iface: str) -> bool:
+    """True when ufw already carries a blanket allow on one interface."""
+    pattern = rf"^\s*\S+( \(v6\))? on {iface}( \(v6\))?\s+ALLOW"
+    return re.search(pattern, status_text, re.M) is not None
+
+
+def ufw_status_has_iface_deny(status_text: str, iface: str, port: int) -> bool:
+    """True when ufw already denies one management port on one interface."""
+    return re.search(_iface_deny_pattern(port, iface), status_text, re.M) is not None
 
 
 def ufw_edge_commands() -> tuple[tuple[str, ...], ...]:

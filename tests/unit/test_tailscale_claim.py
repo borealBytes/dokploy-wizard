@@ -10,13 +10,14 @@ own an assertion.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from dokploy_wizard import cli as cli_module
-from dokploy_wizard.tailscale import claim
+from dokploy_wizard.tailscale import claim, console_browser
 from dokploy_wizard.tailscale.claim import (
     TailscaleApi,
     TailscaleClaimError,
@@ -410,3 +411,73 @@ def test_verb_names_the_rows_when_net_id_is_unknown(
     rc = cli_module.main(["tailscale-claim", "--env-file", str(env), "--check", "--net-id", "work"])
     assert rc == 2
     assert "work" in capsys.readouterr().out
+
+
+# -- profile ownership: the named refusal (ADR 0037 addendum) ----------------------
+
+
+def _locked_profile(tmp_path: Path, *, target: str) -> Path:
+    profile = tmp_path / "playwright-tailscale"
+    profile.mkdir()
+    (profile / "SingletonLock").symlink_to(target)
+    return profile
+
+
+def test_a_foreign_browser_holding_the_profile_refuses_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The addendum's pitfall: `launch_persistent_context` answered "Opening in
+    # existing browser session" and the lane died on a raw driver error. The
+    # lock Chromium owns names the holder, so the refusal can too.
+    profile = _locked_profile(tmp_path, target="myhost-4242")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(
+        console_browser,
+        "_process_cmdline",
+        lambda pid: f"/usr/bin/chrome\0--user-data-dir={profile}\0--headless\0",
+    )
+    with pytest.raises(TailscaleClaimError) as excinfo:
+        console_browser._refuse_a_held_profile(profile)
+    message = str(excinfo.value)
+    assert "pid 4242" in message
+    assert "/usr/bin/chrome" in message
+    assert "SingletonLock" in message  # the remedy rides in the sentence
+
+
+def test_a_stale_lock_never_blocks_the_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = _locked_profile(tmp_path, target="myhost-4242")
+
+    def dead(pid: int, sig: int) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", dead)
+    console_browser._refuse_a_held_profile(profile)
+
+
+def test_a_recycled_pid_that_never_opened_the_profile_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = _locked_profile(tmp_path, target="myhost-4242")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(console_browser, "_process_cmdline", lambda pid: "/usr/bin/sleep\03600\0")
+    console_browser._refuse_a_held_profile(profile)
+
+
+def test_a_live_owner_without_a_readable_cmdline_still_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Non-Linux boxes have no /proc: liveness is all the probe can prove, and a
+    # wrong refusal is cheaper than a hung browser handoff.
+    profile = _locked_profile(tmp_path, target="myhost-4242")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(console_browser, "_process_cmdline", lambda pid: None)
+    with pytest.raises(TailscaleClaimError, match="a live process"):
+        console_browser._refuse_a_held_profile(profile)
+
+
+def test_no_lock_file_is_the_normal_case(tmp_path: Path) -> None:
+    profile = tmp_path / "playwright-tailscale"
+    profile.mkdir()
+    console_browser._refuse_a_held_profile(profile)
