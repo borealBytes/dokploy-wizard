@@ -154,6 +154,10 @@ class Runner:
     preauth_json: str = '{"user": {"id": 1}, "id": 1, "key": "hskey-auth-pak-abc"}'
     preauth_list_json: str | None = None  # overrides the LIST reply (masked keys)
     users_created: list[str] = field(default_factory=list)
+    # The answer to `tailscale debug prefs`: None keeps the daemon silent
+    # (empty stdout — the SSH convergence lane must then leave the node
+    # alone); a bool reports the RunSSH pref the toggle is compared against.
+    run_ssh: bool | None = None
 
     def __call__(self, command: list[str]) -> CommandResult:
         self.calls.append(command)
@@ -176,6 +180,14 @@ class Runner:
                 self.upped = True
                 return CommandResult(0, "", "")
             return CommandResult(1, "", "never connected")
+        if "debug" in command and "prefs" in command:
+            if self.run_ssh is None:
+                return CommandResult(0, "", "")
+            return CommandResult(
+                0,
+                json.dumps({"RunSSH": self.run_ssh, "Hostname": self.self_hostname}),
+                "",
+            )
         if "status" in command:
             if self.missing_binary:
                 raise FileNotFoundError("tailscale")
@@ -535,8 +547,8 @@ class FakeProvisioner:
             ipv6=None,
         )
 
-    def refresh(self, *, net_id: str, control_plane: bool) -> None:
-        self.refreshed.append({"net_id": net_id, "control_plane": control_plane})
+    def refresh(self, **kwargs: object) -> None:
+        self.refreshed.append(kwargs)
 
     def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None:
         del hostname
@@ -687,6 +699,11 @@ def test_dry_run_with_a_provisioner_probes_live_netns_health() -> None:
     rows = {row["net_id"]: row for row in phase.result.tailnets}
     assert rows["work"]["online"] is True
     assert rows["hosted"]["online"] is False
+    # The probe reports the live SSH pref too: None here means "the fake
+    # never spoke prefs", which the drift check must read as NOT drift.
+    assert rows["work"]["ssh_enabled"] is None
+    assert rows["work"]["enable_ssh"] is False
+    assert rows["work"]["dnat_ports"] == [22, 3000, 8124]
     assert provisioner.ensured == [] and provisioner.refreshed == []
 
 
@@ -705,7 +722,12 @@ def test_live_lane_converges_by_refresh_not_a_rejoin() -> None:
         state_dir=None,
     )
     assert [kwargs["net_id"] for kwargs in provisioner.ensured] == ["hosted"]
-    assert provisioner.refreshed == [{"net_id": "work", "control_plane": True}]
+    (refreshed,) = provisioner.refreshed
+    assert refreshed["net_id"] == "work"
+    assert refreshed["hostname"] == "box-w"
+    assert refreshed["login_server"] is None  # a joined extra net, not the hosted one
+    assert refreshed["enable_ssh"] is False
+    assert refreshed["control_plane"] is True
     rows = {row["net_id"]: row for row in phase.result.tailnets}
     assert rows["work"]["online"] is True
 
@@ -1011,15 +1033,26 @@ def test_refresh_restarts_only_when_a_rendered_byte_moved(tmp_path: Path) -> Non
     provisioner = _provisioner(tmp_path, runner)
     veth = net_names("hosted").veth_host
 
+    def _refresh(*, control_plane: bool) -> None:
+        provisioner.refresh(
+            net_id="hosted",
+            hostname="box-h",
+            login_server="https://head.example.com",
+            tags=(),
+            subnet_routes=(),
+            enable_ssh=False,
+            control_plane=control_plane,
+        )
+
     def _restarts() -> int:
         return len([call for call in runner.calls if call[:2] == ["systemctl", "restart"]])
 
-    provisioner.refresh(net_id="hosted", control_plane=True)
+    _refresh(control_plane=True)
     # First pass writes the lane's files: a fresh render is a real change.
     assert _restarts() == 1
     assert ["ufw", "allow", "in", "on", veth] in runner.calls
     runner.calls.clear()
-    provisioner.refresh(net_id="hosted", control_plane=True)
+    _refresh(control_plane=True)
     # Steady state: files rewritten with the same bytes, so the live daemon is
     # never blinked — but the posture still re-applies.
     assert _restarts() == 0
@@ -1027,5 +1060,125 @@ def test_refresh_restarts_only_when_a_rendered_byte_moved(tmp_path: Path) -> Non
     runner.calls.clear()
     # A toggle flip changes the rendered DNAT lines, so the lane restarts once
     # onto the new plumbing.
-    provisioner.refresh(net_id="hosted", control_plane=False)
+    _refresh(control_plane=False)
     assert _restarts() == 1
+    # A silent prefs socket is NOT a proven mismatch: refresh never re-`up`s
+    # (that is the spent-one-shot-key re-auth trap the ADR names).
+    assert not [call for call in runner.calls if "up" in call]
+
+
+# -- ENABLE_SSH convergence on live lanes (ADR 0036 addendum) -----------------------
+
+def _ups(runner: Runner) -> list[list[str]]:
+    return [call for call in runner.calls if call[0] == "tailscale" and "up" in call]
+
+
+def _refresh(
+    provisioner: ShellNetnsProvisioner, *, enable_ssh: bool, control_plane: bool
+) -> None:
+    provisioner.refresh(
+        net_id="hosted",
+        hostname="box-h",
+        login_server="https://head.example.com",
+        tags=("tag:dokploy",),
+        subnet_routes=(),
+        enable_ssh=enable_ssh,
+        control_plane=control_plane,
+    )
+
+
+def test_every_up_names_the_ssh_flag_explicitly(tmp_path: Path) -> None:
+    # Box-measured 2026-12-17: `up` on a REGISTERED node refuses to run
+    # without mentioning every non-default flag, so a lane that once joined
+    # with --ssh would wedge the next re-up if the flag set omitted it. The
+    # explicit false is both safe on a fresh join and the toggle-off lane.
+    runner = Runner()
+    _provisioner(tmp_path, runner).ensure(
+        net_id="hosted",
+        hostname="box-h",
+        login_server="https://head.example.com",
+        auth_key="pak-abc123",
+        tags=(),
+        subnet_routes=(),
+        enable_ssh=False,
+        control_plane=True,
+    )
+    (up,) = _ups(runner)
+    assert "--ssh=false" in up
+
+
+def test_refresh_reups_once_on_a_proven_ssh_pref_drift(tmp_path: Path) -> None:
+    runner = Runner(already_online=True, run_ssh=False)
+    _refresh(_provisioner(tmp_path, runner), enable_ssh=True, control_plane=True)
+    (up,) = _ups(runner)
+    assert "--ssh=true" in up
+    # A prefs move is not a re-registration: no auth key rides the command,
+    # and the non-default flags the daemon already runs under are named.
+    assert not [arg for arg in up if arg.startswith("--auth-key")]
+    assert "--hostname=box-h" in up
+    assert "--login-server=https://head.example.com" in up
+    assert "--advertise-tags=tag:dokploy" in up
+
+
+def test_refresh_converges_a_toggle_off_with_explicit_false(tmp_path: Path) -> None:
+    runner = Runner(already_online=True, run_ssh=True)
+    _refresh(_provisioner(tmp_path, runner), enable_ssh=False, control_plane=True)
+    (up,) = _ups(runner)
+    assert "--ssh=false" in up
+
+
+def test_refresh_leaves_matching_ssh_prefs_alone(tmp_path: Path) -> None:
+    runner = Runner(already_online=True, run_ssh=True)
+    _refresh(_provisioner(tmp_path, runner), enable_ssh=True, control_plane=True)
+    assert _ups(runner) == []
+
+
+def test_status_reports_the_live_ssh_pref(tmp_path: Path) -> None:
+    for pref, expected in ((True, True), (False, False), (None, None)):
+        provisioner = _provisioner(tmp_path, Runner(already_online=True, run_ssh=pref))
+        status = provisioner.status(net_id="hosted", hostname="box-h")
+        assert status is not None
+        assert status.ssh_enabled is expected
+
+
+def test_enable_ssh_carves_22_out_of_the_dnat_set(tmp_path: Path) -> None:
+    # The DNAT rule intercepts tailnet-originated :22 BEFORE local delivery,
+    # so on a control-plane net it would steal every connection from the
+    # node's own daemon-sshd; the carve-out is what makes the toggle mean
+    # Tailscale SSH instead of the host sshd.
+    provisioner = _provisioner(tmp_path, Runner())
+    provisioner.ensure(
+        net_id="hosted",
+        hostname="box-h",
+        login_server="https://head.example.com",
+        auth_key="pak-abc123",
+        tags=(),
+        subnet_routes=(),
+        enable_ssh=True,
+        control_plane=True,
+    )
+    script = (tmp_path / "lib" / "hosted" / "setup.sh").read_text(encoding="utf-8")
+    adds = [line for line in script.splitlines() if "-A PREROUTING" in line]
+    assert not [line for line in adds if "--dport 22" in line]
+    assert [line for line in adds if "--dport 3000" in line]
+    assert [line for line in adds if "--dport 8124" in line]
+    # The delete-then-add sweep still sweeps 22, so a lane that flips the
+    # toggle on converges its stale DNAT door away on the next apply.
+    deletes = [line for line in script.splitlines() if "-D PREROUTING" in line]
+    assert [line for line in deletes if "--dport 22" in line]
+
+
+def test_ladder_node_plan_matches_the_script(tmp_path: Path) -> None:
+    from dokploy_wizard.tailscale.netns import lane_dnat_ports, node_plan
+
+    assert node_plan("work", control_plane=True, enable_ssh=False)["dnat_ports"] == [
+        22,
+        3000,
+        8124,
+    ]
+    assert node_plan("work", control_plane=True, enable_ssh=True)["dnat_ports"] == [
+        3000,
+        8124,
+    ]
+    assert node_plan("work", control_plane=False, enable_ssh=True)["dnat_ports"] == []
+    assert lane_dnat_ports(control_plane=True, enable_ssh=True) == (3000, 8124)

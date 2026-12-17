@@ -89,7 +89,14 @@ healed it, and the now posture-aware cage probe found — on a plain noop
 modify — the veth allow that the old early-return had never applied. The
 lane's stale on-disk setup script (one revision behind its own live plumbing)
 re-rendered in the same pass, and the deny guard that had been matching a
-listing `ufw` never prints now matches the shape the box actually shows.
+listing `ufw` never prints now matches the shape the box actually shows. The
+last ⚠️ followed the same evening: `ENABLE_SSH` now converges on live lanes —
+a registered node takes a prefs-only re-`up` (box-measured: no re-auth, node
+never blinked), the flag is always named explicitly because `up` refuses
+otherwise, and a control-plane net yields its `:22` DNAT to the node's own
+SSH server while the toggle stands. What the wizard cannot mint is now named
+instead of hidden: headscale ships no SSH rules, so hosted-net sessions wait
+on a policy lane the addendum tracks.
 
 ## The pack graveyard
 

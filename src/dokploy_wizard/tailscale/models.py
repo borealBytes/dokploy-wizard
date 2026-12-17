@@ -26,6 +26,10 @@ class TailscaleNodeStatus:
     login_name: str | None
     ipv4: str | None
     ipv6: str | None
+    # The daemon's live RunSSH pref (ADR 0036 addendum); None when the lane
+    # could not be asked (older probes, unreadable prefs) — probes that see a
+    # bool can compare it against the net's ENABLE_SSH toggle.
+    ssh_enabled: bool | None = None
 
     def to_dict(self) -> dict[str, str | bool | None]:
         return {
@@ -34,6 +38,7 @@ class TailscaleNodeStatus:
             "login_name": self.login_name,
             "ipv4": self.ipv4,
             "ipv6": self.ipv6,
+            "ssh_enabled": self.ssh_enabled,
         }
 
 

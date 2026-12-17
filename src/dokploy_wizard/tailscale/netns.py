@@ -284,14 +284,39 @@ class NetnsNodeProvisioner(Protocol):
 
     def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None: ...
 
-    def refresh(self, *, net_id: str, control_plane: bool) -> None:
-        """Re-render a live lane's files + firewall posture; no re-join."""
+    def refresh(
+        self,
+        *,
+        net_id: str,
+        hostname: str,
+        login_server: str | None,
+        tags: tuple[str, ...],
+        subnet_routes: tuple[str, ...],
+        enable_ssh: bool,
+        control_plane: bool,
+    ) -> None:
+        """Re-render a live lane's files + posture, and re-up on an SSH drift."""
         ...
 
     def teardown(self, *, net_id: str) -> None: ...
 
 
-def node_plan(net_id: str, *, control_plane: bool) -> dict[str, object]:
+def lane_dnat_ports(*, control_plane: bool, enable_ssh: bool) -> tuple[int, ...]:
+    """Which management ports the netns DNAT carries (ADR 0036 addendum).
+
+    A control-plane net reaches the host's sshd/panel/report through DNAT on
+    the node's tailscale interface — except SSH itself once ENABLE_SSH is on:
+    then the node serves Tailscale SSH from inside the namespace, and a DNAT
+    rule for :22 would steal every tailnet-originated connection from
+    ``daemon-sshd`` before it is ever locally delivered. The script's
+    delete-then-add sweep makes the carve-out converge on the next apply.
+    """
+    if not control_plane:
+        return ()
+    return tuple(port for port in MANAGEMENT_PORTS if not (enable_ssh and port == 22))
+
+
+def node_plan(net_id: str, *, control_plane: bool, enable_ssh: bool = False) -> dict[str, object]:
     """Dry-run artifact: everything apply would write, minus the secrets."""
     names = net_names(net_id)
     return {
@@ -304,7 +329,7 @@ def node_plan(net_id: str, *, control_plane: bool) -> dict[str, object]:
         "veth_host": names.veth_host,
         "host_ip": names.host_ip,
         "ns_ip": names.ns_ip,
-        "dnat_ports": list(MANAGEMENT_PORTS) if control_plane else [],
+        "dnat_ports": list(lane_dnat_ports(control_plane=control_plane, enable_ssh=enable_ssh)),
         "ufw_allow_iface": names.veth_host if control_plane else None,
     }
 
@@ -396,7 +421,9 @@ class ShellNetnsProvisioner:
                 detail = installed.stderr.strip()
                 msg = "tailscale install failed for the namespace lane"
                 raise TailscaleError(f"{msg}: {detail}" if detail else msg)
-        changed = self._write_lane_files(names, control_plane=control_plane)
+        changed = self._write_lane_files(
+            names, control_plane=control_plane, enable_ssh=enable_ssh
+        )
         self._run_ok(["systemctl", "daemon-reload"])
         unit = f"{UNIT_PREFIX}{net_id}.service"
         self._run_ok(["systemctl", "enable", "--now", unit])
@@ -409,28 +436,27 @@ class ShellNetnsProvisioner:
         self._apply_iface_posture(names, control_plane=control_plane)
         up = self.status(net_id=net_id, hostname=hostname)
         if up is not None and up.online:
+            self._converge_ssh(
+                names,
+                hostname=hostname,
+                login_server=login_server,
+                tags=tags,
+                subnet_routes=subnet_routes,
+                enable_ssh=enable_ssh,
+                net_id=net_id,
+            )
             return up
-        command = [
-            TAILSCALE_BIN,
-            f"--socket={names.socket_path}",
-            "up",
-            # Fail loudly instead of hanging the whole pass: an unreachable
-            # control plane (or a silent one) makes `up` block forever —
-            # box-measured, 80+ minutes behind a DROPped FORWARD chain with
-            # an empty AuthURL.
-            "--timeout=120s",
-            f"--hostname={hostname}",
-            f"--auth-key={auth_key}",
-        ]
-        if login_server:
-            command.append(f"--login-server={login_server}")
-        if enable_ssh:
-            command.append("--ssh")
-        if tags:
-            command.append(f"--advertise-tags={','.join(tags)}")
-        if subnet_routes:
-            command.append(f"--advertise-routes={','.join(subnet_routes)}")
-        result = self._runner(command)
+        result = self._runner(
+            self._up_command(
+                names,
+                hostname=hostname,
+                login_server=login_server,
+                auth_key=auth_key,
+                tags=tags,
+                subnet_routes=subnet_routes,
+                enable_ssh=enable_ssh,
+            )
+        )
         if result.returncode != 0:
             detail = result.stderr.strip()
             msg = f"tailscale up failed for tailnet '{net_id}'"
@@ -443,27 +469,145 @@ class ShellNetnsProvisioner:
             )
         return status
 
-    def refresh(self, *, net_id: str, control_plane: bool) -> None:
-        """Re-render a LIVE lane's files and firewall posture, no re-join.
+    def refresh(
+        self,
+        *,
+        net_id: str,
+        hostname: str,
+        login_server: str | None,
+        tags: tuple[str, ...],
+        subnet_routes: tuple[str, ...],
+        enable_ssh: bool,
+        control_plane: bool,
+    ) -> None:
+        """Re-render a LIVE lane's files, posture, and SSH prefs, no re-join.
 
-        An online lane never needs ``tailscale up``, but the renderer may have
-        moved under it: the reference box ran a lane whose on-disk setup script
-        still carried the pre-fix 169.254 transit while the live plumbing had
-        moved to 169.253, so the next unit restart would have parked the node
-        on the range tailscaled's netmon refuses (ADR 0036 addendum). Writing
-        the files is cheap; restarting a working daemon is not, so the restart
-        only rides an actual byte change.
+        An online lane never needs a fresh registration, but the renderer and
+        the node's prefs may have moved under it: the reference box ran a lane
+        whose on-disk setup script still carried the pre-fix 169.254 transit
+        while the live plumbing had moved to 169.253 (one restart from a node
+        parked on the range tailscaled's netmon refuses), and the same early
+        return meant a flipped ``ENABLE_SSH`` never reached the running node
+        at all (ADR 0036 addendum). Writing the files is cheap; restarting a
+        working daemon is not, so the restart only rides an actual byte
+        change. The SSH pref is the cheap half: re-`up`ing a REGISTERED node
+        with the full flag set (no auth key — it is not a pref, and a re-up
+        must never look like a re-auth) just moves prefs, box-measured.
         """
         names = self._names(net_id)
-        changed = self._write_lane_files(names, control_plane=control_plane)
+        changed = self._write_lane_files(names, control_plane=control_plane, enable_ssh=enable_ssh)
         self._run_ok(["systemctl", "daemon-reload"])
         unit = f"{UNIT_PREFIX}{net_id}.service"
         self._run_ok(["systemctl", "enable", unit])
         self._apply_iface_posture(names, control_plane=control_plane)
         if changed:
             self._run_ok(["systemctl", "restart", unit])
+            self._wait_online(net_id=net_id, hostname=hostname)
+        self._converge_ssh(
+            names,
+            hostname=hostname,
+            login_server=login_server,
+            tags=tags,
+            subnet_routes=subnet_routes,
+            enable_ssh=enable_ssh,
+            net_id=net_id,
+        )
 
-    def _write_lane_files(self, names: NetNames, *, control_plane: bool) -> bool:
+    def _converge_ssh(
+        self,
+        names: NetNames,
+        *,
+        net_id: str,
+        hostname: str,
+        login_server: str | None,
+        tags: tuple[str, ...],
+        subnet_routes: tuple[str, ...],
+        enable_ssh: bool,
+    ) -> None:
+        """Re-up the registered node when its RunSSH pref misses the toggle.
+
+        Only a PROVEN mismatch re-ups: unreadable prefs (None) leave the node
+        alone, because a pointless ``up`` against a spent one-shot key is the
+        exact ADR-0036 re-auth trap. The re-up names every non-default flag
+        (``tailscale up`` on a registered node refuses otherwise, measured)
+        but never an auth key — registration is not what this is for.
+        """
+        current = self._prefs_ssh(names)
+        if current is None or current == enable_ssh:
+            return
+        result = self._runner(
+            self._up_command(
+                names,
+                hostname=hostname,
+                login_server=login_server,
+                auth_key=None,
+                tags=tags,
+                subnet_routes=subnet_routes,
+                enable_ssh=enable_ssh,
+            )
+        )
+        if result.returncode != 0:
+            detail = result.stderr.strip()
+            msg = f"tailscale up (SSH prefs) failed for tailnet '{net_id}'"
+            raise TailscaleError(f"{msg}: {detail}" if detail else msg)
+
+    def _up_command(
+        self,
+        names: NetNames,
+        *,
+        hostname: str,
+        login_server: str | None,
+        auth_key: str | None,
+        tags: tuple[str, ...],
+        subnet_routes: tuple[str, ...],
+        enable_ssh: bool,
+    ) -> list[str]:
+        command = [
+            TAILSCALE_BIN,
+            f"--socket={names.socket_path}",
+            "up",
+            # Fail loudly instead of hanging the whole pass: an unreachable
+            # control plane (or a silent one) makes `up` block forever —
+            # box-measured, 80+ minutes behind a DROPped FORWARD chain with
+            # an empty AuthURL.
+            "--timeout=120s",
+            f"--hostname={hostname}",
+        ]
+        if auth_key is not None:
+            command.append(f"--auth-key={auth_key}")
+        if login_server:
+            command.append(f"--login-server={login_server}")
+        # `--ssh=` is ALWAYS explicit: `up` on a registered node refuses to
+        # run without mentioning every non-default flag (measured 2026-12-17),
+        # so an omitted flag after an enabled SSH toggle would wedge the next
+        # re-up; the explicit false doubles as the toggle-off convergence.
+        command.append("--ssh=true" if enable_ssh else "--ssh=false")
+        if tags:
+            command.append(f"--advertise-tags={','.join(tags)}")
+        if subnet_routes:
+            command.append(f"--advertise-routes={','.join(subnet_routes)}")
+        return command
+
+    def _prefs_ssh(self, names: NetNames) -> bool | None:
+        """The lane daemon's RunSSH pref; None when the daemon cannot answer."""
+        import json
+
+        try:
+            result = self._runner(
+                [TAILSCALE_BIN, f"--socket={names.socket_path}", "debug", "prefs"]
+            )
+        except OSError:
+            return None
+        if result.returncode != 0 or not result.stdout.strip():
+            return None
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            return None
+        value = payload.get("RunSSH") if isinstance(payload, dict) else None
+        return bool(value) if isinstance(value, bool) else None
+
+    def _write_lane_files(self, names: NetNames, *, control_plane: bool, enable_ssh: bool) -> bool:
         """Write the unit + setup script; True when a rendered byte moved."""
         Path(names.script_path).parent.mkdir(parents=True, exist_ok=True)
         Path(names.unit_path).parent.mkdir(parents=True, exist_ok=True)
@@ -472,7 +616,7 @@ class ShellNetnsProvisioner:
             names.script_path,
             render_setup_script(
                 names,
-                dnat_ports=MANAGEMENT_PORTS if control_plane else (),
+                dnat_ports=lane_dnat_ports(control_plane=control_plane, enable_ssh=enable_ssh),
             ),
         ) or changed
         Path(names.script_path).chmod(0o755)
@@ -525,6 +669,7 @@ class ShellNetnsProvisioner:
             login_name=login_name if isinstance(login_name, str) else None,
             ipv4=ipv4,
             ipv6=ipv6,
+            ssh_enabled=self._prefs_ssh(names),
         )
 
     def teardown(self, *, net_id: str) -> None:

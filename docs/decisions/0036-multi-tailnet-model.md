@@ -115,11 +115,15 @@ the radio reseeds rows and carries typed credentials across.
   blanket `tailscale0` allow) — legacy tests pass unchanged.
 - ✅ Secrets follow the one rule the repo already teaches: 0600 files, never
   the state doc, never logs.
-- ⚠️ Tailscale SSH (`ENABLE_SSH`) is honored on the **host-daemon lane
-  only**; netns nodes get control-plane SSH through the DNAT-ed host sshd
-  (the cage allows the veth), and the unit does not run the `tailscale` SSH
-  fork inside the namespace. Documented gap, not a silent break: the field
-  round-trips but only the first join net's value reaches `tailscale up`.
+- ✅ Tailscale SSH (`ENABLE_SSH`) is honored on **every lane**: each net's
+  toggle rides that lane's `tailscale up` with the flag named explicitly, a
+  LIVE lane converges it by a prefs-only re-`up`, and a control-plane net
+  yields its `:22` DNAT to the node's own `daemon-sshd` while the toggle is
+  on (addendum 2026-12-17). With the toggle off, netns nodes keep the older
+  story: control-plane SSH through the DNAT-ed host sshd (the cage allows
+  the veth). One control-plane-side prerequisite the wizard cannot mint:
+  the net's ACLs must carry SSH rules — on a hosted net, headscale's shipped
+  default policy has none, and tailscaled says so itself (see addendum).
 - ✅ Live drift check (drift.py) verifies the host-daemon lane's owned reuse
   AND probes every namespace lane's live health through the provisioner's
   status socket: a lane that went offline — or answers under another name —
@@ -169,6 +173,13 @@ the radio reseeds rows and carries typed credentials across.
   change), and the veth firewall lands before the online shortcut —
   `tests/unit/test_tailnet_netns.py`. Drift entries for both verdicts and for
   the no-provisioner case: `tests/unit/test_lifecycle_drift.py`.
+- ENABLE_SSH convergence (addendum 2026-12-17): every `up` names `--ssh`
+  explicitly (fresh join and prefs-only re-`up`), a live lane re-`up`s only on
+  a proven `RunSSH` mismatch (silent prefs never re-auth a lane), the DNAT set
+  carves `:22` out when the toggle is on (plan rows and rendered script
+  agree), and both drift verdicts (mismatch flags, match and unknown pass) are
+  covered — `tests/unit/test_tailnet_netns.py`,
+  `tests/unit/test_lifecycle_drift.py`.
 - Cage posture drift (addendum 2026-12-17): the interface probes match the
   reference box's verbatim `ufw status` (both the blanket-allow and the
   per-port deny shapes, v4 and v6), the guard greps that shape and not the
@@ -437,4 +448,52 @@ proof that the second one was not hypothetical.
   (`tests/unit/test_host_cage.py::test_cage_drift_flags_a_stale_blanket_allow_after_the_toggle_moves`,
   `::test_cage_drift_flags_a_namespace_lane_missing_its_veth_allow`.)
 - Still open, unchanged in status: `ENABLE_SSH` reaches `tailscale up` on the
-  first join net only.
+  first join net only. *(Closed the same day — see the ENABLE_SSH addendum
+  below.)*
+
+## Addendum — 2026-12-17 (the last ⚠️: ENABLE_SSH on every lane)
+
+The ⚠️ line was stale in its mechanism and right in its consequence, and the
+box settled both. What was actually true: each netns lane already passed
+`--ssh` to its `tailscale up` **at join time**, but nothing ever reached a
+LIVE lane — `refresh()` re-rendered files and never re-`up`ped, so flipping
+`TAILNET_<ID>_ENABLE_SSH` on a converged box changed nothing; and the host
+daemon's reuse path short-circuited the same way.
+
+- **`tailscale up` on a registered node moves prefs without re-registering**
+  (box-measured 2026-12-17): `up --ssh --hostname=… --login-server=…` on the
+  live hosted lane flipped the pref (`RunSSH` in `tailscale debug prefs`) and
+  the node stayed `Running` — no re-auth, no key touched. But the CLI
+  **refuses to run unless every non-default flag is named**, so a later bare
+  re-`up` after an enabled toggle would have wedged the lane. The wizard now
+  always names the flag (`--ssh=true/--ssh=false`, both lanes; the explicit
+  false doubles as the toggle-off convergence), and the prefs re-`up` names
+  the full current flag set while carrying **no auth key** — a re-up must
+  never look like a re-auth, because a spent one-shot key is exactly the
+  ADR's measured re-auth trap. The convergence therefore acts only on a
+  PROVEN mismatch: unreadable prefs (`debug prefs` silent) leave the node
+  alone, and the drift probe reads `None` as not-drift.
+- **The `:22` DNAT is a door that must yield.** A control-plane netns net
+  DNATs tailnet-arriving `:22` to the host sshd — PREROUTING intercepts
+  before local delivery, so the node's own `daemon-sshd` never sees a
+  connection while the rule stands. `lane_dnat_ports()` carves `22` out of
+  the DNAT set when the net carries `ENABLE_SSH` (the plan rows say the same:
+  `dnat_ports: [3000, 8124]`), and the script's existing delete-then-add
+  sweep converges a stale `:22` rule away on the same pass. Toggle off and
+  the door returns, box-measured in both directions on the reference box
+  (`ip netns exec dw-hosted iptables -t nat -S PREROUTING` went 22-less and
+  back, node `Running` throughout).
+- **What the wizard cannot mint: the net's SSH rules.** With the toggle on,
+  tailscaled itself reported `Tailscale SSH enabled, but access controls
+  don't allow anyone to access this device` — headscale v0.29.8 ships its
+  default policy with **no `ssh` section**, and the pack renders no policy
+  file, so a hosted net needs SSH rules before sessions check. That is the
+  net's control plane speaking, same as SaaS ACLs on the join side; the
+  plumbing is now honest, the policy lane (a wizard-managed headscale
+  policy file, mirroring the SaaS `tagOwners` repair) is a named follow-up.
+- The dry-run probe reports `ssh_enabled` on every lane row (from
+  `tailscale debug prefs`, host daemon included), and the drift check flags
+  a bool-vs-desired mismatch — so a toggle flip is visible to `--dry-run`
+  and converges on the next real pass, no forced phase.
+  (`tests/unit/test_tailnet_netns.py`,
+  `tests/unit/test_lifecycle_drift.py::test_preserved_tailscale_phase_flags_an_ssh_pref_drift`.)

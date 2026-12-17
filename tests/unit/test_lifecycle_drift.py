@@ -959,7 +959,7 @@ def test_preserved_access_probe_resumes_pending_teardown(
 class _HostedLaneProvisioner:
     """One namespace lane whose status socket either answers or stays silent."""
 
-    def __init__(self, *, online: bool) -> None:
+    def __init__(self, *, online: bool, ssh_enabled: bool | None = None) -> None:
         self.status_calls = 0
         self._status = (
             TailscaleNodeStatus(
@@ -968,6 +968,7 @@ class _HostedLaneProvisioner:
                 login_name=None,
                 ipv4="100.64.0.1",
                 ipv6=None,
+                ssh_enabled=ssh_enabled,
             )
             if online
             else None
@@ -976,9 +977,8 @@ class _HostedLaneProvisioner:
     def ensure(self, **kwargs: object) -> TailscaleNodeStatus:
         raise AssertionError(f"dry run must not ensure: {kwargs}")
 
-    def refresh(self, *, net_id: str, control_plane: bool) -> None:
-        del net_id, control_plane
-        raise AssertionError("dry run must not refresh")
+    def refresh(self, **kwargs: object) -> None:
+        raise AssertionError(f"dry run must not refresh: {kwargs}")
 
     def status(self, *, net_id: str, hostname: str) -> TailscaleNodeStatus | None:
         del net_id, hostname
@@ -1058,5 +1058,36 @@ def test_namespace_lane_without_a_provisioner_keeps_the_ledger_proof() -> None:
         desired_state=desired_state,
         ownership_ledger=_hosted_ledger(),
         preserved_phases=("tailscale",),
+    )
+    assert [entry.status for entry in report.entries] == ["ok"]
+
+
+def test_preserved_tailscale_phase_flags_an_ssh_pref_drift() -> None:
+    # The ENABLE_SSH toggle round-trips; the ⚠️ it used to skip — a live
+    # lane whose RunSSH pref misses the toggle — now reads as drift, and the
+    # apply converges it with an explicit --ssh re-up (no re-auth).
+    raw_env, desired_state = _hosted_only_posture()
+    provisioner = _HostedLaneProvisioner(online=True, ssh_enabled=True)
+    with pytest.raises(LifecycleDriftError, match="hosted") as excinfo:
+        _validate(
+            raw_env=raw_env,
+            desired_state=desired_state,
+            ownership_ledger=_hosted_ledger(),
+            preserved_phases=("tailscale",),
+            tailscale_netns_backend=provisioner,
+        )
+    entries = cast(Any, excinfo.value).report.entries
+    assert entries[0].status == "drift"
+    assert "SSH prefs drifted" in entries[0].detail
+
+
+def test_preserved_tailscale_phase_accepts_matching_ssh_prefs() -> None:
+    raw_env, desired_state = _hosted_only_posture()
+    report = _validate(
+        raw_env=raw_env,
+        desired_state=desired_state,
+        ownership_ledger=_hosted_ledger(),
+        preserved_phases=("tailscale",),
+        tailscale_netns_backend=_HostedLaneProvisioner(online=True, ssh_enabled=False),
     )
     assert [entry.status for entry in report.entries] == ["ok"]

@@ -126,6 +126,21 @@ class ShellTailscaleBackend:
             self._ensure_daemon_running()
         existing = self.get_status(resource_name)
         if existing is not None and existing.online:
+            # ADR 0036 addendum: an online owned node still converges its SSH
+            # pref. Only a PROVEN mismatch re-ups (unreadable prefs leave the
+            # node alone — a pointless `up` against a spent one-shot key is
+            # the re-auth trap); the re-up names every non-default flag and
+            # no auth key, so it moves prefs instead of re-registering.
+            if (
+                existing.ssh_enabled is not None
+                and existing.ssh_enabled != enable_ssh
+            ):
+                self._reup_ssh_pref(
+                    resource_name,
+                    enable_ssh=enable_ssh,
+                    tags=tags,
+                    subnet_routes=subnet_routes,
+                )
             return TailscaleManagedResource(
                 action="reuse_existing",
                 resource_id=resource_name,
@@ -140,9 +155,12 @@ class ShellTailscaleBackend:
             "--timeout=120s",
             f"--auth-key={auth_key}",
             f"--hostname={resource_name}",
+            # Always explicit (ADR 0036 addendum): `up` on a registered node
+            # refuses to run without mentioning every non-default flag, so an
+            # omitted flag after an enabled SSH toggle would wedge the next
+            # re-up; the explicit false doubles as the toggle-off convergence.
+            "--ssh=true" if enable_ssh else "--ssh=false",
         ]
-        if enable_ssh:
-            command.append("--ssh")
         if tags:
             command.append(f"--advertise-tags={','.join(tags)}")
         if subnet_routes:
@@ -195,7 +213,58 @@ class ShellTailscaleBackend:
             login_name=login_name,
             ipv4=ipv4,
             ipv6=ipv6,
+            ssh_enabled=self._prefs_ssh(),
         )
+
+    def _prefs_ssh(self) -> bool | None:
+        """The host daemon's RunSSH pref; None when the daemon cannot answer.
+
+        Best-effort by contract: a lane whose prefs cannot be read is left
+        exactly as it is — the caller only acts on a proven mismatch, so an
+        older daemon or a silent socket never triggers a re-up.
+        """
+        try:
+            result = self._run_tailscale_command(["tailscale", "debug", "prefs"])
+        except (TailscaleError, OSError):
+            return None
+        if result.returncode != 0 or not result.stdout.strip():
+            return None
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            return None
+        value = payload.get("RunSSH") if isinstance(payload, dict) else None
+        return value if isinstance(value, bool) else None
+
+    def _reup_ssh_pref(
+        self,
+        resource_name: str,
+        *,
+        enable_ssh: bool,
+        tags: tuple[str, ...],
+        subnet_routes: tuple[str, ...],
+    ) -> None:
+        # Same rule as the namespace lane (measured 2026-12-17): `up` on a
+        # registered node must name every non-default flag, and names no
+        # auth key — this moves prefs, it does not re-register.
+        command = [
+            "tailscale",
+            "up",
+            "--timeout=120s",
+            f"--hostname={resource_name}",
+            "--ssh=true" if enable_ssh else "--ssh=false",
+        ]
+        if tags:
+            command.append(f"--advertise-tags={','.join(tags)}")
+        if subnet_routes:
+            command.append(f"--advertise-routes={','.join(subnet_routes)}")
+        result = self._run_tailscale_command(command)
+        if result.returncode != 0:
+            stderr = result.stderr.strip()
+            msg = "tailscale up (SSH prefs) failed"
+            if stderr:
+                msg = f"{msg}: {stderr}"
+            raise TailscaleError(msg)
 
     def disconnect(self) -> None:
         result = self._run_tailscale_command(["tailscale", "down"])
@@ -356,8 +425,14 @@ def reconcile_tailscale(
                 "lane": "host-daemon",
                 "hostname": primary.hostname,
                 "control_plane": primary.control_plane,
+                "enable_ssh": primary.enable_ssh,
                 "online": bool(
                     primary_phase.result.status is not None and primary_phase.result.status.online
+                ),
+                "ssh_enabled": (
+                    None
+                    if primary_phase.result.status is None
+                    else primary_phase.result.status.ssh_enabled
                 ),
                 "outcome": primary_phase.result.outcome,
             }
@@ -655,6 +730,7 @@ def _reconcile_namespace_lane(
         "label": net.label,
         "hostname": net.hostname,
         "control_plane": net.control_plane,
+        "enable_ssh": net.enable_ssh,
     }
     if net.mode == "hosted":
         headscale_hostname = desired_state.hostnames.get("headscale")
@@ -664,7 +740,9 @@ def _reconcile_namespace_lane(
             )
         login_server = f"https://{headscale_hostname}"
     if dry_run:
-        plan = node_plan(net.net_id, control_plane=net.control_plane)
+        plan = node_plan(
+            net.net_id, control_plane=net.control_plane, enable_ssh=net.enable_ssh
+        )
         row: dict[str, object] = {
             **identity,
             **plan,
@@ -678,6 +756,7 @@ def _reconcile_namespace_lane(
             # check instead of being proved only by the next apply.
             status = provisioner.status(net_id=net.net_id, hostname=str(net.hostname))
             row["online"] = status is not None and status.online
+            row["ssh_enabled"] = None if status is None else status.ssh_enabled
         return row
     if provisioner is None:
         raise TailscaleError(
@@ -707,16 +786,30 @@ def _reconcile_namespace_lane(
         )
     else:
         # A live lane still converges: the setup script and unit re-render, the
-        # veth firewall posture re-applies, and the daemon only restarts when a
-        # rendered byte actually moved (ADR 0036 addendum — the reference box
-        # kept a lane whose on-disk plumbing was a revision behind its live one).
-        provisioner.refresh(net_id=net.net_id, control_plane=net.control_plane)
-    plan = node_plan(net.net_id, control_plane=net.control_plane)
+        # veth firewall posture re-applies, the SSH pref re-ups when it misses
+        # the toggle, and the daemon only restarts when a rendered byte
+        # actually moved (ADR 0036 addendum — the reference box kept a lane
+        # whose on-disk plumbing was a revision behind its live one, and a
+        # flipped ENABLE_SSH never reached the running node at all).
+        provisioner.refresh(
+            net_id=net.net_id,
+            hostname=str(net.hostname),
+            login_server=login_server,
+            tags=net.tags,
+            subnet_routes=net.subnet_routes,
+            enable_ssh=net.enable_ssh,
+            control_plane=net.control_plane,
+        )
+        # Re-read after the convergence so the row reports what the lane now
+        # is, not what it was when the pass walked in.
+        status = provisioner.status(net_id=net.net_id, hostname=str(net.hostname)) or status
+    plan = node_plan(net.net_id, control_plane=net.control_plane, enable_ssh=net.enable_ssh)
     return {
         **identity,
         **plan,
         "outcome": "applied" if status.online else "applied-offline",
         "online": status.online,
+        "ssh_enabled": status.ssh_enabled,
         "resource_id": f"{net.hostname}@{net.net_id}",
     }
 

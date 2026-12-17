@@ -215,6 +215,27 @@ def _validate_phase(
                         f"desired hostname: {', '.join(offline)}; the apply re-claims them in place."
                     ),
                 )
+            # ADR 0036 addendum: the ENABLE_SSH toggle is only half honored
+            # when the running node's RunSSH pref misses it. Both lanes carry
+            # the pair of booleans; a mismatch is drift the apply converges by
+            # re-`up`ing with the explicit --ssh flag (prefs move, the node
+            # never re-registers). An unknown current pref (None) is not drift.
+            ssh_drift = sorted(
+                str(row.get("net_id"))
+                for row in tailscale.tailnets
+                if isinstance(row.get("enable_ssh"), bool)
+                and isinstance(row.get("ssh_enabled"), bool)
+                and row["enable_ssh"] != row["ssh_enabled"]
+            )
+            if ssh_drift:
+                return DriftEntry(
+                    phase=phase,
+                    status="drift",
+                    detail=(
+                        f"Tailscale SSH prefs drifted on: {', '.join(ssh_drift)}; "
+                        "the apply re-ups them with the explicit --ssh flag."
+                    ),
+                )
             return DriftEntry(
                 phase=phase, status="ok", detail="Tailscale ownership remains aligned."
             )
