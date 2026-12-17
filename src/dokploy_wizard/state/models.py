@@ -407,6 +407,14 @@ class Tailnet:
     tags: tuple[str, ...] = ()
     subnet_routes: tuple[str, ...] = ()
     enable_ssh: bool = False
+    # ADR 0036 policy-lane addendum: the OS users the hosted net's ssh rule
+    # admits (``TAILNET_<ID>_SSH_USERS``; the stored default mirrors the
+    # documented one so state round-trips are honest).
+    ssh_users: tuple[str, ...] = ("root",)
+    # ``TAILNET_<ID>_POLICY_JSON``: an operator policy document the lane
+    # converges instead of the wizard-generated one (escape hatch, not an
+    # ownership handover — the wizard still compares, checks, and sets).
+    policy_json: str | None = None
 
     def __post_init__(self) -> None:
         if not NET_ID_PATTERN.match(self.net_id):
@@ -424,13 +432,22 @@ class Tailnet:
         if sorted(self.subnet_routes) != list(self.subnet_routes):
             msg = f"Tailnet {self.net_id!r} subnet routes must be stored in sorted order."
             raise StateValidationError(msg)
+        if not self.ssh_users:
+            msg = f"Tailnet {self.net_id!r} ssh_users cannot be empty (use the default)."
+            raise StateValidationError(msg)
+        if sorted(self.ssh_users) != list(self.ssh_users):
+            msg = f"Tailnet {self.net_id!r} ssh_users must be stored in sorted order."
+            raise StateValidationError(msg)
+        if self.policy_json is not None and self.policy_json.strip() == "":
+            msg = f"Tailnet {self.net_id!r} policy_json cannot be an empty string."
+            raise StateValidationError(msg)
 
     @property
     def is_join(self) -> bool:
         return self.mode == "join"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "net_id": self.net_id,
             "mode": self.mode,
             "label": self.label,
@@ -440,6 +457,13 @@ class Tailnet:
             "subnet_routes": list(self.subnet_routes),
             "enable_ssh": self.enable_ssh,
         }
+        # Only non-default policy-lane knobs join the document, so pre-0036
+        # state docs stay byte-identical on round-trip.
+        if self.ssh_users != ("root",):
+            payload["ssh_users"] = list(self.ssh_users)
+        if self.policy_json is not None:
+            payload["policy_json"] = self.policy_json
+        return payload
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "Tailnet":
@@ -456,6 +480,8 @@ class Tailnet:
             tags=_require_string_list(payload, "tags"),
             subnet_routes=_require_string_list(payload, "subnet_routes"),
             enable_ssh=_optional_bool(payload, "enable_ssh", default=False),
+            ssh_users=_optional_string_list(payload, "ssh_users") or ("root",),
+            policy_json=_require_optional_nonempty_string(payload, "policy_json"),
         )
 
 

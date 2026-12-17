@@ -1403,3 +1403,119 @@ def test_reconcile_pushes_the_hosted_policy_on_a_real_provisioner(
     # With the toggle off no ssh rule was pushed; the document is on disk.
     staged = json.loads(Path(policy.calls[2][2]).read_text(encoding="utf-8"))  # docker cp source
     assert "ssh" not in staged
+
+
+def test_hosted_policy_document_uses_the_ssh_users_knob() -> None:
+    doc: dict[str, Any] = hosted_policy_document(
+        tags=(), enable_ssh=True, ssh_users=("admin", "root")
+    )
+    (rule,) = doc["ssh"]
+    # The TAILNET_<ID>_SSH_USERS csv lands verbatim in the one ssh rule.
+    assert rule["users"] == ["admin", "root"]
+    # Empty falls back to the documented default rather than an invalid rule
+    # (the server rejects users:[] the same way it rejects "*").
+    fallback: dict[str, Any] = hosted_policy_document(
+        tags=(), enable_ssh=True, ssh_users=()
+    )
+    (rule,) = fallback["ssh"]
+    assert rule["users"] == ["root"]
+
+
+def test_policy_override_document_replaces_the_generated_one(tmp_path: Path) -> None:
+    # The operator's TAILNET_<ID>_POLICY_JSON is an override of the CONTENT,
+    # not of the ownership: the lane still compare/check/set-stages it.
+    override: dict[str, object] = {
+        "acls": [{"action": "accept", "src": ["group:ops"], "dst": ["tag:web:80"]}]
+    }
+    runner = PolicyRunner()
+    provisioner = _provisioner(tmp_path, cast("Runner", runner))
+    outcome = provisioner.ensure_hosted_policy(
+        net_id="hosted",
+        service_name="stack-headscale",
+        tags=("tag:dokploy",),
+        enable_ssh=True,
+        ssh_users=("root",),
+        policy_document=override,
+    )
+    assert outcome == "pushed"
+    staged = json.loads((Path(provisioner._names("hosted").statedir) / "policy.json").read_text())
+    assert staged == override
+    # The generated document's shape (tagOwners, ssh rules) is absent — the
+    # operator wrote the whole document, and the wizard converges exactly it.
+    assert "tagOwners" not in staged and "ssh" not in staged
+
+
+def test_policy_override_still_skips_the_set_when_the_server_agrees(tmp_path: Path) -> None:
+    override: dict[str, object] = {
+        "acls": [{"action": "accept", "src": ["group:ops"], "dst": ["tag:web:80"]}]
+    }
+    runner = PolicyRunner(current=json.dumps(override, sort_keys=True))
+    outcome = headscale_policy_sync(
+        runner, container="hs1", document=override, stage_path=tmp_path / "p.json"
+    )
+    assert outcome == "unchanged"
+    assert not [c for c in _policy_commands(runner) if "set" in c or "cp" in c]
+
+
+def test_policy_override_must_be_a_json_object() -> None:
+    from dokploy_wizard.state.models import Tailnet
+    from dokploy_wizard.tailscale.reconciler import _hosted_policy_override
+
+    def net(raw: str | None) -> Tailnet:
+        return Tailnet(
+            net_id="hosted",
+            mode="hosted",
+            label="hosted",
+            control_plane=True,
+            hostname="box-hosted",
+            policy_json=raw,
+        )
+
+    assert _hosted_policy_override(net(None)) is None
+    assert _hosted_policy_override(net('{"acls": []}')) == {"acls": []}
+    with pytest.raises(TailscaleError, match="not valid JSON"):
+        _hosted_policy_override(net("{oops"))
+    with pytest.raises(TailscaleError, match="JSON object"):
+        _hosted_policy_override(net('["acls"]'))
+
+
+def test_reconcile_pushes_the_operator_override(tmp_path: Path) -> None:
+    lane = Runner(already_online=True, self_hostname="st-hosted")
+    policy = PolicyRunner()
+
+    def combined(command: list[str]) -> CommandResult:
+        if command[0] == "docker":
+            return policy(command)
+        return lane(command)
+
+    raw_env = RawEnvInput(
+        format_version=1,
+        values={
+            "ROOT_DOMAIN": "example.com",
+            "STACK_NAME": "st",
+            "ENABLE_HEADSCALE": "true",
+            "TAILNETS": "hosted",
+            "TAILNET_HOSTED_MODE": "hosted",
+            "TAILNET_HOSTED_AUTH_KEY": "pak-abc123",
+            "TAILNET_HOSTED_HOSTNAME": "st-hosted",
+            "TAILNET_HOSTED_CONTROL_PLANE": "true",
+            "TAILNET_HOSTED_ENABLE_SSH": "true",
+            "TAILNET_HOSTED_SSH_USERS": "deploy,root",
+        },
+    )
+    state = resolve_desired_state(raw_env)
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=raw_env,
+        desired_state=state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=FakeBackend(),
+        provisioner=_provisioner(tmp_path, cast("Runner", combined)),
+        state_dir=tmp_path / "state-dir",
+    )
+    (row,) = phase.result.tailnets
+    assert row["policy"] == "pushed"
+    copy = next(call for call in policy.calls if call[:2] == ["docker", "cp"])
+    staged = json.loads(Path(copy[2]).read_text(encoding="utf-8"))
+    # The knob reached the document: the users list is the operator's csv.
+    assert staged["ssh"][0]["users"] == ["deploy", "root"]

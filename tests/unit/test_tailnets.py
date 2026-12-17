@@ -22,6 +22,7 @@ from dokploy_wizard.state.models import (
     OwnershipLedger,
     RawEnvInput,
     StateValidationError,
+    Tailnet,
 )
 from dokploy_wizard.tailnets import (
     cage_posture,
@@ -456,3 +457,49 @@ def test_rotating_a_join_key_still_replans_tailscale_only() -> None:
     assert plan.mode == "modify"
     # The standing Access sweep folds behind every real modify (ADR 0029).
     assert plan.phases_to_run == ("tailscale", "cloudflare_access")
+
+
+# -- policy-lane knobs (ADR 0036 addendum) -----------------------------------------
+
+
+def test_per_net_policy_knobs_resolve_default_and_round_trip() -> None:
+    nets = resolve_tailnets(
+        {
+            **BASE,
+            "ENABLE_HEADSCALE": "true",
+            "TAILNETS": "hosted",
+            "TAILNET_HOSTED_MODE": "hosted",
+        },
+        stack_name="wizard-stack",
+    )
+    (plain,) = nets
+    # The stored default mirrors the documented one, and both knobs stay out
+    # of the env writer and the state document when untouched.
+    assert plain.ssh_users == ("root",) and plain.policy_json is None
+    assert "TAILNET_HOSTED_SSH_USERS" not in tailnet_env_lines(nets)
+    assert "ssh_users" not in plain.to_dict() and "policy_json" not in plain.to_dict()
+
+    nets = resolve_tailnets(
+        {
+            **BASE,
+            "ENABLE_HEADSCALE": "true",
+            "TAILNETS": "hosted",
+            "TAILNET_HOSTED_MODE": "hosted",
+            "TAILNET_HOSTED_SSH_USERS": "admin,root,admin",
+            "TAILNET_HOSTED_POLICY_JSON": '{"acls": [{"action": "accept", "src": ["*"],'
+            ' "dst": ["*:*"]}]}',
+        },
+        stack_name="wizard-stack",
+    )
+    (knobbed,) = nets
+    assert knobbed.ssh_users == ("admin", "root")  # csv lane: dedup + sorted
+    assert json.loads(str(knobbed.policy_json))["acls"]
+    values = tailnet_env_lines(nets)
+    assert values["TAILNET_HOSTED_SSH_USERS"] == "admin,root"
+    again = resolve_tailnets(
+        {**BASE, "ENABLE_HEADSCALE": "true", **values}, stack_name="wizard-stack"
+    )
+    assert [net.to_dict() for net in again] == [net.to_dict() for net in nets]
+    # The state document carries both knobs verbatim and rebuilds equal.
+    doc = json.loads(json.dumps(knobbed.to_dict()))
+    assert Tailnet.from_dict(doc) == knobbed

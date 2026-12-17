@@ -90,6 +90,11 @@ class TailnetRow:
     auth_key: str = ""  # join mode; empty = hydrated value absent and none typed
     tags: str = ""  # raw csv typed by the operator ("tag:a,tag:b")
     enable_ssh: bool = False
+    # Advanced policy-lane knobs (ADR 0036 addendum): carried raw so a TUI
+    # re-save never silently drops keys an operator set in the env file by
+    # hand; the network screen simply does not render them.
+    ssh_users: str = ""  # raw csv ("root,admin"); empty = the documented default
+    policy_json: str = ""  # operator POLICY_JSON override, verbatim
 
     def env_entry(self, *, stack_name: str) -> "Tailnet":
         """The state-layer entry for this row (shared vocabulary, no copy)."""
@@ -105,6 +110,11 @@ class TailnetRow:
             auth_key=self.auth_key or None,
             tags=tags,
             enable_ssh=self.enable_ssh,
+            ssh_users=(
+                tuple(sorted({i.strip() for i in self.ssh_users.split(",") if i.strip()}))
+                or ("root",)
+            ),
+            policy_json=self.policy_json.strip() or None,
         )
 
 
@@ -169,6 +179,8 @@ def _hydrate_tailnet_rows(values: dict[str, str]) -> list[TailnetRow]:
                 auth_key=fields.get("AUTH_KEY", ""),
                 tags=fields.get("TAGS", ""),
                 enable_ssh=fields.get("ENABLE_SSH", "false").lower() == "true",
+                ssh_users=fields.get("SSH_USERS", ""),
+                policy_json=fields.get("POLICY_JSON", ""),
             )
         )
     if not rows and (legacy["TAILSCALE_AUTH_KEY"] or legacy["TAILSCALE_HOSTNAME"]):

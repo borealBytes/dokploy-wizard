@@ -410,6 +410,8 @@ class ShellNetnsProvisioner:
         service_name: str,
         tags: tuple[str, ...],
         enable_ssh: bool,
+        ssh_users: tuple[str, ...] = ("root",),
+        policy_document: dict[str, object] | None = None,
     ) -> str:
         """Converge the hosted net's headscale policy document (ADR 0036).
 
@@ -419,13 +421,23 @@ class ShellNetnsProvisioner:
         row. This is the hosted mirror of the SaaS claim lane's policy
         repair: it makes ENABLE_SSH on a hosted net mean a checked-in
         session, not just a pref the node announces.
+
+        ``policy_document`` is the ``TAILNET_<ID>_POLICY_JSON`` escape
+        hatch: when the operator supplies a document, the lane converges
+        *that* instead of the generated one — an override of the content,
+        not of the ownership: the wizard still compares, checks, and sets,
+        so a drifted server gets the operator's doc back, exactly as it
+        would get the wizard's.
         """
         container = find_headscale_container(self._runner, service_name=service_name)
         names = self._names(net_id)
+        document = policy_document if policy_document is not None else hosted_policy_document(
+            tags=tags, enable_ssh=enable_ssh, ssh_users=ssh_users
+        )
         return headscale_policy_sync(
             self._runner,
             container=container,
-            document=hosted_policy_document(tags=tags, enable_ssh=enable_ssh),
+            document=document,
             stage_path=Path(names.statedir) / "policy.json",
         )
 
@@ -881,7 +893,10 @@ POLICY_CONTAINER_PATH = "/tmp/dokploy-wizard-policy.json"
 
 
 def hosted_policy_document(
-    *, tags: tuple[str, ...], enable_ssh: bool
+    *,
+    tags: tuple[str, ...],
+    enable_ssh: bool,
+    ssh_users: tuple[str, ...] = ("root",),
 ) -> dict[str, object]:
     """The policy document the wizard owns on a hosted net's headscale.
 
@@ -901,8 +916,9 @@ def hosted_policy_document(
     * ``tagOwners`` covers every advertised tag with ``@all`` — the hosted
       mirror of the SaaS claim lane's repair (ADR 0037),
     * the ``ssh`` rule exists only when a net carries ``ENABLE_SSH``: every
-      tailnet identity may reach member devices as ``root`` when nothing is
-      tagged; with tags the dst narrows to those tags on :22.
+      tailnet identity may reach member devices as ``ssh_users`` (the
+      ``TAILNET_<ID>_SSH_USERS`` knob; ``root`` documented default) when
+      nothing is tagged; with tags the dst narrows to those tags on :22.
     """
     policy: dict[str, object] = {
         "acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],
@@ -912,7 +928,12 @@ def hosted_policy_document(
     if enable_ssh:
         dst = [f"{tag}:22" for tag in tags] or ["autogroup:member"]
         policy["ssh"] = [
-            {"action": "accept", "src": ["@all"], "dst": dst, "users": ["root"]}
+            {
+                "action": "accept",
+                "src": ["@all"],
+                "dst": dst,
+                "users": list(ssh_users) or ["root"],
+            }
         ]
     return policy
 

@@ -817,6 +817,8 @@ def _reconcile_namespace_lane(
                 service_name=f"{desired_state.stack_name}-headscale",
                 tags=net.tags,
                 enable_ssh=net.enable_ssh,
+                ssh_users=net.ssh_users,
+                policy_document=_hosted_policy_override(net),
             )
     plan = node_plan(net.net_id, control_plane=net.control_plane, enable_ssh=net.enable_ssh)
     return {
@@ -828,6 +830,32 @@ def _reconcile_namespace_lane(
         "policy": policy_outcome,
         "resource_id": f"{net.hostname}@{net.net_id}",
     }
+
+
+def _hosted_policy_override(net: "Tailnet") -> dict[str, object] | None:
+    """Parse ``TAILNET_<ID>_POLICY_JSON`` into the lane's document override.
+
+    A named refusal beats a server-side parse error: the value must be a
+    JSON *object*, because everything else (arrays, scalars, typos) means
+    the operator's env file is not holding a policy document.
+    """
+    import json
+
+    raw = net.policy_json
+    if raw is None:
+        return None
+    try:
+        payload: object = json.loads(raw)
+    except ValueError as error:
+        raise TailscaleError(
+            f"Tailnet '{net.net_id}' POLICY_JSON is not valid JSON: {error}"
+        ) from error
+    if not isinstance(payload, dict):
+        raise TailscaleError(
+            f"Tailnet '{net.net_id}' POLICY_JSON must be a JSON object (a policy "
+            "document), not an array or scalar."
+        )
+    return {str(key): value for key, value in payload.items()}
 
 
 def _ensure_hosted_key(

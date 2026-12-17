@@ -101,7 +101,11 @@ policy document pushed over the distroless CLI's `policy check`/`set`,
 compare-first so a settled net is a skip, measured v2 ssh schema stricter
 than the docs suggest). One proof stays named: a session check needs a human
 device in the net; a preauth-only tailnet compiles zero netmap SSH rules.
-The same evening the last ADR 0037 follow-up closed as code: `contabo-claim` — operator-side, no browser (Contabo
+The policy lane then took its customization knobs on the same model the lane was
+built on: `TAILNET_<ID>_SSH_USERS` decides who the ssh rule admits, and
+`TAILNET_<ID>_POLICY_JSON` hands the lane a hand-written document it still
+compares, checks, sets, and re-asserts — content override, not ownership
+handover. The same evening the last ADR 0037 follow-up closed as code: `contabo-claim` — operator-side, no browser (Contabo
 cannot mint its own API credentials, the measured reason the lane starts after
 the panel click): one `get instances` proves the four-key set and pins
 CONTABO_INSTANCE_ID by the provider's own IP-match, user-installed cntb and no

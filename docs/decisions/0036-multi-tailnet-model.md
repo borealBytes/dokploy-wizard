@@ -546,3 +546,49 @@ mapping skips preauth-only users, that is headscale's bug to fix, and the
 wizard's document shape is what its source says to send. The lane therefore
 lands as: policy converged + stored (proven), session check on a human-joined
 device (named, pending).
+
+## Addendum — 2026-12-17 (the policy lane gets its customization knobs)
+
+The follow-up the policy-lane addendum left named — "an operator knob for
+who SSH can reach, and a passthrough for a hand-written document" — is now
+code, and it lands on the resolved `Tailnet` model, not on new machinery:
+
+- `TAILNET_<ID>_SSH_USERS` (csv; default `root`) sets the OS users the
+  wizard's ssh rule admits. Everything about the lane is unchanged — the
+  rule shape, the compare-first converge, the push-after-join — only the
+  `users` list is the operator's instead of a hardcoded `["root"]`. An
+  empty value means the default (the server rejects `users: []` exactly as
+  it rejects `"*"`).
+- `TAILNET_<ID>_POLICY_JSON` is the escape hatch: a full policy document in
+  the env file, which the lane converges **instead of** the generated one.
+  Deliberately an override of the *content*, not of the *ownership*: the
+  wizard still compares against the server, still runs `policy check`
+  before `policy set`, and still re-asserts the operator's document on
+  every pass — a drifted server gets the operator's doc back, not the
+  wizard's. It must parse as a JSON object (a named refusal before the
+  server's parse error is ever reached); anything the vendored v2 parser
+  rejects (see the schema notes above) fails `policy check` loudly.
+- Both knobs sit on `Tailnet` (`ssh_users` / `policy_json`), so they join
+  the state document only when non-default (pre-0036 docs round-trip
+  byte-identical), hydrate back out of the env writer, and pass through the
+  TUI row losslessly — the network screen does not render them, but a TUI
+  re-save no longer drops a hand-set key.
+- The plan gate needs no new rule: every `TAILNET_*` key already folds the
+  tailscale phase on change, so flipping a knob re-pushes on the next plain
+  modify, exactly like `ENABLE_SSH`.
+
+Regressions: `tests/unit/test_tailnets.py` (defaults, csv dedup+sort, env
+round-trip, state-document round-trip), `tests/unit/test_tailnet_netns.py`
+(knob lands in the rule, override replaces the document but still skips on
+agreement, the two named refusals, and the reconciler wiring end to end).
+
+Live proof on the reference box the same day, in order: adding `_SSH_USERS`
+alongside the `ENABLE_SSH` toggle folded the phase through a plain modify
+and the server's stored rule answered `users: ["root", "ubuntu"]`; adding
+`_POLICY_JSON` (an operator document with a `check` rule and a `checkPeriod`
+the generated document never emits) replaced the wizard's doc outright —
+content override, ENABLE_SSH notwithstanding; a forced re-pass answered
+`"policy": "unchanged"` (the compare-first lane skips the set for operator
+docs too); dropping all three keys restored the generated acls-only
+document, the `:22` DNAT, and `RunSSH: false` — the box back to its original
+posture.

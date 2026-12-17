@@ -149,6 +149,10 @@ def resolve_tailnets(values: dict[str, str], *, stack_name: str) -> tuple[Tailne
                 tags=parse_csv(values, env_field_for(net_id, "TAGS"), prefix="tag:"),
                 subnet_routes=subnet_routes,
                 enable_ssh=parse_bool(values, env_field_for(net_id, "ENABLE_SSH"), False),
+                ssh_users=parse_csv(values, env_field_for(net_id, "SSH_USERS")) or ("root",),
+                policy_json=(
+                    (values.get(env_field_for(net_id, "POLICY_JSON")) or "").strip() or None
+                ),
             )
         )
     result = tuple(tailnets)
@@ -274,4 +278,8 @@ def tailnet_env_lines(tailnets: tuple[Tailnet, ...]) -> dict[str, str]:
             values[f"{prefix}SUBNET_ROUTES"] = ",".join(net.subnet_routes)
         if net.enable_ssh:
             values[f"{prefix}ENABLE_SSH"] = "true"
+        if net.ssh_users != ("root",):
+            values[f"{prefix}SSH_USERS"] = ",".join(net.ssh_users)
+        if net.policy_json is not None:
+            values[f"{prefix}POLICY_JSON"] = net.policy_json
     return values
