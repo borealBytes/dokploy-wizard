@@ -202,3 +202,19 @@ Consequences, landed this commit:
 
 The operator's env files shed `CONTABO_INSTANCE_ID`; the panel walkthrough
 in deployment.md drops the "copy the numeric id from the URL" step to match.
+
+## Addendum — the claim lane verifies and pins up front (2026-12-17)
+
+ADR 0037's owed `contabo-claim` follow-up landed as the plain-API half (no
+browser — Contabo's panel click is unrecoverable by API, the measured
+client-only minting story above is why): `dokploy-wizard contabo-claim
+--env-file f [--check]` runs one `cntb get instances` as both auth probe and
+inventory read, applies this ADR's own IP-match rule to resolve `VPS_HOST`,
+and writes `CONTABO_INSTANCE_ID` into the env file — the discovery above,
+made explicit before a timer needs it. An existing pin is verified, never
+re-derived; an unverifiable pin is kept with a note. The credentials stay
+box-side (the snapshot timer runs there, per the original design), and the
+operator-side binary moves to a user-owned checksum install when
+`/usr/local/bin` is not writable — the verb never demands sudo. Full shape,
+receipts, and the remaining panel-click backlog: ADR 0037, addendum
+"the owed `contabo-claim` lane lands — as the plain half".

@@ -659,6 +659,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tailscale_claim_parser.set_defaults(handler=_handle_tailscale_claim)
 
+    contabo_claim_parser = subparsers.add_parser(
+        "contabo-claim",
+        help=(
+            "verify the Contabo API credentials and pin CONTABO_INSTANCE_ID "
+            "by resolving VPS_HOST against the account inventory (ADR 0034 + 0037)"
+        ),
+    )
+    contabo_claim_parser.add_argument(
+        "--env-file", type=Path, required=True, help="the operator env file to read and update"
+    )
+    contabo_claim_parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify credentials and the pin, but write nothing to the env file",
+    )
+    contabo_claim_parser.set_defaults(handler=_handle_contabo_claim)
+
     tui_parser = subparsers.add_parser(
         "tui",
         help=(
@@ -1389,6 +1406,54 @@ def _handle_tailscale_claim(args: argparse.Namespace) -> int:
         print(line)
     if updates:
         print(f"  env: wrote {', '.join(sorted(updates))} to {args.env_file} (0600)")
+    return 0
+
+
+def _handle_contabo_claim(args: argparse.Namespace) -> int:
+    """ADR 0034 + 0037: verify the Contabo credential set and pin the instance."""
+    from dokploy_wizard.env_io import upsert_env_keys
+    from dokploy_wizard.snapshots.base import CONTABO_INSTANCE_ENV_KEY
+    from dokploy_wizard.snapshots.claim import (
+        ContaboClaimError,
+        ensure_operator_cntb,
+        missing_credentials,
+        run_contabo_claim,
+    )
+
+    values = dict(parse_env_file(args.env_file).values)
+    missing = missing_credentials(values)
+    if missing:
+        print(
+            f"missing {', '.join(missing)} — mint the API pair in the Contabo panel "
+            "(my.contabo.com → API Access; the credentials are panel-only, the API "
+            "cannot mint them) and add them to the env file"
+        )
+        return 2
+    try:
+        binary, install_receipt = ensure_operator_cntb()
+    except ContaboClaimError as error:
+        print(str(error))
+        return 2
+    print(f"cntb: {install_receipt}")
+    try:
+        receipt = run_contabo_claim(env_values=values, binary=binary)
+    except ContaboClaimError as error:
+        print(str(error))
+        return 2
+    for line in receipt.redacted_lines():
+        print(line)
+    if args.check:
+        print("  check only (nothing written)")
+        return 0
+    if receipt.pinned_preexisting and receipt.verified_pin:
+        return 0
+    if receipt.pinned_preexisting:  # unverifiable pin — left as-is
+        return 0
+    upsert_env_keys(args.env_file, {CONTABO_INSTANCE_ENV_KEY: receipt.instance_id})
+    print(
+        f"  env: wrote {CONTABO_INSTANCE_ENV_KEY} to {args.env_file} (0600); "
+        "a remote modify/upload carries the pin to the box"
+    )
     return 0
 
 

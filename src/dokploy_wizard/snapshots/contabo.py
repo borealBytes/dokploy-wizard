@@ -86,8 +86,8 @@ def _tail(text: object, limit: int = 400) -> str:
 # ---------------------------------------------------------------------------
 
 
-def install_cntb(*, runner: Runner = subprocess.run) -> tuple[bool, str]:
-    """Ensure the pinned ``cntb`` binary stands at ``CNTB_PATH`` (mode 0755).
+def install_cntb(*, runner: Runner = subprocess.run, target: str | None = None) -> tuple[bool, str]:
+    """Ensure the pinned ``cntb`` binary stands at ``target`` (mode 0755).
 
     Idempotent and fully routed through ``runner`` (no shell): a matching
     version output short-circuits to a skip; otherwise the tarball is
@@ -95,10 +95,15 @@ def install_cntb(*, runner: Runner = subprocess.run) -> tuple[bool, str]:
     and ``tar`` + ``install`` do the rest. Returns ``(ready, receipt)`` where
     ``ready`` means "the pinned binary is in place after this call" — a skip
     counts as ready, a download/checksum/extract/install failure does not.
+
+    ``target`` defaults to the box-side ``/usr/local/bin/cntb`` (the snapshot
+    timer runs as root); the operator-side claim lane passes a user-owned
+    path so the verb never needs sudo (ADR 0037 follow-up).
     """
-    if os.path.exists(CNTB_PATH):
+    target = target if target is not None else CNTB_PATH
+    if os.path.exists(target):
         try:
-            probe = runner([CNTB_PATH, "version"], capture_output=True, text=True)
+            probe = runner([target, "version"], capture_output=True, text=True)
         except OSError:
             probe = None
         if (
@@ -106,7 +111,7 @@ def install_cntb(*, runner: Runner = subprocess.run) -> tuple[bool, str]:
             and probe.returncode == 0
             and f"v{CNTB_VERSION}" in str(probe.stdout or "")
         ):
-            return True, f"already present: cntb v{CNTB_VERSION} at {CNTB_PATH}"
+            return True, f"already present: cntb v{CNTB_VERSION} at {target}"
 
     with tempfile.TemporaryDirectory(prefix="dokploy-wizard-cntb-") as tmp:
         tmpdir = Path(tmp)
@@ -136,14 +141,14 @@ def install_cntb(*, runner: Runner = subprocess.run) -> tuple[bool, str]:
             return False, f"cntb extract failed (rc={extract.returncode}): {_tail(extract.stderr)}"
 
         install = runner(
-            ["install", "-m", "0755", str(tmpdir / "cntb"), CNTB_PATH],
+            ["install", "-m", "0755", str(tmpdir / "cntb"), target],
             capture_output=True,
             text=True,
         )
         if install.returncode != 0:
             return False, f"cntb install failed (rc={install.returncode}): {_tail(install.stderr)}"
 
-    return True, f"installed cntb v{CNTB_VERSION} at {CNTB_PATH} (sha256 verified)"
+    return True, f"installed cntb v{CNTB_VERSION} at {target} (sha256 verified)"
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +240,93 @@ def _parse_created_id(text: str) -> str:
     return stripped
 
 
+@dataclass(frozen=True)
+class InstanceInfo:
+    """One row of ``cntb get instances`` (official model, lenient read).
+
+    The Contabo claim lane (ADR 0037 follow-up) verifies credentials and pins
+    ``CONTABO_INSTANCE_ID`` with the same rows the provider's lazy discovery
+    uses, so both read through :func:`parse_instance_rows`.
+    """
+
+    instance_id: str
+    name: str
+    region: str
+    ips: tuple[str, ...]
+
+    @property
+    def primary_ip(self) -> str:
+        return self.ips[0] if self.ips else ""
+
+    def inventory_note(self) -> str:
+        return f"{self.instance_id} ({self.name or '?'}, {self.primary_ip or 'no-ipv4'})"
+
+
+def parse_instance_rows(payload: object) -> tuple[InstanceInfo, ...]:
+    """``get instances`` output → rows; tolerates an envelope and junk rows.
+
+    Live-measured against cntb v1.7 on the reference account (2026-12-17):
+    the region arrives as ``region`` (code) + ``regionName`` (label), and the
+    primary IPv4 rides **both** top-level ``ipv4`` and ``ipConfig.v4.ip``.
+    The official model's ``regionLocation``/``regionCode`` aliases are read
+    too — leniency costs nothing and pins the documented shape.
+    """
+    rows: list[InstanceInfo] = []
+    for row in _rows(payload):
+        if not isinstance(row, dict):
+            continue
+        instance = str(row.get("instanceId") or "")
+        if not instance:
+            continue
+        name = str(row.get("name") or "")
+        region = str(
+            row.get("regionName")
+            or row.get("regionLocation")
+            or row.get("region")
+            or row.get("regionCode")
+            or ""
+        )
+        ipconfig = row.get("ipConfig") or {}
+        v4 = ipconfig.get("v4") or {} if isinstance(ipconfig, dict) else {}
+        primary = str(v4.get("ip") or "") if isinstance(v4, dict) else ""
+        extras = [
+            str(item.get("ip") or "")
+            for item in (row.get("additionalIps") or [])
+            if isinstance(item, dict)
+        ]
+        ips = [str(row["ipv4"])] if row.get("ipv4") else []
+        ips += [primary] if primary and primary not in ips else []
+        ips += [ip for ip in extras if ip and ip not in ips]
+        rows.append(
+            InstanceInfo(
+                instance_id=instance,
+                name=name,
+                region=region,
+                ips=tuple(ips),
+            )
+        )
+    return tuple(rows)
+
+
+def match_instance_by_ip(
+    rows: Sequence[InstanceInfo], vps_ip: str
+) -> tuple[InstanceInfo | None, str | None]:
+    """The one row carrying ``vps_ip``; ``(None, why)`` when it is not one row."""
+    matches = [row for row in rows if vps_ip in row.ips]
+    if len(matches) == 1:
+        return matches[0], None
+    seen = ", ".join(row.inventory_note() for row in rows) or "none visible to these credentials"
+    if not matches:
+        return None, (
+            f"no Contabo instance carries VPS_HOST {vps_ip}; account "
+            f"holds: {seen}. Set CONTABO_INSTANCE_ID to pin the right one."
+        )
+    return None, (
+        f"several Contabo instances carry VPS_HOST {vps_ip}; "
+        f"set CONTABO_INSTANCE_ID to disambiguate. Account holds: {seen}."
+    )
+
+
 class CntbProvider:
     """``SnapshotProvider`` speaking to the pinned ``cntb`` CLI (no shell)."""
 
@@ -272,44 +364,20 @@ class CntbProvider:
                 "cannot discover the Contabo instance: VPS_HOST is unset and "
                 "CONTABO_INSTANCE_ID is not pinned"
             )
+        row, why = match_instance_by_ip(self.probe_account(), self._vps_ip)
+        if row is None:
+            raise SnapshotProviderError(why or "instance discovery failed")
+        self._instance_id = row.instance_id
+        return self._instance_id
+
+    def probe_account(self) -> tuple[InstanceInfo, ...]:
+        """``get instances`` rows — doubles as the credential auth probe."""
         text = self._run(["get", "instances"])
         try:
-            payload = json.loads(text or "[]")
+            payload: object = json.loads(text or "[]")
         except ValueError:
             payload = []
-        rows = _rows(payload)
-        matches: list[str] = []
-        inventory: list[str] = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            instance = str(row.get("instanceId") or "")
-            name = str(row.get("name") or "")
-            ipconfig = row.get("ipConfig") or {}
-            v4 = ipconfig.get("v4") or {} if isinstance(ipconfig, dict) else {}
-            primary = str(v4.get("ip") or "") if isinstance(v4, dict) else ""
-            extras = [
-                str(item.get("ip") or "")
-                for item in (row.get("additionalIps") or [])
-                if isinstance(item, dict)
-            ]
-            if instance:
-                inventory.append(f"{instance} ({name or '?'}, {primary or 'no-ipv4'})")
-            if self._vps_ip in (primary, *extras):
-                matches.append(instance)
-        if len(matches) == 1:
-            self._instance_id = matches[0]
-            return self._instance_id
-        seen = ", ".join(inventory) or "none visible to these credentials"
-        if not matches:
-            raise SnapshotProviderError(
-                f"no Contabo instance carries VPS_HOST {self._vps_ip}; account "
-                f"holds: {seen}. Set CONTABO_INSTANCE_ID to pin the right one."
-            )
-        raise SnapshotProviderError(
-            f"several Contabo instances carry VPS_HOST {self._vps_ip}; "
-            f"set CONTABO_INSTANCE_ID to disambiguate. Account holds: {seen}."
-        )
+        return parse_instance_rows(payload)
 
     def _scrub(self, text: str) -> str:
         for secret in self._secrets:

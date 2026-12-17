@@ -96,7 +96,12 @@ never blinked), the flag is always named explicitly because `up` refuses
 otherwise, and a control-plane net yields its `:22` DNAT to the node's own
 SSH server while the toggle stands. What the wizard cannot mint is now named
 instead of hidden: headscale ships no SSH rules, so hosted-net sessions wait
-on a policy lane the addendum tracks.
+on a policy lane the addendum tracks. The same evening the last ADR 0037
+follow-up closed as code: `contabo-claim` — operator-side, no browser (Contabo
+cannot mint its own API credentials, the measured reason the lane starts after
+the panel click): one `get instances` proves the four-key set and pins
+CONTABO_INSTANCE_ID by the provider's own IP-match, user-installed cntb and no
+sudo anywhere in the pass.
 
 ## The pack graveyard
 

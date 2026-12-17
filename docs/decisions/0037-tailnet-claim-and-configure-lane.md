@@ -166,7 +166,8 @@ grants syntax; the classic `tagMaps` shape is legacy):
   treatment for free.
 - v2 follow-ups (this ADR owes them, nothing blocks on them): headless
   Codespaces sign-in (Xvfb+noVNC or the GitHub-token bridge) behind the
-  anonymous Cloudflare quick tunnel; the `contabo-claim` lane; a
+  anonymous Cloudflare quick tunnel; the `contabo-claim` lane (landed
+  the same day as the plain-API half — see the contabo-claim addendum); a
   `tailscale-claim --renew` cron note (90 d keys; the pin-timer era already
   shows the shape); the ADR 0036 box-proof flip rides the same pass.
 
@@ -265,3 +266,55 @@ exactly one wizard row. Regressions: `tests/unit/test_tailscale_claim.py`
 (renew-due rotation + retire, healthy-key no-op with the why-note, foreign
 rows untouched, unreadable roster as note-not-crash, secret-free health
 receipt, tolerant roster parsing).
+
+## Addendum 2026-12-17 (the owed `contabo-claim` lane lands — as the plain half)
+
+The v2 follow-up list named a `contabo-claim` lane. It is now code, and the
+first measured fact reshaped what the word "claim" can mean there: **Contabo
+cannot mint its own API credentials.** They exist only because a human pressed
+"Add API key" in the panel, and the IAM client rejects client_credentials for
+minting (ADR 0034's measured credential shape), so there is no browser-mint
+parity with Tailscale to build. What the lane takes off the operator instead
+is everything *after* the panel click:
+
+- `dokploy-wizard contabo-claim --env-file f [--check]` — operator-side, no
+  browser, no Playwright: it verifies the four `CONTABO_API_*` values actually
+  authenticate (one `cntb -o json get instances` doubles as auth probe and
+  inventory read), resolves `VPS_HOST` against the account's rows (primary
+  IPv4 or any additional IP), and writes `CONTABO_INSTANCE_ID` into the env
+  file with the shared atomic 0600 writer. The discovery is the provider's own
+  IP-match — extracted to `parse_instance_rows`/`match_instance_by_ip` so the
+  claim receipt and the lazy snapshot-time discovery can never disagree.
+- A pin already present is **verified, not re-derived**: found in the
+  inventory → reported confirmed; absent → a note, the pin left untouched
+  (the pin exists precisely for boxes whose IP is not in the rows).
+- Unlike the Tailscale pair, these credentials ride to the box — the snapshot
+  timer runs there (ADR 0034) — so nothing joins `OPERATOR_ONLY_ENV_KEYS`;
+  the pin is a plain env key the next upload carries. The one operator-side
+  difference is the binary: `install_cntb` gained a `target` parameter and the
+  lane resolves an on-pin `cntb` (system path first, then `~/.local/bin`) or
+  checksum-installs the user-owned copy — claiming must not demand sudo, and
+  a stale system copy off the pin is named, not overwritten.
+- Still backlog: the panel click itself (a Playwright lane at my.contabo.com
+  could mint the sub-user + secret; it waits on the same headless sign-in
+  polish as the Tailscale v2 note).
+
+Regressions: `tests/unit/test_contabo_claim.py` (IP-match incl. additional
+ips, pin verified/kept, missing-key and missing-selector named refusals,
+ambiguity listing the inventory not the password, scrubbed probe failure,
+garbage payload, the three binary-resolution paths, and both CLI verbs).
+Live proof against the reference account the same day: `--check` verified the
+panel-minted set and printed the box's row without touching the env file; the
+writing pass pinned `CONTABO_INSTANCE_ID` (0600) — the snapshot lane's
+optional pin became an explicit one.
+
+Measured row shape (cntb v1.7, reference account, 2026-12-17): a
+`get instances` row carries the region as `region` (code) + `regionName`
+(label) + `dataCenter`, and the primary IPv4 **twice** — top-level `ipv4` and
+`ipConfig.v4.ip`. The parser reads both IP fields and all region aliases; the
+official model's `regionLocation`/`regionCode` survive as read-aliases only.
+The live pass then ran all three paths in order: `--check` verified the
+panel-minted set and printed the box's row without touching the file; the
+write pass pinned `CONTABO_INSTANCE_ID` (0600, region on the receipt); a
+second run answered `already pinned (and confirmed in the inventory)` —
+verify, never re-derive.

@@ -43,11 +43,13 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+# Shared atomic env writer; re-exported so `claim.upsert_env_keys` keeps working.
+from dokploy_wizard.env_io import upsert_env_keys as upsert_env_keys
 
 TAILSCALE_API_BASE = "https://api.tailscale.com"
 TAILSCALE_CONSOLE_BASE = "https://console.tailscale.com"
@@ -679,40 +681,6 @@ def run_claim(
 def _client_tags_from(env_values: Mapping[str, str]) -> tuple[str, ...]:
     raw = (env_values.get("TAILSCALE_TAGS") or "").strip()
     return tuple(tag.strip() for tag in raw.split(",") if tag.strip())
-
-
-# -- env-file writer ---------------------------------------------------------------
-
-
-def upsert_env_keys(path: Path, values: Mapping[str, str]) -> None:
-    """Add or update ``KEY=value`` lines in the env file in place.
-
-    Comments, ordering, and unrelated lines survive; new keys append. The
-    file's mode is pulled down to 0600 (never up) and the write is atomic,
-    because this file holds secrets (ADR 0037).
-    """
-    remaining = dict(values)
-    try:
-        original = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        original = ""
-    lines = original.splitlines(keepends=True)
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
-    for index, line in enumerate(lines):
-        key, separator, _value = line.partition("=")
-        if not separator:
-            continue
-        key = key.strip()
-        if key in remaining:
-            lines[index] = f"{key}={remaining.pop(key)}\n"
-    for key, value in remaining.items():
-        lines.append(f"{key}={value}\n")
-    payload = "".join(lines)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(payload, encoding="utf-8")
-    temp.chmod(0o600)
-    temp.replace(path)
 
 
 # -- receipt secret plumbing (attribute stash keeps the dataclass frozen-clean) ----

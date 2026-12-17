@@ -1,7 +1,7 @@
 """Operator-only env keys (ADR 0037).
 
 These credentials exist so the OPERATOR's machine can manage third-party
-control planes (Tailscale today, Contabo next); the box never needs them:
+control planes; the box never needs them:
 
 * the remote helper scrubs them from the env file it uploads, so they never
   touch the VPS filesystem at all,
@@ -9,6 +9,12 @@ control planes (Tailscale today, Contabo next); the box never needs them:
   never appear in state, collect artifacts, or logs,
 * the lifecycle diff ignores them on both sides (``_OPS_LANE_ENV_KEYS``), so
   rotating a credential never folds a phase.
+
+Not every vendor pair belongs here, and Contabo is the measured proof: its
+snapshot timer runs ON the box (ADR 0034), so the ``CONTABO_API_*`` set must
+ride the upload — the ``contabo-claim`` lane therefore verifies and pins
+without scrubbing (ADR 0037 addendum). The list holds credentials the box
+has no business seeing, nothing else.
 
 Consumers: ``lifecycle.changes`` (plan gate), ``cli`` (state strip),
 ``remote`` (bundle scrub).
