@@ -95,9 +95,13 @@ a registered node takes a prefs-only re-`up` (box-measured: no re-auth, node
 never blinked), the flag is always named explicitly because `up` refuses
 otherwise, and a control-plane net yields its `:22` DNAT to the node's own
 SSH server while the toggle stands. What the wizard cannot mint is now named
-instead of hidden: headscale ships no SSH rules, so hosted-net sessions wait
-on a policy lane the addendum tracks. The same evening the last ADR 0037
-follow-up closed as code: `contabo-claim` — operator-side, no browser (Contabo
+instead of hidden — and then minted: the same session landed the headscale
+policy lane (pack env `HEADSCALE_POLICY_MODE=database`, the wizard's own
+policy document pushed over the distroless CLI's `policy check`/`set`,
+compare-first so a settled net is a skip, measured v2 ssh schema stricter
+than the docs suggest). One proof stays named: a session check needs a human
+device in the net; a preauth-only tailnet compiles zero netmap SSH rules.
+The same evening the last ADR 0037 follow-up closed as code: `contabo-claim` — operator-side, no browser (Contabo
 cannot mint its own API credentials, the measured reason the lane starts after
 the panel click): one `get instances` proves the four-key set and pins
 CONTABO_INSTANCE_ID by the provider's own IP-match, user-installed cntb and no

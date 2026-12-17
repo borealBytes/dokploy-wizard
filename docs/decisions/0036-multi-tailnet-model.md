@@ -121,9 +121,11 @@ the radio reseeds rows and carries typed credentials across.
   yields its `:22` DNAT to the node's own `daemon-sshd` while the toggle is
   on (addendum 2026-12-17). With the toggle off, netns nodes keep the older
   story: control-plane SSH through the DNAT-ed host sshd (the cage allows
-  the veth). One control-plane-side prerequisite the wizard cannot mint:
-  the net's ACLs must carry SSH rules — on a hosted net, headscale's shipped
-  default policy has none, and tailscaled says so itself (see addendum).
+  the veth). The control-plane-side prerequisite — SSH rules in the net's
+  policy — is no longer something the wizard cannot mint: on a hosted net it
+  owns the policy document outright and pushes the ssh rule itself (addendum
+  "the headscale policy lane lands", which also names the one session-level
+  proof still pending on a human-joined device).
 - ✅ Live drift check (drift.py) verifies the host-daemon lane's owned reuse
   AND probes every namespace lane's live health through the provisioner's
   status socket: a lane that went offline — or answers under another name —
@@ -497,3 +499,50 @@ daemon's reuse path short-circuited the same way.
   and converges on the next real pass, no forced phase.
   (`tests/unit/test_tailnet_netns.py`,
   `tests/unit/test_lifecycle_drift.py::test_preserved_tailscale_phase_flags_an_ssh_pref_drift`.)
+
+## Addendum — 2026-12-17 (the headscale policy lane lands; one honest caveat)
+
+The follow-up the ENABLE_SSH addendum named — "headscale ships no ssh rules;
+a wizard-managed policy lane is owed" — is now code. The wizard **owns** the
+hosted net's policy document and converges it on every real tailscale pass.
+
+What was measured at the v0.29.8 pin (live, reference box):
+
+- The CLI lane is `headscale policy get/check/set` (distroless-safe: exec the
+  binary, stage the document with `docker cp`). `set` stores in the database
+  and only works when the config enum is the literal **`database`** — file
+  mode answers `update is disabled for modes other than 'database'`, and
+  `HEADSCALE_POLICY_MODE=db` is rejected as `no supported policy mode found`,
+  so the pack renders `HEADSCALE_POLICY_MODE: database` (a content-only
+  change: it rolled out with `--force-phase headscale` twice, ADR 0019's
+  rule for rendered-byte changes, because the env-keyed plan stays noop).
+- The v2 ssh-rule schema is stricter than the official model suggested: the
+  fields are `src`/`dst`/`users` (no `hosts`, no `dstPorts`); ports ride tag
+  aliases (`tag:x:22`) but tagless dsts take **no** port suffix; `*` and bare
+  hostnames are invalid dsts; `user@host` dsts restrict `src` to that same
+  user (useless for the wizard); `users: ["*"]` is rejected; and a tagged
+  src may not target `autogroup:member`. `policy check` is a real validator
+  and even enforces that tag dsts exist on nodes — which is why the lane
+  pushes **after** the node joins in the same pass.
+- The document: explicit accept-all `acls` (an operator who once gains a
+  policy must not suddenly lose today's default-everything reachability),
+  `tagOwners` mapping every advertised tag to `@all` (the hosted mirror of
+  the SaaS claim lane's repair), and — only while a hosted net carries
+  `ENABLE_SSH` — one ssh rule: `@all` may reach member devices as `root`.
+- Converge is compare-first: `get -o json` compared as parsed data, so key
+  order is not drift and a settled net skips the set. On the box the lane
+  was proven in both directions, and the flip back **reclaimed a manually
+  edited policy without complaint** — the doc is the wizard's.
+
+The honest caveat, measured and named: on the reference box — a tailnet
+whose only user is the preauth robot — every shape of ssh rule compiled to
+**zero** netmap `SSHPolicy` (checked via status after a full unit restart;
+no compile errors in the server log; explicit-user and autogroup srcs alike).
+The document is stored and served; what remains unproven is the
+session-check path, which needs a human user in the net — and that lane
+(Casdoor OIDC sign-in) already exists on this box. A second device signing
+in through the front door is the pending proof; if headscale's principal
+mapping skips preauth-only users, that is headscale's bug to fix, and the
+wizard's document shape is what its source says to send. The lane therefore
+lands as: policy converged + stored (proven), session check on a human-joined
+device (named, pending).

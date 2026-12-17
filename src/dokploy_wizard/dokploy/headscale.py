@@ -401,6 +401,13 @@ def _render_compose_file(
         "      HEADSCALE_DATABASE_TYPE: sqlite\n"
         "      HEADSCALE_DATABASE_SQLITE_PATH: /var/lib/headscale/db.sqlite\n"
         "      HEADSCALE_UNIX_SOCKET: /var/run/headscale/headscale.sock\n"
+        # The wizard's hosted-tailnet policy lane (ADR 0036 follow-up) owns
+        # the policy document through `headscale policy set`, which the
+        # server only accepts in database mode (measured at v0.29.8: file
+        # mode answers "update is disabled for modes other than 'database'",
+        # and the config enum is the literal "database" — "db" is rejected
+        # with "no supported policy mode found in configuration").
+        "      HEADSCALE_POLICY_MODE: database\n"
         "      HEADSCALE_LOG_FORMAT: text\n"
         "      HEADSCALE_LOG_LEVEL: info\n"
         "      HEADSCALE_DNS_OVERRIDE_LOCAL_DNS: 'false'\n"

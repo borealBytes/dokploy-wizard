@@ -803,6 +803,21 @@ def _reconcile_namespace_lane(
         # Re-read after the convergence so the row reports what the lane now
         # is, not what it was when the pass walked in.
         status = provisioner.status(net_id=net.net_id, hostname=str(net.hostname)) or status
+    policy_outcome: str | None = None
+    if net.mode == "hosted":
+        from dokploy_wizard.tailscale.netns import ShellNetnsProvisioner
+
+        if isinstance(provisioner, ShellNetnsProvisioner):
+            # ADR 0036 follow-up: the hosted net's policy document is the wizard's.
+            # Pushed after the node (re-)joined so any advertised tag already
+            # exists when the server validates an ssh-rule tag dst, and every
+            # real pass re-converges it (the compare makes a settled net a no-op).
+            policy_outcome = provisioner.ensure_hosted_policy(
+                net_id=net.net_id,
+                service_name=f"{desired_state.stack_name}-headscale",
+                tags=net.tags,
+                enable_ssh=net.enable_ssh,
+            )
     plan = node_plan(net.net_id, control_plane=net.control_plane, enable_ssh=net.enable_ssh)
     return {
         **identity,
@@ -810,6 +825,7 @@ def _reconcile_namespace_lane(
         "outcome": "applied" if status.online else "applied-offline",
         "online": status.online,
         "ssh_enabled": status.ssh_enabled,
+        "policy": policy_outcome,
         "resource_id": f"{net.hostname}@{net.net_id}",
     }
 

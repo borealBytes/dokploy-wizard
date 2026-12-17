@@ -30,6 +30,7 @@ nothing is DNAT-ed and the network is data-plane-only.
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -402,6 +403,32 @@ class ShellNetnsProvisioner:
         store_tailnet_key(self._state_dir, net_id, key)
         return key
 
+    def ensure_hosted_policy(
+        self,
+        *,
+        net_id: str,
+        service_name: str,
+        tags: tuple[str, ...],
+        enable_ssh: bool,
+    ) -> str:
+        """Converge the hosted net's headscale policy document (ADR 0036).
+
+        Runs on every real pass for a hosted lane — the CLI is cheap and the
+        compare skips the set when the server already holds exactly the
+        wizard's document. Returns ``"unchanged"`` or ``"pushed"`` for the
+        row. This is the hosted mirror of the SaaS claim lane's policy
+        repair: it makes ENABLE_SSH on a hosted net mean a checked-in
+        session, not just a pref the node announces.
+        """
+        container = find_headscale_container(self._runner, service_name=service_name)
+        names = self._names(net_id)
+        return headscale_policy_sync(
+            self._runner,
+            container=container,
+            document=hosted_policy_document(tags=tags, enable_ssh=enable_ssh),
+            stage_path=Path(names.statedir) / "policy.json",
+        )
+
     def ensure(
         self,
         *,
@@ -590,7 +617,6 @@ class ShellNetnsProvisioner:
 
     def _prefs_ssh(self, names: NetNames) -> bool | None:
         """The lane daemon's RunSSH pref; None when the daemon cannot answer."""
-        import json
 
         try:
             result = self._runner(
@@ -646,7 +672,6 @@ class ShellNetnsProvisioner:
             return None
         if result.returncode != 0 or result.stdout.strip() == "":
             return None
-        import json
 
         try:
             payload = json.loads(result.stdout)
@@ -789,7 +814,6 @@ def _headscale_user_id(
     ``preauthkeys create --user`` parses as uint at the v0.29.8 pin (login
     names answer strconv.ParseUint), so the lane resolves login -> id here.
     """
-    import json
     for flags in (["-o", "json"], ["--format", "json"]):
         listed = runner(
             ["docker", "exec", container, "headscale", "users", "list", *flags]
@@ -849,6 +873,131 @@ def find_headscale_container(runner: CommandRunner, *, service_name: str) -> str
     return container
 
 
+# -- hosted-net policy lane (ADR 0036 ENABLE_SSH follow-up) ------------------------
+
+# The container path the policy document is staged to before each check/set
+# (the distroless image has /tmp and no shell: docker cp in, headscale flags in).
+POLICY_CONTAINER_PATH = "/tmp/dokploy-wizard-policy.json"
+
+
+def hosted_policy_document(
+    *, tags: tuple[str, ...], enable_ssh: bool
+) -> dict[str, object]:
+    """The policy document the wizard owns on a hosted net's headscale.
+
+    Schema measured against v0.29.8 with the server's own ``policy check``
+    (2026-12-17): ssh rules take ``src``/``dst``/``users`` (the vendored
+    tailscale v2 parser — no ``hosts``/``dstPorts`` fields, ``*`` is not a
+    valid dst, a bare hostname is not a valid dst, and ``user@host`` dsts
+    restrict ``src`` to that same user); ``dst`` accepts the autogroups
+    ``member``/``tagged``/``self`` without port suffixes and tags **with**
+    them (``tag:x:22``) but a tag dst must already exist on some node;
+    ``users: ["*"]`` is rejected, and a tagged src may not target
+    ``autogroup:member``. So the honest, reachability-preserving shape is:
+
+    * ``acls`` keep the explicit accept-all (headscale's file-less default
+      today is accept-all; an explicit document must not make the net
+      stricter the day it gains a policy),
+    * ``tagOwners`` covers every advertised tag with ``@all`` — the hosted
+      mirror of the SaaS claim lane's repair (ADR 0037),
+    * the ``ssh`` rule exists only when a net carries ``ENABLE_SSH``: every
+      tailnet identity may reach member devices as ``root`` when nothing is
+      tagged; with tags the dst narrows to those tags on :22.
+    """
+    policy: dict[str, object] = {
+        "acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],
+    }
+    if tags:
+        policy["tagOwners"] = {tag: ["@all"] for tag in tags}
+    if enable_ssh:
+        dst = [f"{tag}:22" for tag in tags] or ["autogroup:member"]
+        policy["ssh"] = [
+            {"action": "accept", "src": ["@all"], "dst": dst, "users": ["root"]}
+        ]
+    return policy
+
+
+def _canonical_policy(text: str) -> dict[str, object] | None:
+    try:
+        payload = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def headscale_policy_sync(
+    runner: CommandRunner,
+    *,
+    container: str,
+    document: dict[str, object],
+    stage_path: Path,
+) -> str:
+    """Converge the server's stored policy onto ``document``; return the verb.
+
+    ``"unchanged"`` when the server already answers exactly this document,
+    ``"pushed"`` after a check-then-set. The compare is canonical JSON of
+    parsed payloads, so key order and formatting drift are not re-pushes.
+    A server that cannot answer ``policy get`` (no policy yet, or a mode
+    that predates the lane) counts as absent — the push is the repair.
+    """
+    current = runner(
+        ["docker", "exec", container, "headscale", "policy", "get", "-o", "json"]
+    )
+    desired = _canonical_policy(json.dumps(document))
+    if (
+        current.returncode == 0
+        and desired is not None
+        and _canonical_policy(current.stdout) == desired
+    ):
+        return "unchanged"
+    stage_path.parent.mkdir(parents=True, exist_ok=True)
+    stage_path.write_text(json.dumps(document, indent=2, sort_keys=True), encoding="utf-8")
+    copy = runner(["docker", "cp", str(stage_path), f"{container}:{POLICY_CONTAINER_PATH}"])
+    if copy.returncode != 0:
+        raise TailscaleError(
+            f"could not stage the headscale policy document: {copy.stderr.strip()[:200]}"
+        )
+    check = runner(
+        [
+            "docker",
+            "exec",
+            container,
+            "headscale",
+            "policy",
+            "check",
+            "-f",
+            POLICY_CONTAINER_PATH,
+        ]
+    )
+    if check.returncode != 0:
+        detail = (check.stderr.strip() or check.stdout.strip())[:400]
+        raise TailscaleError(f"headscale rejected the wizard policy document: {detail}")
+    set_result = runner(
+        [
+            "docker",
+            "exec",
+            container,
+            "headscale",
+            "policy",
+            "set",
+            "--force",
+            "-f",
+            POLICY_CONTAINER_PATH,
+        ]
+    )
+    if set_result.returncode != 0:
+        detail = (set_result.stderr.strip() or set_result.stdout.strip())[:400]
+        hint = ""
+        if "database" in detail.lower() or "mode" in detail.lower():
+            hint = (
+                " (headscale must run with HEADSCALE_POLICY_MODE=database — "
+                "the pack renders it; the headscale phase redeploys on the "
+                "next pass)"
+            )
+        raise TailscaleError(f"headscale policy set failed: {detail}{hint}")
+    return "pushed"
+
+
 def store_tailnet_key(state_dir: Path, net_id: str, key: str) -> Path:
     """Persist a join key in the key lane: 0600 under the state directory."""
     directory = state_dir / "tailnet-keys"
@@ -884,7 +1033,6 @@ def _hosted_key_alive(
     )
     if result.returncode != 0:
         return True
-    import json
     import time
 
     try:
@@ -910,7 +1058,6 @@ def _hosted_key_alive(
 
 
 def _parse_preauth_json(raw: str) -> str | None:
-    import json
 
     try:
         payload = json.loads(raw)

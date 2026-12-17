@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -1182,3 +1183,223 @@ def test_ladder_node_plan_matches_the_script(tmp_path: Path) -> None:
     ]
     assert node_plan("work", control_plane=False, enable_ssh=True)["dnat_ports"] == []
     assert lane_dnat_ports(control_plane=True, enable_ssh=True) == (3000, 8124)
+
+
+# -- hosted-net policy lane (ADR 0036 ENABLE_SSH follow-up) ------------------------
+
+from dokploy_wizard.tailscale.netns import (  # noqa: E402
+    POLICY_CONTAINER_PATH,
+    headscale_policy_sync,
+    hosted_policy_document,
+)
+
+
+class PolicyRunner:
+    """Answers the docker/headscale policy verbs with scripted verdicts."""
+
+    def __init__(
+        self,
+        *,
+        current: str | None = None,
+        check_rc: int = 0,
+        check_err: str = "",
+        set_rc: int = 0,
+        set_err: str = "",
+    ) -> None:
+        self.calls: list[list[str]] = []
+        self.current = current
+        self.check_rc = check_rc
+        self.check_err = check_err
+        self.set_rc = set_rc
+        self.set_err = set_err
+
+    def __call__(self, command: list[str]) -> CommandResult:
+        self.calls.append(command)
+        if command[:3] == ["docker", "ps", "--quiet"]:
+            return CommandResult(0, "hs1\n", "")
+        if command[:2] == ["docker", "cp"]:
+            return CommandResult(0, "", "")
+        if "policy" in command and "get" in command:
+            if self.current is None:
+                # File-mode headscale before the lane: get answers an error.
+                return CommandResult(1, "", 'Error: loading ACL policy: open : no such file')
+            return CommandResult(0, self.current, "")
+        if "policy" in command and "check" in command:
+            return CommandResult(self.check_rc, "", self.check_err)
+        if "policy" in command and "set" in command:
+            return CommandResult(self.set_rc, "", self.set_err)
+        return CommandResult(0, "", "")
+
+
+def _policy_commands(runner: PolicyRunner) -> list[list[str]]:
+    return [call for call in runner.calls if "policy" in call and "ps" not in call]
+
+
+def test_hosted_policy_document_defaults_to_reachability_only() -> None:
+    doc = hosted_policy_document(tags=(), enable_ssh=False)
+    assert doc == {"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]}
+    # No tagOwners section for a lane that advertises no tags; no ssh rules
+    # while the toggle stands down (the DNAT-ed host sshd serves the net).
+    assert "tagOwners" not in doc and "ssh" not in doc
+
+
+def test_hosted_policy_document_with_ssh_falls_back_to_member_devices() -> None:
+    doc: dict[str, Any] = hosted_policy_document(tags=(), enable_ssh=True)
+    (rule,) = doc["ssh"]
+    # Measured at v0.29.8: * and bare hostnames are not valid ssh dsts;
+    # autogroup:member is the wizard-node dst when nothing is tagged.
+    assert rule == {
+        "action": "accept",
+        "src": ["@all"],
+        "dst": ["autogroup:member"],
+        "users": ["root"],
+    }
+
+
+def test_hosted_policy_document_tags_the_owners_and_narrows_ssh() -> None:
+    doc: dict[str, Any] = hosted_policy_document(tags=("tag:dokploy",), enable_ssh=True)
+    assert doc["tagOwners"] == {"tag:dokploy": ["@all"]}
+    (rule,) = doc["ssh"]
+    # Tags accept the port suffix; the reconciler pushes AFTER the node joins,
+    # so the tag exists by the moment the server enforces tag-ownership.
+    assert rule["dst"] == ["tag:dokploy:22"]
+
+
+def test_policy_sync_pushes_when_server_holds_nothing(tmp_path: Path) -> None:
+    runner = PolicyRunner()
+    outcome = headscale_policy_sync(
+        runner,
+        container="hs1",
+        document=hosted_policy_document(tags=(), enable_ssh=False),
+        stage_path=tmp_path / "policy.json",
+    )
+    assert outcome == "pushed"
+    assert (tmp_path / "policy.json").is_file()
+    commands = _policy_commands(runner)
+    assert commands[0][:5] == ["docker", "exec", "hs1", "headscale", "policy"]  # get
+    assert [
+        "docker",
+        "cp",
+        str(tmp_path / "policy.json"),
+        f"hs1:{POLICY_CONTAINER_PATH}",
+    ] in runner.calls
+    # check happens BEFORE set — a rejected document never reaches the DB.
+    kinds = ["check" if "check" in c else "set" if "set" in c else "other" for c in commands]
+    assert kinds.index("check") < kinds.index("set")
+
+
+def test_policy_sync_skips_the_set_when_the_server_already_agrees(tmp_path: Path) -> None:
+    document = hosted_policy_document(tags=("tag:dokploy",), enable_ssh=True)
+    runner = PolicyRunner(current=json.dumps(document, sort_keys=True))
+    outcome = headscale_policy_sync(
+        runner, container="hs1", document=document, stage_path=tmp_path / "p.json"
+    )
+    assert outcome == "unchanged"
+    assert not [c for c in _policy_commands(runner) if "set" in c or "cp" in c]
+    # Key order and whitespace are not drift.
+    shuffled = json.dumps({"ssh": document["ssh"], "acls": document["acls"],
+                           "tagOwners": document["tagOwners"]})
+    runner2 = PolicyRunner(current=shuffled)
+    assert (
+        headscale_policy_sync(
+            runner2, container="hs1", document=document, stage_path=tmp_path / "p.json"
+        )
+        == "unchanged"
+    )
+
+
+def test_policy_sync_rejected_document_never_sets(tmp_path: Path) -> None:
+    runner = PolicyRunner(check_rc=1, check_err='parsing policy: user "*" is not valid')
+    with pytest.raises(TailscaleError, match="wizard policy document"):
+        headscale_policy_sync(
+            runner,
+            container="hs1",
+            document=hosted_policy_document(tags=(), enable_ssh=True),
+            stage_path=tmp_path / "p.json",
+        )
+    assert not [c for c in _policy_commands(runner) if "set" in c]
+
+
+def test_policy_sync_names_the_db_mode_requirement(tmp_path: Path) -> None:
+    # Measured error at file mode: set answers "update is disabled for modes
+    # other than 'database'" — the hint points at the pack env that fixes it.
+    runner = PolicyRunner(
+        set_rc=1,
+        set_err="setting ACL policy: update is disabled for modes other than 'database'",
+    )
+    with pytest.raises(TailscaleError, match="HEADSCALE_POLICY_MODE=database") as excinfo:
+        headscale_policy_sync(
+            runner,
+            container="hs1",
+            document=hosted_policy_document(tags=(), enable_ssh=False),
+            stage_path=tmp_path / "p.json",
+        )
+    assert "headscale policy set failed" in str(excinfo.value)
+
+
+def test_provisioner_ensure_hosted_policy_walks_the_full_lane(tmp_path: Path) -> None:
+    runner = PolicyRunner()
+    provisioner = _provisioner(tmp_path, cast("Runner", runner))
+    outcome = provisioner.ensure_hosted_policy(
+        net_id="hosted",
+        service_name="stack-headscale",
+        tags=("tag:dokploy",),
+        enable_ssh=True,
+    )
+    assert outcome == "pushed"
+    # The container came from the compose-service label, the way the key
+    # lane already finds it.
+    assert any(
+        call[:3] == ["docker", "ps", "--quiet"]
+        and any("com.docker.compose.service=stack-headscale" in arg for arg in call)
+        for call in runner.calls
+    )
+    staged = json.loads((Path(provisioner._names("hosted").statedir) / "policy.json").read_text())
+    assert staged["tagOwners"] == {"tag:dokploy": ["@all"]}
+    assert staged["ssh"][0]["dst"] == ["tag:dokploy:22"]
+
+
+def test_reconcile_pushes_the_hosted_policy_on_a_real_provisioner(
+    tmp_path: Path,
+) -> None:
+    # Wiring proof: with the real namespace provisioner, the hosted row
+    # reports the policy verdict and the set rides the container lookup.
+    lane = Runner(already_online=True, self_hostname="st-hosted")
+    policy = PolicyRunner()
+
+    def combined(command: list[str]) -> CommandResult:
+        if command[0] == "docker":
+            return policy(command)
+        return lane(command)
+
+    raw_env = RawEnvInput(
+        format_version=1,
+        values={
+            "ROOT_DOMAIN": "example.com",
+            "STACK_NAME": "st",
+            "ENABLE_HEADSCALE": "true",
+            "TAILNETS": "hosted",
+            "TAILNET_HOSTED_MODE": "hosted",
+            "TAILNET_HOSTED_AUTH_KEY": "pak-abc123",
+            "TAILNET_HOSTED_HOSTNAME": "st-hosted",
+            "TAILNET_HOSTED_CONTROL_PLANE": "true",
+        },
+    )
+    state = resolve_desired_state(raw_env)
+    phase = reconcile_tailscale(
+        dry_run=False,
+        raw_env=raw_env,
+        desired_state=state,
+        ownership_ledger=OwnershipLedger(format_version=1, resources=()),
+        backend=FakeBackend(),
+        provisioner=_provisioner(tmp_path, cast("Runner", combined)),
+        state_dir=tmp_path / "state-dir",
+    )
+    (row,) = phase.result.tailnets
+    assert row["policy"] == "pushed"
+    assert any(
+        call[:2] == ["docker", "cp"] for call in policy.calls
+    )
+    # With the toggle off no ssh rule was pushed; the document is on disk.
+    staged = json.loads(Path(policy.calls[2][2]).read_text(encoding="utf-8"))  # docker cp source
+    assert "ssh" not in staged
