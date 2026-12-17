@@ -12,7 +12,15 @@ import pytest
 pytest.importorskip("textual")
 
 from textual.screen import Screen  # noqa: E402
-from textual.widgets import Button, Checkbox, Input, RichLog, Static  # noqa: E402
+from textual.widgets import (  # noqa: E402
+    Button,
+    Checkbox,
+    Input,
+    RadioSet,
+    RichLog,
+    Select,
+    Static,
+)
 
 from dokploy_wizard.state.env import parse_env_file  # noqa: E402
 from dokploy_wizard.tui.app import WizardApp, masked_env_lines  # noqa: E402
@@ -98,7 +106,7 @@ def test_pilot_happy_path_writes_the_env_file(tmp_path: Path) -> None:
     written = parse_env_file(tmp_path / ".install.env")
     assert written.values["ROOT_DOMAIN"] == "example.com"
     assert written.values["TAILNETS"] == "headscale"  # ADR 0036 default answer
-    assert written.values["PACKS"] == "coder,gitea,matrix,seaweedfs"
+    assert written.values["PACKS"] == "coder,filex,gitea,matrix,seaweedfs"
     assert written.values["CODER_COLLABORATOR_PASSWORD_ANA"] == "secretpw"
     assert written.values["WIZARD_ALERT_EMAIL"] == "ops@example.com"
     assert (tmp_path / ".install.env").stat().st_mode & 0o777 == 0o600
@@ -545,3 +553,69 @@ def test_status_pass_survives_a_stateless_box(
             assert "no persisted state to read" in rendered
 
     asyncio.run(drive())
+
+
+def test_simple_view_gates_the_advanced_blocks(tmp_path: Path) -> None:
+    async def drive() -> None:
+        plan = InstallPlan(env_path=tmp_path / ".install.env")
+        app = WizardApp(plan)
+        async with app.run_test(size=(120, 160)) as pilot:
+            blocks = list(app.screen.query(".adv"))
+            assert blocks, "mode screen carries advanced blocks"
+            assert not any(block.display for block in blocks)
+            # the verb radio exists but rides a hidden block (hide, never remove)
+            assert app.screen.query_one("#radio-mode", RadioSet) is not None
+
+            await pilot.click("#check-advanced")
+            assert all(block.display for block in app.screen.query(".adv"))
+
+            await pilot.click("#check-update_mode")
+            await pilot.click("#next")
+            assert _screen_name(app.screen) == "TargetScreen"
+            assert plan.mode == "modify"  # the checkbox drove the verb
+            assert plan.advanced is True
+            # the target screen honours the revealed view: the env path shows
+            assert app.screen.query_one("#input-env_path", Input).display
+
+    asyncio.run(drive())
+
+
+def test_load_profile_button_switches_the_verb_to_update(tmp_path: Path) -> None:
+    other = tmp_path / ".install-previous.env"
+    other.write_text(
+        "ROOT_DOMAIN=previous.example\nVPS_HOST=203.0.113.5\n"
+        "DOKPLOY_ADMIN_EMAIL=p@example.com\n",
+        encoding="utf-8",
+    )
+
+    async def drive() -> None:
+        plan = InstallPlan(env_path=tmp_path / ".install.env")
+        app = WizardApp(plan)
+        async with app.run_test(size=(120, 160)) as pilot:
+            prompts = [prompt for prompt, _value in _select_options(app.screen)]
+            assert ".install-previous.env" in prompts  # the dropdown lists configs
+            select = app.screen.query_one("#select-profile", Select)
+            select.value = ".install-previous.env"
+            await pilot.pause()
+            await pilot.click("#load-profile")
+            await pilot.pause()
+            assert plan.root_domain == "previous.example"
+            assert plan.mode == "modify"  # loading an old config = update
+            await pilot.click("#next")
+            assert _screen_name(app.screen) == "TargetScreen"
+            await pilot.click("#back")
+            assert _screen_name(app.screen) == "ModeScreen"
+            select = app.screen.query_one("#select-profile", Select)
+            select.value = "__new__"
+            await pilot.pause()
+            await pilot.click("#load-profile")
+            await pilot.pause()
+            # "New config" on a loaded config: blank form, fresh install verb
+            assert plan.root_domain == ""
+            assert plan.mode == "install"
+
+    asyncio.run(drive())
+
+
+def _select_options(screen: Screen[Any]) -> list[Any]:
+    return list(screen.query_one("#select-profile", Select)._options)

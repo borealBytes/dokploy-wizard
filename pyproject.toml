@@ -61,6 +61,11 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I"]
 
+[tool.ruff.lint.per-file-ignores]
+# the shared web-server fixture is imported from its home module (pytest picks
+# the import up as the fixture; the arg shadow is the point)
+"tests/unit/test_webui_lanes.py" = ["F811"]
+
 [tool.mypy]
 python_version = "3.12"
 files = ["src", "tests"]

@@ -27,6 +27,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from dokploy_wizard.claim_gateway.gateway_writeback import apply_outcome_to_plan
+from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome
+from dokploy_wizard.claim_gateway.service import OVERLAY_PROVIDERS, build_flows
 from dokploy_wizard.networking.cf_bootstrap import (
     CfBootstrapError,
     CfCli,
@@ -35,7 +38,7 @@ from dokploy_wizard.networking.cf_bootstrap import (
 )
 from dokploy_wizard.tailscale import claim as tailnet_claim
 from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
-from dokploy_wizard.tui.plan import InstallPlan
+from dokploy_wizard.tui.plan import InstallPlan, profile_candidates
 from dokploy_wizard.uninstall.confirm import (
     UninstallConfirmationError,
     collect_confirmation_lines,
@@ -44,6 +47,7 @@ from dokploy_wizard.verification import redact_text
 from dokploy_wizard.webui import form as webui_form
 from dokploy_wizard.webui.render import (
     LANE_CLAIM,
+    LANE_GATEWAY,
     LANE_PAIR,
     LANE_RUN,
     LaneView,
@@ -53,6 +57,10 @@ from dokploy_wizard.webui.render import (
 
 # modes whose success leads into a read-only inspect-state status pass
 _STATUS_MODES = frozenset({"install", "proof", "modify"})
+
+# provider slugs the in-page claim overlays mount (ADR 0039 12-17 pass); the
+# flows snapshot the plan's env at first open — Save first, then claim
+GATEWAY_SLUGS: tuple[str, ...] = OVERLAY_PROVIDERS
 
 _MAX_BODY_BYTES = 1_000_000
 
@@ -125,6 +133,7 @@ class WebInstallerServer:
             LANE_RUN: _Lane("run"),
             LANE_PAIR: _Lane("device pairing"),
             LANE_CLAIM: _Lane("tailnet claim"),
+            LANE_GATEWAY: _Lane("claim form"),
         }
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -132,6 +141,11 @@ class WebInstallerServer:
         self._bind_port = port
         self.public_host: str | None = None  # set once a tunnel names it
         self.on_origin: Callable[[int], None] | None = None  # publish hook (real port)
+        # the in-page claim hub mounts lazily: the flows snapshot the env at
+        # first open, and ``claim-gateway --check``-style offline starts must
+        # not pay provider construction costs (ADR 0038 registrations)
+        self._hub: ClaimHub | None = None
+        self._overlay = ""  # gateway slug the dialog shows open (view state)
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -172,7 +186,18 @@ class WebInstallerServer:
         with self._lock:
             flash, self._flash = self._flash, None
             lanes = {name: lane.view() for name, lane in self._lanes.items()}
-            return render_page(self.plan, PageState(token=self.token, flash=flash, lanes=lanes))
+            profiles = [path.name for path in profile_candidates(self.plan.env_path)]
+            return render_page(
+                self.plan,
+                PageState(
+                    token=self.token,
+                    flash=flash,
+                    lanes=lanes,
+                    profiles=profiles,
+                    current_profile=self.plan.env_path.name,
+                    overlay=self._overlay,
+                ),
+            )
 
     def log_snapshot(self, lane_name: str, since: int) -> dict[str, Any]:
         with self._lock:
@@ -220,7 +245,115 @@ class WebInstallerServer:
             return self._start_pair(recheck=action == "pair-recheck")
         if action.startswith("claim-"):
             return self._start_claim(action)
+        if action == "load-profile":
+            return self._load_profile(form)
+        if action == "new-profile":
+            return self._new_profile()
+        self._overlay = ""  # any plain pass closes the pop-up state
+        if action.startswith("gateway-"):
+            return self._open_overlay(action.removeprefix("gateway-"))
         return None  # collect / row & roster edits: the redirect re-renders
+
+    # -- profiles lane (ADR 0039 12-17 pass) -----------------------------------------
+
+    def _load_profile(
+        self, form: Mapping[str, Sequence[str]]
+    ) -> tuple[str, str] | None:
+        selected = (form.get("profile") or [""])[0].strip()
+        if selected in ("", "__new__"):
+            # the overlay's "reload config" lane: re-read the file this page
+            # already points at (a claim wrote keys into it)
+            path = self.plan.env_path
+        else:
+            candidates = {p.name: p for p in profile_candidates(self.plan.env_path)}
+            if selected not in candidates:
+                return (
+                    "error",
+                    f"config {selected!r} is no longer a .install*.env file beside "
+                    "the current one — refresh to see the list",
+                )
+            path = candidates[selected]
+        if not path.is_file():
+            return ("error", f"no config to load at {path} yet")
+        try:
+            loaded = InstallPlan.from_env_file(path)
+        except Exception as error:  # noqa: BLE001 - report, never crash the page
+            return ("error", f"could not load {path.name}: {redact_text(str(error))}")
+        loaded.advanced = self.plan.advanced  # view state survives the load
+        if loaded.mode in ("install", "modify"):
+            # the operator rule: loading a previous config means you are
+            # updating that stack, not stamping a fresh install onto it
+            loaded.mode = "modify"
+        self.plan.adopt(loaded)
+        verb = "update" if self.plan.mode == "modify" else self.plan.mode
+        return ("ok", f"loaded {path.name} — the pass is an {verb}; its saved values "
+                      "are in the form")
+
+    def _new_profile(self) -> tuple[str, str]:
+        blank = InstallPlan(env_path=self.plan.env_path)
+        blank.advanced = self.plan.advanced
+        self.plan.adopt(blank)
+        return ("ok", "started a new config — fresh defaults, install verb; nothing "
+                      "on disk was touched")
+
+    # -- in-page claim gateway (ADR 0038 flows on the ADR 0039 origin) -----------------
+
+    def _ensure_hub(self) -> ClaimHub:
+        """Build the mounted hub once, from the plan's env as saved (lock held)."""
+        if self._hub is None:
+            env_snapshot = dict(self.plan.build_raw_env().values)
+            self._hub = ClaimHub(
+                tuple(build_flows(GATEWAY_SLUGS, env_snapshot)),
+                on_outcome=self._on_gateway_outcome,
+            )
+        return self._hub
+
+    def gateway_http(
+        self, command: str, path: str, body: str | None
+    ) -> tuple[int, bytes]:
+        """Serve ``/gateway/...`` through the same router the published hub uses."""
+        with self._lock:
+            hub = self._ensure_hub()
+        sub = path.removeprefix("/gateway") or "/"
+        return hub.handle(command, sub, body)
+
+    def _open_overlay(self, slug: str) -> tuple[str, str] | None:
+        if slug not in GATEWAY_SLUGS:
+            return ("error", f"no claim lane is mounted for {slug!r}")
+        with self._lock:
+            self._ensure_hub()
+            lane = self._lanes[LANE_GATEWAY]
+            lane.reset()
+            lane.log(
+                f"{slug}: waiting for the pop-up form — submit it and the receipts "
+                "land here (Save first if you just pasted values: the form uses "
+                "the saved config)"
+            )
+            self._overlay = slug
+        return None
+
+    def _on_gateway_outcome(self, slug: str, outcome: ClaimOutcome) -> None:
+        """Write-back for the mounted hub, fired once per slug (lock reentry ok)."""
+        with self._lock:
+            lane = self._lanes[LANE_GATEWAY]
+            for receipt in outcome.receipts:
+                lane.log(f"{slug}: {receipt}")
+            if not outcome.ok:
+                lane.log(f"{slug}: refused — {outcome.error}")
+                lane.rc, lane.state = 1, "done"
+                self._flash = (
+                    "error",
+                    f"{slug} claim was refused — the log lane says why",
+                )
+                return
+            for line in apply_outcome_to_plan(self.plan, outcome):
+                lane.log(f"{slug}: {line}")
+            lane.rc, lane.state = 0, "done"
+            self._flash = (
+                "ok",
+                f"{slug} claim landed. Close the pop-up — the fields above hold "
+                "the new values (receipts in the claim-form lane)",
+            )
 
     def _validation_flash(self) -> tuple[str, str] | None:
         errors = tuple(self.plan.validate())
@@ -560,9 +693,23 @@ def _pair_prompt_text(observer: DeviceFlowObserver) -> str:
 def _make_device_run(
     lane: _Lane, observer: DeviceFlowObserver
 ) -> Callable[[Sequence[str], Mapping[str, str], float], str]:
-    """Stream ``cf auth login --device`` into the lane (the TUI PairingScreen shape)."""
+    """Stream ``cf auth login --device`` into the lane (the TUI PairingScreen shape).
+
+    The observer fires on its own update callback, so the consent line is
+    logged exactly once with its code (the first web pass logged the link per
+    stderr line and never showed the code — the 12-17 pairing fix).
+    """
 
     def device_run(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> str:
+        logged = _LoggedFlag()
+
+        def publish(_code: str) -> None:
+            # one line, complete: only once url AND code are both known
+            if observer.url and observer.code and not logged.get():
+                logged.set()
+                lane.log(_pair_prompt_text(observer))
+
+        observer.on_update = publish
         proc = subprocess.Popen(  # noqa: S603
             list(argv),
             stdout=subprocess.PIPE,
@@ -575,10 +722,7 @@ def _make_device_run(
         try:
             for line in proc.stderr:
                 captured.append(line)
-                had = bool(observer.url and observer.code)
                 observer.feed(line)
-                if not had and (observer.url or observer.code):
-                    lane.log(_pair_prompt_text(observer))
             try:
                 returncode = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -592,9 +736,25 @@ def _make_device_run(
         if returncode != 0:
             tail = "".join(captured).strip()[-400:]
             raise CfBootstrapError(f"cf device login exited {returncode}: {tail}")
+        if observer.url and not logged.get():
+            # build printed the link without a code line: still show what we have
+            lane.log(_pair_prompt_text(observer))
         return ""
 
     return device_run
+
+
+class _LoggedFlag:
+    """Tiny nonlocal holder so the publish closure can log at most once."""
+
+    def __init__(self) -> None:
+        self._done = False
+
+    def get(self) -> bool:
+        return self._done
+
+    def set(self) -> None:
+        self._done = True
 
 
 # -- request handler ---------------------------------------------------------------
@@ -665,6 +825,10 @@ class _Handler(BaseHTTPRequestHandler):
             payload = self._app.log_snapshot(lane, since)
             self._send(200, json.dumps(payload).encode("utf-8"), "application/json")
             return
+        if parsed.path == "/gateway" or parsed.path.startswith("/gateway/"):
+            code, body = self._app.gateway_http("GET", parsed.path, None)
+            self._send(code, body)
+            return
         self._send(404, _plain_page("not found"))
 
     def do_POST(self) -> None:  # noqa: N802
@@ -682,6 +846,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(413, _plain_page("form body too large"))
             return
         raw = self.rfile.read(length).decode("utf-8", "replace")
+        if self.path.split("?", 1)[0].startswith("/gateway"):
+            # the pop-up's own POST lane: same Host gate as above, hub answers
+            # HTML directly (no token: it is the hub's first-submit-wins rule,
+            # and no 303: the iframe must show the receipt, not the page)
+            code, body = self._app.gateway_http("POST", self.path, raw)
+            self._send(code, body)
+            return
         form = parse_qs(raw, keep_blank_values=True)
         status, location = self._app.handle_post(form)
         if status == 303:

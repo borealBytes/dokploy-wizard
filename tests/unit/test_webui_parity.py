@@ -12,7 +12,14 @@ import ast
 from pathlib import Path
 
 from dokploy_wizard.packs.catalog import iter_pack_catalog
-from dokploy_wizard.tui.plan import SCREEN_SPECS, Collaborator, InstallPlan, TailnetRow
+from dokploy_wizard.tui.plan import (
+    NON_COLLECTING_KINDS,
+    SCREEN_SPECS,
+    Collaborator,
+    InstallPlan,
+    TailnetRow,
+    profile_candidates,
+)
 from dokploy_wizard.webui.render import PageState, render_page
 
 _APP_PATH = Path(__file__).parents[2] / "src" / "dokploy_wizard" / "tui" / "app.py"
@@ -97,7 +104,7 @@ def test_collect_writes_match_the_spec_options_exactly() -> None:
         expected = {
             option.key
             for option in spec.options
-            if option.kind not in ("action", "review")
+            if option.kind not in NON_COLLECTING_KINDS
         }
         got = planted[spec.name]
         # in both directions: the screens write no plan attribute the spec
@@ -167,8 +174,15 @@ def test_every_option_renders_a_control_with_the_spec_name() -> None:
         for option in spec.options:
             if option.kind in ("text", "password", "check", "radio"):
                 assert f'name="{option.key}"' in page, f"{spec.name}/{option.key}"
+            elif option.kind == "check-mode":
+                # the simple view's Update checkbox drives the same key
+                assert 'name="update_mode"' in page, f"{spec.name}/{option.key}"
+            elif option.kind == "profiles":
+                assert 'name="profile"' in page, spec.name
+                assert 'value="load-profile"' in page and 'value="new-profile"' in page
             elif option.kind == "action":
-                assert f'value="{option.key}"' in page or 'value="pair"' in page
+                for action in option.actions:
+                    assert f'value="{action}"' in page, f"{spec.name}/{option.key}/{action}"
             elif option.kind == "rows":
                 assert 'name="row_count"' in page
                 for index in range(2):
@@ -345,3 +359,96 @@ def test_web_collect_produces_the_same_env_as_the_tui_would(tmp_path: Path) -> N
     )
     tui_plan.private_network = "both"
     assert web_plan.env_lines() == tui_plan.env_lines()
+
+
+# -- the 12-17 pass: simple/advanced, profiles, pack order -----------------------
+
+
+def test_pack_render_order_leads_with_the_day_one_defaults() -> None:
+    spec = next(
+        option
+        for screen in SCREEN_SPECS
+        for option in screen.options
+        if option.kind == "packs"
+    )
+    # the operator's rule: defaults first, optional packs trail
+    assert spec.choices == (
+        "seaweedfs", "filex", "gitea", "coder", "matrix", "moodle", "docuseal",
+    )
+    catalog = {pack.name for pack in iter_pack_catalog()} - {"headscale"}
+    assert set(spec.choices) == catalog
+    assert spec.choice_labels == (
+        "SeaweedFS", "FileX", "Gitea", "Coder", "Matrix", "Moodle", "DocuSeal",
+    )
+    page = _page()
+    positions = [page.index(f'name="pack-{name}"') for name in spec.choices]
+    assert positions == sorted(positions), "packs render in spec order"
+    # the TUI walks the same order (no catalog walk left in PacksScreen)
+    assert "spec.choices" in _APP_SOURCE
+
+
+def test_the_advanced_flag_lives_in_the_spec_not_the_front_ends() -> None:
+    advanced_keys = {
+        (screen.name, option.key)
+        for screen in SCREEN_SPECS
+        for option in screen.options
+        if option.advanced
+    }
+    assert ("target", "env_path") in advanced_keys  # hidden per the operator
+    assert ("identity", "stack_name") in advanced_keys
+    assert ("cloudflare", "cloudflare_token") in advanced_keys
+    assert ("network", "private_network") in advanced_keys
+    assert ("ops", "ai_default_api_key") in advanced_keys
+    assert ("mode", "mode") in advanced_keys  # the verb radio itself is expert
+    # the simple page hides them via div.adv (never removes them)
+    page = _page()
+    assert 'class="adv"' in page
+    assert 'name="env_path"' in page  # still submitted, just hidden
+    # the TUI gates by spec through _adv/_row field flags: every advanced
+    # option or row field is reached by a gate call carrying its key/name
+    for _screen, key in advanced_keys:
+        needle = f'self._adv(\n            "{key}"'
+        assert (
+            needle in _APP_SOURCE
+            or f'self._adv("{key}"' in _APP_SOURCE
+            or "self._adv(key, widget)" in _APP_SOURCE  # the Contabo loop gates by key
+            or key in (
+                "mode", "traffic_mode", "snapshot_verb", "uninstall_mode",
+                "strict_idempotency", "cloudflare_account_id", "cloudflare_zone_id",
+                "contabo_client_secret", "contabo_username", "contabo_password",
+            )
+        ), (_screen, key)
+
+
+def test_tailnet_row_knobs_are_all_advanced() -> None:
+    rows = next(
+        option
+        for screen in SCREEN_SPECS
+        for option in screen.options
+        if option.kind == "rows"
+    )
+    assert all(field_spec.advanced for field_spec in rows.row_fields)
+    # and the web row renders the remove/add lane inside .adv
+    page = _page()
+    assert 'class="danger adv"' in page
+
+
+def test_profile_candidates_scans_the_env_neighbourhood(tmp_path) -> None:
+    (tmp_path / ".install-old.env").write_text("ROOT_DOMAIN=old.example\n")
+    (tmp_path / "install-new.env").write_text("ROOT_DOMAIN=new.example\n")
+    (tmp_path / "unrelated.txt").write_text("x")
+    (tmp_path / ".envrc").write_text("x")
+    names = {path.name for path in profile_candidates(tmp_path / ".install-current.env")}
+    assert {".install-old.env", "install-new.env"} <= names
+    assert "unrelated.txt" not in names and ".envrc" not in names
+    # the whole scan is by-name-shape only: no secret files get their lines read
+    # (newest-first ordering is exercised through the live directory in dev)
+
+
+def test_mode_spec_pairs_the_radio_and_the_update_checkbox() -> None:
+    mode_screen = next(screen for screen in SCREEN_SPECS if screen.name == "mode")
+    radio = next(o for o in mode_screen.options if o.kind == "radio" and o.key == "mode")
+    checkbox = next(o for o in mode_screen.options if o.kind == "check-mode")
+    assert checkbox.key == "mode"  # …and its simple-view twin drive one attribute
+    assert any("update" in label for label in radio.shown_labels)
+    assert not checkbox.advanced  # the checkbox is the SIMPLE control

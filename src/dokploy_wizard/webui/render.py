@@ -5,15 +5,21 @@ option specs the Textual screens walk, so the front-ends cannot offer
 different questions; the parity test renders this page and asserts every
 spec key appears with the right control kind, and that secret values never
 ride the response body. Stdlib + the shared hint/plan model, nothing else.
+
+The 12-17 pass adds the simple/advanced split: every option whose spec says
+``advanced`` renders inside a ``div.adv`` that CSS hides unless the page was
+asked for advanced mode. Hidden inputs still submit — the simple view never
+silently drops an answer. Gateway actions (claim lanes) open an in-page
+``<dialog>`` with an iframe into the hub mounted at ``/gateway/`` on this
+same origin, so a claim cannot navigate the operator off the half-filled form.
 """
 
 from __future__ import annotations
 
 import html
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
 
-from dokploy_wizard.packs.catalog import iter_pack_catalog
 from dokploy_wizard.tailscale import claim as tailnet_claim
 from dokploy_wizard.tui.hints import HINTS
 from dokploy_wizard.tui.plan import (
@@ -30,6 +36,7 @@ from dokploy_wizard.verification import redact_text
 LANE_RUN = "run"
 LANE_PAIR = "pair"
 LANE_CLAIM = "claim"
+LANE_GATEWAY = "gateway"
 
 
 @dataclass
@@ -50,6 +57,9 @@ class PageState:
     flash: tuple[str, str] | None = None  # (kind, message)
     errors: Sequence[FieldError] = ()
     lanes: Mapping[str, LaneView] = field(default_factory=dict)
+    profiles: Sequence[str] = ()  # discovered .install*.env file names
+    current_profile: str = ""  # selected option (the env file's name)
+    overlay: str = ""  # gateway slug the dialog should show open
 
 
 _CSS = """
@@ -61,13 +71,13 @@ section { border: 1px solid #2a313c; border-radius: 8px; padding: 14px 18px; mar
 h2 { font-size: 16px; margin: 0 0 10px; }
 h3 { font-size: 14px; margin: 14px 0 6px; color: #aab3c0; }
 label { display: block; font-weight: 600; margin: 10px 0 2px; }
-input[type=text], input[type=password], input[type=email] {
+input[type=text], input[type=password], input[type=email], select {
   width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 6px;
   border: 1px solid #2a313c; background: #171c24; color: inherit;
 }
 small.hint { display: block; color: #8b94a3; font-size: 12px; margin: 3px 0 0; }
 .checks { margin: 10px 0 2px; }
-.checks label { display: inline; font-weight: 400; margin-right: 14px; }
+.checks-inline { display: inline; font-weight: 400; margin-right: 14px; }
 .check label { display: inline; font-weight: 400; }
 .row { border-left: 3px solid #2a313c; padding: 4px 0 8px 14px; margin: 14px 0; }
 .row-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
@@ -90,6 +100,19 @@ ul.roster { margin: 8px 0 0; padding-left: 20px; color: #aab3c0; }
 .lane summary { cursor: pointer; color: #aab3c0; }
 footer { color: #8b94a3; font-size: 12px; margin-top: 26px; }
 a { color: #7aa2f7; }
+/* simple/advanced split (ADR 0039 12-17 pass): hidden by CSS, never removed
+   from the form — a simple submit still carries every advanced value.
+   !important so inline styles on widgets (inline-block buttons) can't beat
+   the hide; advanced mode re-shows each widget with its natural display. */
+.adv { display: none !important; }
+body.advanced .adv { display: block !important; }
+body.advanced button.adv { display: inline-block !important; }
+#f-advanced label { font-weight: 700; }
+dialog { border: 1px solid #2a313c; border-radius: 10px; background: #10141a; color: #e6e9ee;
+  width: min(720px, 92vw); height: 70vh; padding: 0; }
+dialog::backdrop { background: rgba(4, 6, 10, .72); }
+dialog iframe { border: 0; width: 100%; height: calc(100% - 52px); background: #fff; }
+dialog .bar { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
 """
 
 # no SSE: quick tunnels buffer responses (ADR 0038), so the page polls the
@@ -116,11 +139,28 @@ function pollLane(name, panel) {
       clearInterval(timer);
       panel.dataset.running = "false";
       document.querySelectorAll("button.run, button.status").forEach(b => b.disabled = false);
-      if (name === "pair" || name === "claim") location.reload();
+      if (name === "pair" || name === "claim" || name === "gateway") location.reload();
     }
   }, POLL_MS);
 }
+function wireAdvanced() {
+  const toggle = document.querySelector("input[name=advanced]");
+  if (!toggle) return;
+  const apply = () => document.body.classList.toggle("advanced", toggle.checked);
+  toggle.addEventListener("change", apply);
+  apply();
+}
+function wireDialog() {
+  const dialog = document.getElementById("gateway-dialog");
+  if (!dialog) return;
+  dialog.querySelectorAll("button[data-close]").forEach(b =>
+    b.addEventListener("click", () => dialog.close()));
+}
 document.addEventListener("DOMContentLoaded", () => {
+  wireAdvanced();
+  wireDialog();
+  const dialog = document.getElementById("gateway-dialog");
+  if (dialog && dialog.dataset.open === "true") dialog.showModal();
   document.querySelectorAll(".lane[data-running='true']").forEach(panel => {
     pollLane(panel.dataset.lane, panel);
   });
@@ -137,9 +177,20 @@ def _hint_html(spec: OptionSpec | RowFieldSpec) -> str:
     return f'<small class="hint">{_esc(hint)}</small>' if hint else ""
 
 
+def _wrap(spec: OptionSpec | RowFieldSpec, inner: str) -> str:
+    """Advanced controls ride a div.adv; CSS shows them only in advanced mode.
+
+    Inline ``display:block`` would beat the class rule for labels/checkbox
+    rows, so the wrapper is always a div and the simple view is always CSS.
+    """
+    if not spec.advanced:
+        return inner
+    return f'<div class="adv">{inner}</div>'
+
+
 def _radio_html(name: str, spec: OptionSpec | RowFieldSpec, current: str) -> str:
     choices = tuple(spec.choices)
-    labels = tuple(spec.choice_labels) or choices
+    labels = spec.shown_labels
     parts: list[str] = []
     for value, label in zip(choices, labels, strict=True):
         checked = " checked" if value == current else ""
@@ -150,11 +201,11 @@ def _radio_html(name: str, spec: OptionSpec | RowFieldSpec, current: str) -> str
     return f'<div class="checks">{"".join(parts)}</div>'
 
 
-def _input_html(name: str, kind: str, value: str, *, placeholder: str = "") -> str:
+def _input_html(name: str, kind: str, value: str) -> str:
     if kind == "password":
-        ph = placeholder or ("unchanged (blank = keep)" if value else "")
+        ph = "unchanged (blank = keep)" if value else ""
         return (
-            f'<input type="password" name="{_esc(name)}" autocomplete="off"'
+            f'<input type="password" name="{_esc(name)}" autocomplete="off" "'
             f' placeholder="{_esc(ph)}">'
         )
     return f'<input type="text" name="{_esc(name)}" value="{_esc(value)}">'
@@ -168,71 +219,115 @@ def _check_html(name: str, checked: bool, label: str) -> str:
     )
 
 
+def _action_html(spec: OptionSpec) -> str:
+    """One button per declared action; gateway-* open the in-page overlay."""
+    hint = _hint_html(spec)
+    note = f'<small class="hint">{_esc(spec.note)}</small>' if spec.note else ""
+    parts = []
+    for action in spec.actions or (spec.key,):
+        label = spec.label
+        variant = "primary"
+        if action == "pair-recheck":
+            label = "Already approved — mint now"
+            variant = "success"
+        elif action.startswith("gateway-"):
+            label = spec.label
+            variant = "success"
+        parts.append(
+            f'<button class="{variant}" name="action" value="{_esc(action)}">{_esc(label)}</button>'
+        )
+    return "".join(parts) + hint + note
+
+
+def _profiles_html(state: PageState) -> str:
+    spec = screen_spec("mode").option("profile")
+    options = ['<option value="__new__">New config (blank form)</option>']
+    for name in state.profiles:
+        selected = " selected" if name == state.current_profile else ""
+        options.append(f'<option value="{_esc(name)}"{selected}>{_esc(name)}</option>')
+    hint = _hint_html(spec)
+    return (
+        '<label for="f-profile">Config</label>'
+        f'<select name="profile" id="f-profile">{"".join(options)}</select>'
+        '<button class="success" name="action" value="load-profile">Load selected config</button>'
+        f'<button name="action" value="new-profile">Start new config</button>{hint}'
+    )
+
+
 def _simple_field(plan: InstallPlan, spec: OptionSpec) -> str:
+    if spec.kind == "profiles":
+        return ""  # rendered by the profiles lane above the sections
     current = str(getattr(plan, spec.key, ""))
-    head = f"<label for=\"f-{_esc(spec.key)}\">{_esc(spec.label)}</label>"
+    head = f'<label for="f-{_esc(spec.key)}">{_esc(spec.label)}</label>'
     if spec.kind == "radio":
         body = _radio_html(spec.key, spec, current)
     elif spec.kind == "check":
         head = ""
         body = _check_html(spec.key, bool(getattr(plan, spec.key)), spec.label)
+    elif spec.kind == "check-mode":
+        head = ""
+        body = _check_html("update_mode", plan.mode == "modify", spec.label)
     elif spec.kind == "password":
         body = _input_html(spec.key, "password", current)
     else:
         body = _input_html(spec.key, "text", current)
-    return f"{head}{body}{_hint_html(spec)}"
+    return _wrap(spec, f"{head}{body}{_hint_html(spec)}")
 
 
 def _network_fields(plan: InstallPlan, spec: OptionSpec) -> str:
-    preset = screen_spec("network").option("private_network")
-    parts = [
-        f"<label>{_esc(preset.label)}</label>",
-        _radio_html("private_network", preset, plan.private_network),
-        _hint_html(preset),
-    ]
     rows = plan.effective_tailnets()
-    parts.append(f"<h3>{_esc(spec.label)}</h3>")
+    parts = [f"<h3>{_esc(spec.label)}</h3>"]
+    if spec.note:
+        parts.append(f'<small class="hint">{_esc(spec.note)}</small>')
     for index, row in enumerate(rows):
         parts.append('<div class="row">')
         claim = (
-            f'<button name="action" value="claim-{index}">Claim &amp; configure (browser)…</button>'
+            f'<button class="success" name="action" value="claim-{index}">'
+            "Claim &amp; configure (browser)…</button>"
             if row.mode == "join"
             else ""
+        )
+        remove = (
+            f'<button class="danger adv" name="action" value="remove-{index}">'
+            "Remove</button>"
         )
         parts.append(
             '<div class="row-head"><b>'
             f"{_esc(row.label or row.net_id)} ({_esc(row.mode)})</b>"
-            f'<span>{claim}<button name="action" value="remove-{index}">Remove</button>'
-            "</span></div>"
+            f"<span>{claim}{remove}</span></div>"
         )
+        if row.mode == "hosted":
+            parts.append(
+                '<small class="hint">Hosted by the box (headscale): the key is '
+                "minted on apply — nothing to fill.</small>"
+            )
         for field_spec in spec.row_fields:
             name = f"tailnet{index}{field_spec.name}"
-            current = str(getattr(row, field_spec.key, ""))
-            parts.append(f"<label>{_esc(field_spec.label)}</label>")
+            inner = str(getattr(row, field_spec.key, ""))
             if field_spec.kind == "radio":
-                parts.append(_radio_html(name, field_spec, current))
+                widget = _radio_html(name, field_spec, inner)
             elif field_spec.kind == "check":
-                parts.append(_check_html(name, bool(getattr(row, field_spec.key)), "yes"))
+                widget = _check_html(name, bool(getattr(row, field_spec.key)), "yes")
             elif field_spec.kind == "password":
-                parts.append(_input_html(name, "password", current))
+                widget = _input_html(name, "password", inner)
             else:
-                parts.append(_input_html(name, "text", current))
-            parts.append(_hint_html(field_spec))
+                widget = _input_html(name, "text", inner)
+            label = f'<label>{_esc(field_spec.label)}</label>'
+            parts.append(_wrap(field_spec, label + widget + _hint_html(field_spec)))
         parts.append("</div>")
-    parts.append(
+    add = (
         '<p><button name="action" value="add-join">+ joined network</button>'
         '<button name="action" value="add-hosted">+ hosted tailnet</button></p>'
     )
+    parts.append(f'<div class="adv">{add}</div>')
     parts.append(f'<input type="hidden" name="row_count" value="{len(rows)}">')
     return "".join(parts)
 
 
 def _packs_fields(plan: InstallPlan, spec: OptionSpec) -> str:
     parts: list[str] = [_hint_html(spec)]
-    for pack in iter_pack_catalog():
-        if pack.name == "headscale":
-            continue  # owned by the private-network screen, as in the guided flow
-        parts.append(_check_html(f"pack-{pack.name}", pack.name in plan.packs, pack.prompt_label))
+    for name, label in zip(spec.choices, spec.shown_labels, strict=True):
+        parts.append(_check_html(f"pack-{name}", name in plan.packs, label))
     if spec.note:
         parts.append(f'<small class="hint">{_esc(spec.note)}</small>')
     return "".join(parts)
@@ -241,7 +336,7 @@ def _packs_fields(plan: InstallPlan, spec: OptionSpec) -> str:
 def _roster_fields(plan: InstallPlan, spec: OptionSpec) -> str:
     parts = [_hint_html(spec)]
     for field_spec in spec.row_fields:
-        parts.append(f"<label>{_esc(field_spec.label)}</label>")
+        parts.append(f'<label>{_esc(field_spec.label)}</label>')
         parts.append(
             _input_html(
                 field_spec.name,
@@ -273,9 +368,6 @@ def _roster_fields(plan: InstallPlan, spec: OptionSpec) -> str:
 
 def _review_fields(plan: InstallPlan, spec: OptionSpec, lanes: Mapping[str, LaneView]) -> str:
     parts: list[str] = []
-    dry_run = screen_spec("review").option("dry_run")
-    parts.append(_check_html("dry_run", plan.dry_run, dry_run.label))
-    parts.append(_hint_html(dry_run))
     preview_lines = masked_env_lines(plan.build_raw_env().values)
     parts.append(f'<pre class="env">{_esc(chr(10).join(preview_lines))}</pre>')
     parts.append(f'<pre class="env">$ {_esc(plan.argv_preview())}</pre>')
@@ -284,7 +376,7 @@ def _review_fields(plan: InstallPlan, spec: OptionSpec, lanes: Mapping[str, Lane
         for index, prompt in enumerate(_confirmation_prompts(plan)):
             parts.append(f"<label>{_esc(prompt)}</label>")
             parts.append(f'<input type="text" name="confirm-line-{index}" value="">')
-    parts.append('<p>')
+    parts.append("<p>")
     parts.append('<button class="success" name="action" value="save">Save .install.env</button>')
     parts.append(
         f'<button class="primary run" name="action" value="run"'
@@ -334,12 +426,20 @@ def _lane_panel_html(name: str, view: LaneView) -> str:
         f'<details class="lane" id="lane-{name}" open data-lane="{name}" '
         f'data-running="{running}" data-cursor="{len(view.lines)}"{tail}>'
         f"<summary>{label} ({_esc(view.state)})</summary>"
-        f"<pre class=\"log\">{body}</pre></details>"
+        f'<pre class="log">{body}</pre></details>'
     )
 
 
-def _lane_pairing_html(lanes: Mapping[str, LaneView]) -> str:
-    return _lane_panel_html(LANE_PAIR, lanes.get(LANE_PAIR, LaneView()))
+def _overlay_html(slug: str, state: PageState) -> str:
+    del state
+    if not slug:
+        return ""
+    return (
+        f'<dialog id="gateway-dialog" data-open="true" data-slug="{_esc(slug)}">'
+        f'<div class="bar"><button name="action" value="load-profile" form="installer">'
+        'Reload config from disk</button><button data-close type="button">Close</button></div>'
+        f'<iframe src="/gateway/{_esc(slug)}/" title="claim lane"></iframe></dialog>'
+    )
 
 
 def render_page(
@@ -354,12 +454,14 @@ def render_page(
     for error in errors:
         by_screen.setdefault(error.screen, []).append(error)
 
+    advanced = bool(plan.advanced)
     parts: list[str] = [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         f"<title>{_esc(heading)}</title>",
-        f"<style>{_CSS}</style></head><body><main>",
+        f"<style>{_CSS}</style></head>",
+        f'<body{" class=\"advanced\"" if advanced else ""}><main>',
         f"<h1>{_esc(heading)}</h1>",
         '<p class="sub">the same options as the TUI, generated from the same spec '
         "(ADR 0039) — the form talks to the wizard on this machine</p>",
@@ -367,22 +469,25 @@ def render_page(
     if state.flash is not None:
         kind, message = state.flash
         parts.append(f'<div class="flash {kind}">{_esc(message)}</div>')
-    parts.append('<form method="post" action="/">')
+    parts.append('<form id="installer" method="post" action="/">')
     parts.append(f'<input type="hidden" name="token" value="{_esc(state.token)}">')
+    # every real page POST carries this marker: it is what lets the collect
+    # lane tell an UNticked checkbox (key absent) from a hand-built form body
+    parts.append('<input type="hidden" name="page_epoch" value="1">')
+    # profiles lane: top of the page, first section, before any question
+    parts.append('<section id="screen-profiles"><h2>Config</h2>')
+    parts.append(_profiles_html(state))
+    parts.append("</section>")
     for screen in SCREEN_SPECS:
         parts.append(f'<section id="screen-{_esc(screen.name)}">')
         parts.append(f"<h2>{_esc(screen.title)}</h2>")
         for spec in screen.options:
-            if spec.kind in ("text", "password", "check", "radio"):
+            if spec.kind in ("text", "password", "check", "radio", "check-mode"):
                 parts.append(_simple_field(plan, spec))
             elif spec.kind == "action":
-                hint = HINTS.get(spec.hint, "") if spec.hint else ""
-                parts.append(
-                    f'<button class="success" name="action" value="pair">{_esc(spec.label)}'
-                    "</button>"
-                    + (f'<small class="hint">{_esc(hint)}</small>' if hint else "")
-                    + _lane_pairing_html(state.lanes)
-                )
+                parts.append(_action_html(spec))
+            elif spec.kind == "profiles":
+                continue  # rendered at the top (the select + load/new lane)
             elif spec.kind == "rows":
                 parts.append(_network_fields(plan, spec))
             elif spec.kind == "packs":
@@ -398,7 +503,7 @@ def render_page(
             )
             parts.append(f'<ul class="errors">{items}</ul>')
         parts.append("</section>")
-    # claim lane renders under the network screen so the disclosure lands next
+    # claim lane renders after the network section so the disclosure lands next
     # to the row its button came from (ADR 0037 copy, single-sourced)
     claim_lane = state.lanes.get(LANE_CLAIM, LaneView())
     if claim_lane.state != "idle":
@@ -406,13 +511,18 @@ def render_page(
         panel = _lane_panel_html(LANE_CLAIM, claim_lane)
         parts.append(
             f'<section id="claim-disclosure"><h2>Claim &amp; configure your tailnet</h2>'
-            f'<p>{disclosure}</p>{panel}</section>'
+            f"<p>{disclosure}</p>{panel}</section>"
         )
     parts.append('<input type="hidden" name="action" value="collect">')
     parts.append('<p><button name="action" value="collect">Validate &amp; refresh</button></p>')
     parts.append("</form>")
+    parts.append(_overlay_html(state.overlay, state))
     run_view = state.lanes.get(LANE_RUN, LaneView())
     parts.append(_lane_panel_html(LANE_RUN, run_view))
+    # gateway receipts live outside the dialog so they survive its close
+    parts.append(
+        _lane_panel_html(LANE_GATEWAY, state.lanes.get(LANE_GATEWAY, LaneView()))
+    )
     parts.append(
         "<footer>generated from <code>tui/plan.py</code> SCREEN_SPECS — option parity "
         "with the TUI is enforced by the test suite. Unsaved edits live in this process "

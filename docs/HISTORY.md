@@ -120,15 +120,22 @@ fills the form from any browser, wizard drives the product API from there.
 Contabo wired first and measured better than its own panel: Keycloak password
 grant, `PUT /v1/users/client/secret` rotation, `POST /v1/users` invites whose
 password Contabo emails itself. The OpenRouter, NVIDIA developer portal, and
-OpenCode lanes named for the same flow are now registrations, not
-architecture. The gateway earned a second tenant the same week: the web
+OpenCode lanes followed as promised — same-day registrations of the ADR 0039
+web pass, each verifying the key against the provider's own endpoint before
+any write. The gateway earned a second tenant the same week: the web
 installer (ADR 0039) — the TUI's options moved into data (`SCREEN_SPECS`),
 the Textual screens now build their widgets from that data and a stdlib-only
 browser page is generated from it, with an AST-scanned bidirectional parity
 test making "one-to-one with the TUI" a rule instead of a promise; the same
 PIN-gated publish lane carries it, and the parity pass quietly repaired ADR
 0036's broken carry promise (the row widgets had been dropping the unrendered
-policy knobs on every re-save).
+policy knobs on every re-save). The first live drive of the page came back as
+a UX spec and the same day shipped it (ADR 0039 addendum): a simple view by
+default with one advanced toggle, a config-profiles dropdown over the
+operator's own `.install*.env` files, the Update checkbox in place of the
+verb radio, defaults-first pack order with the day-one set on by default,
+in-page claim pop-overs on the installer's own origin, and the pairing
+observer taught the cf CLI's real code-line shape.
 
 ## The pack graveyard
 

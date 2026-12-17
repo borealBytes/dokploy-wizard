@@ -38,9 +38,13 @@ from textual.widgets import (
     RadioButton,
     RadioSet,
     RichLog,
+    Select,
     Static,
 )
 
+from dokploy_wizard.claim_gateway.gateway_writeback import apply_outcome_to_plan
+from dokploy_wizard.claim_gateway.hub import ClaimHub
+from dokploy_wizard.claim_gateway.service import OVERLAY_PROVIDERS, build_flows
 from dokploy_wizard.networking.cf_bootstrap import (
     CfBootstrapError,
     CfCli,
@@ -48,7 +52,6 @@ from dokploy_wizard.networking.cf_bootstrap import (
     login_for_mint,
     mint_zone_wizard_token,
 )
-from dokploy_wizard.packs.catalog import iter_pack_catalog
 from dokploy_wizard.tailscale import claim as tailnet_claim
 from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
 from dokploy_wizard.tui.hints import HINTS
@@ -60,6 +63,7 @@ from dokploy_wizard.tui.plan import (
     RowFieldSpec,
     TailnetRow,
     masked_env_lines,
+    profile_candidates,
     rows_for_private_network,
     screen_spec,
 )
@@ -179,6 +183,30 @@ class FormScreen(Screen[None]):
         # empty fallback keeps the type honest for hand-built specs
         return Static(HINTS.get(self.option(key).hint, ""), classes="field-hint")
 
+    # -- simple/advanced split (ADR 0039 12-17 pass) -----------------------------
+
+    def _adv(self, key: str, *widgets: Widget) -> Iterator[Widget]:
+        """Gate widgets behind the spec's advanced flag (hide, never remove).
+
+        A spec-flagged control mounts inside a ``.adv`` block whose visibility
+        follows ``plan.advanced`` (set from the mode screen's toggle); the
+        widgets keep their ids either way, so ``collect()`` reads the same
+        layout on both halves of the view.
+        """
+        if not self.option(key).advanced:
+            yield from widgets
+            return
+        block = Vertical(*widgets, classes="adv")
+        block.display = self.plan.advanced
+        yield block
+
+    def _set_adv_visible(self, visible: bool) -> None:
+        for block in self.query(".adv"):
+            block.display = visible
+
+    def _apply_advanced(self) -> None:
+        self._set_adv_visible(self.plan.advanced)
+
     # -- layout ---------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
@@ -259,12 +287,33 @@ class ModeScreen(FormScreen):
     NEXT = "target"
 
     def fields(self) -> Iterator[Widget]:
-        yield Label(self.option("mode").label, classes="section")
-        yield self._radio_option("mode")
-        yield self._hint_option("mode")
-        yield self._radio_option("traffic_mode")
-        yield self._hint_option("traffic_mode")
-        with Vertical(classes="verb-options"):
+        yield self._check_option("advanced")
+        yield self._hint_option("advanced")
+        yield Label(self.option("profile").label, classes="section")
+        names = [path.name for path in profile_candidates(self.plan.env_path)]
+        # this Textual's Select takes (prompt, value) pairs
+        options: list[tuple[str, str]] = [("New config (blank form)", "__new__")]
+        options += [(name, name) for name in names]
+        yield Select(options=options, value="__new__", id="select-profile")
+        yield Button("Load selected config", id="load-profile", variant="success")
+        yield self._hint_option("profile")
+        update_spec = next(
+            spec for spec in screen_spec("mode").options if spec.kind == "check-mode"
+        )
+        # the simple view's one decision: ticked = converge an existing stack
+        yield Checkbox(
+            update_spec.label,
+            value=self.plan.mode != "install",
+            id="check-update_mode",
+        )
+        yield Static(HINTS.get(update_spec.hint, ""), classes="field-hint")
+        yield from self._adv("mode", self._radio_option("mode"), self._hint_option("mode"))
+        yield from self._adv(
+            "traffic_mode",
+            self._radio_option("traffic_mode"),
+            self._hint_option("traffic_mode"),
+        )
+        with Vertical(classes="verb-options adv"):
             yield Label("verb options (used by snapshot / uninstall / proof)", classes="section")
             yield self._radio_option("snapshot_verb")
             yield self._hint_option("snapshot_verb")
@@ -273,8 +322,54 @@ class ModeScreen(FormScreen):
             yield self._check_option("strict_idempotency")
             yield self._hint_option("strict_idempotency")
 
+    def on_mount(self) -> None:
+        self._set_adv_visible(self.checked("advanced"))
+
+    @on(Checkbox.Changed, "#check-advanced")
+    def _toggle_advanced(self, event: Checkbox.Changed) -> None:
+        del event
+        self._set_adv_visible(self.checked("advanced"))
+
+    @on(Button.Pressed, "#load-profile")
+    def _load_profile(self) -> None:
+        select = self.query_one("#select-profile", Select)
+        name = str(select.value or "__new__")
+        advanced = self.checked("advanced")
+        if name == "__new__":
+            blank = InstallPlan(env_path=self.plan.env_path)
+            blank.advanced = advanced
+            self.plan.adopt(blank)
+            self.notify("started a new config — fresh defaults, install verb")
+        else:
+            candidates = {path.name: path for path in profile_candidates(self.plan.env_path)}
+            path = candidates.get(name)
+            if path is None or not path.is_file():
+                self.notify("that config vanished — re-enter to refresh the list", severity="error")
+                return
+            try:
+                loaded = InstallPlan.from_env_file(path)
+            except Exception as error:  # noqa: BLE001 - report, never crash the form
+                self.notify(f"could not load {path.name}: {error}", severity="error")
+                return
+            loaded.advanced = advanced
+            if loaded.mode in ("install", "modify"):
+                # the operator rule: a previous config means you update that
+                # stack, not stamp a fresh install onto it
+                loaded.mode = "modify"
+            self.plan.adopt(loaded)
+            self.notify(f"loaded {path.name} — the pass is an update")
+        self.app.switch_screen(ModeScreen(self.plan))
+
     def collect(self) -> None:
-        self.plan.mode = self.radio_value("mode", self.plan.mode)
+        self.plan.advanced = self.checked("advanced")
+        radio = self.radio_value("mode", self.plan.mode)
+        # mode precedence (mirrors webui.form._collect_mode): the advanced
+        # radio wins when it names a verb beyond install/modify; otherwise
+        # the Update checkbox decides
+        if radio in ("proof", "snapshot", "uninstall"):
+            self.plan.mode = radio
+        else:
+            self.plan.mode = "modify" if self.checked("update_mode") else "install"
         self.plan.traffic_mode = self.radio_value("traffic_mode", self.plan.traffic_mode)
         self.plan.snapshot_verb = self.radio_value("snapshot_verb", self.plan.snapshot_verb)
         self.plan.uninstall_mode = self.radio_value("uninstall_mode", self.plan.uninstall_mode)
@@ -290,7 +385,9 @@ class TargetScreen(FormScreen):
         yield self._input("ssh_user")
         yield self._password("ssh_password")
         yield self._input("remote_path")
-        yield self._input("env_path", value=str(self.plan.env_path))
+        yield from self._adv(
+            "env_path", self._input("env_path", value=str(self.plan.env_path))
+        )
 
     def collect(self) -> None:
         self.plan.host = self.text("host")
@@ -314,8 +411,10 @@ class IdentityScreen(FormScreen):
 
     def fields(self) -> Iterator[Widget]:
         yield self._input("root_domain")
-        yield self._input("stack_name")
-        yield self._input("dokploy_subdomain")
+        yield from self._adv("stack_name", self._input("stack_name"))
+        yield from self._adv(
+            "dokploy_subdomain", self._input("dokploy_subdomain")
+        )
         yield self._input("dokploy_admin_email")
         yield self._password("dokploy_admin_password")
 
@@ -334,12 +433,18 @@ class CloudflareScreen(FormScreen):
     NEXT = "network"
 
     def fields(self) -> Iterator[Widget]:
-        yield self._password("cloudflare_token")
-        yield self._input("cloudflare_account_id")
-        yield self._input("cloudflare_zone_id")
         pair = self.option("pair")
         yield Button(pair.label, id="pair", variant="success")
+        recheck = Button("Already approved — mint now", id="pair-recheck")
+        yield recheck
+        if pair.note:
+            yield Static(f"[dim]{pair.note}[/dim]", markup=True)
         yield self._hint_option("pair")
+        yield from self._adv("cloudflare_token", self._password("cloudflare_token"))
+        yield from self._adv(
+            "cloudflare_account_id", self._input("cloudflare_account_id")
+        )
+        yield from self._adv("cloudflare_zone_id", self._input("cloudflare_zone_id"))
 
     @on(Button.Pressed, "#pair")
     def start_pairing(self) -> None:
@@ -349,6 +454,15 @@ class CloudflareScreen(FormScreen):
             self.notify("Fill the root domain on the previous screen first.", severity="error")
             return
         self.app.push_screen(PairingScreen(self.plan), callback=self._after_pairing)
+
+    @on(Button.Pressed, "#pair-recheck")
+    def resume_pairing(self) -> None:
+        # finish a pass whose consent was already granted in the browser (the
+        # web lane's matching button; PairingScreen starts recheck-only)
+        self.collect()
+        self.app.push_screen(
+            PairingScreen(self.plan, recheck=True), callback=self._after_pairing
+        )
 
     def _after_pairing(self, minted: bool | None) -> None:
         del minted  # the plan is the channel; a None pop just re-seeds
@@ -376,16 +490,25 @@ class NetworkScreen(FormScreen):
     NEXT = "packs"
 
     def fields(self) -> Iterator[Widget]:
-        yield self._radio_option("private_network")
-        yield self._hint_option("private_network")
-        yield Label(self.option("tailnets").label, classes="section")
+        yield from self._adv(
+            "private_network",
+            self._radio_option("private_network"),
+            self._hint_option("private_network"),
+        )
+        tailnets = self.option("tailnets")
+        yield Label(tailnets.label, classes="section")
+        if tailnets.note:
+            yield Static(f"[dim]{tailnets.note}[/dim]", markup=True)
         with Vertical(id="tailnet-rows"):
             yield from ()
-        with Horizontal(id="tailnet-add"):
-            yield Button("+ joined network", id="tailnet-add-join")
-            yield Button("+ hosted tailnet", id="tailnet-add-hosted")
+        # adding/removing rows is an expert knob: the default shape needs neither
+        with Vertical(classes="adv"):
+            with Horizontal(id="tailnet-add"):
+                yield Button("+ joined network", id="tailnet-add-join")
+                yield Button("+ hosted tailnet", id="tailnet-add-hosted")
 
     async def on_mount(self) -> None:
+        self._apply_advanced()
         if not self.query("#tailnet-rows Input"):
             self.plan.set_tailnets(self.plan.effective_tailnets())
             await self._remount_rows()
@@ -395,30 +518,42 @@ class NetworkScreen(FormScreen):
     def _row_widgets(self, index: int, row: "TailnetRow") -> Iterator[Widget]:
         rows_spec = self.option("tailnets")
         yield Label(
-            f"[bold]network {index + 1}[/bold] — {row.label or row.net_id}",
+            f"[bold]network {index + 1}[/bold] — {row.label or row.net_id} ({row.mode})",
             classes="field-label",
         )
+        if row.mode == "hosted":
+            yield Static(
+                "[dim]Hosted by the box (headscale): the key is minted on apply "
+                "— nothing to fill.[/dim]",
+                markup=True,
+            )
         for field_spec in rows_spec.row_fields:
             name = f"tailnet{index}{field_spec.name}"
             if field_spec.kind == "radio":
-                yield _radio_from_spec(field_spec, name, getattr(row, field_spec.key))
+                widget: Widget = _radio_from_spec(field_spec, name, getattr(row, field_spec.key))
             elif field_spec.kind == "check":
-                yield Checkbox(
+                widget = Checkbox(
                     field_spec.label,
                     value=bool(getattr(row, field_spec.key)),
                     id=f"check-{name}",
                 )
-                if field_spec.hint in HINTS:
-                    yield _hint(field_spec.hint)
             else:
-                yield HintInput.from_spec(
+                widget = HintInput.from_spec(
                     field_spec, name, value=str(getattr(row, field_spec.key, ""))
                 )
+            if field_spec.advanced:
+                # every row knob is advanced: the simple view keeps only the
+                # header, the hosted no-fill note, and the join row's claim button
+                yield Vertical(widget, classes="adv")
+            else:
+                yield widget
         if row.mode == "join":
             # ADR 0037: sign in once, the wizard mints and stores its own
             # credential — the no-paste lane beside the paste lane.
             yield Button("Claim & configure (browser)…", id=f"tailnet-{index}-claim")
-        yield Button("Remove network", id=f"tailnet-{index}-remove")
+        yield Vertical(
+            Button("Remove network", id=f"tailnet-{index}-remove"), classes="adv"
+        )
 
     async def _remount_rows(self) -> None:
         container = self.query_one("#tailnet-rows", Vertical)
@@ -427,6 +562,7 @@ class NetworkScreen(FormScreen):
         await container.remove_children()
         for index, row in enumerate(self.plan.tailnets):
             container.mount(*list(self._row_widgets(index, row)))
+        self._apply_advanced()  # freshly mounted .adv blocks start visible
 
     def _read_rows(self) -> list["TailnetRow"]:
         rows: list[TailnetRow] = []
@@ -551,13 +687,16 @@ class PacksScreen(FormScreen):
     def fields(self) -> Iterator[Widget]:
         spec = self.option("packs")
         yield self._hint_option("packs")
-        for pack in iter_pack_catalog():
-            if pack.name == "headscale":
+        # render order is the spec's: the day-one defaults lead, optional
+        # packs trail (the parity test pins the set against the pack catalog)
+        labels = dict(zip(spec.choices, spec.shown_labels, strict=True))
+        for name in spec.choices:
+            if name == "headscale":
                 continue  # owned by the private-network screen, as in the guided flow
             yield Checkbox(
-                pack.prompt_label,
-                value=pack.name in self.plan.packs,
-                id=f"pack-{pack.name}",
+                labels[name],
+                value=name in self.plan.packs,
+                id=f"pack-{name}",
             )
         yield Static(f"[dim]{spec.note}[/dim]", markup=True)
 
@@ -623,8 +762,23 @@ class OpsScreen(FormScreen):
     NEXT = "review"
 
     def fields(self) -> Iterator[Widget]:
-        yield self._password("ai_default_api_key")
-        yield self._input("alert_email")
+        # the claim lane leads: everything under it pastes itself automatically
+        for key in (
+            "contabo_claim",
+            "openrouter_claim",
+            "nvidia_claim",
+            "opencode_claim",
+        ):
+            spec = self.option(key)
+            slug = spec.actions[0].removeprefix("gateway-")
+            yield Button(spec.label, id=f"gateway-{slug}", variant="success")
+            if spec.note:
+                yield Static(f"[dim]{spec.note}[/dim]", markup=True)
+            yield self._hint_option(key)
+        yield from self._adv(
+            "ai_default_api_key", self._password("ai_default_api_key")
+        )
+        yield from self._adv("alert_email", self._input("alert_email"))
         for key in (
             "contabo_client_id",
             "contabo_client_secret",
@@ -632,12 +786,26 @@ class OpsScreen(FormScreen):
             "contabo_password",
         ):
             field = self.option(key)
-            if field.kind == "password":
-                yield self._password(key)
-            else:
-                yield self._input(key)
-        yield self._check_option("snapshot_opt_out")
-        yield self._hint_option("snapshot_opt_out")
+            widget = (
+                self._password(key) if field.kind == "password" else self._input(key)
+            )
+            yield from self._adv(key, widget)
+        yield from self._adv(
+            "snapshot_opt_out",
+            self._check_option("snapshot_opt_out"),
+            self._hint_option("snapshot_opt_out"),
+        )
+
+    @on(
+        Button.Pressed,
+        "#gateway-contabo,#gateway-openrouter,#gateway-nvidia,#gateway-opencode",
+    )
+    def _open_gateway(self, event: Button.Pressed) -> None:
+        slug = (event.button.id or "").removeprefix("gateway-")
+        if slug:
+            self.collect()
+            hub = cast("WizardApp", self.app).claim_hub()
+            self.app.push_screen(GatewayClaimScreen(self.plan, slug, hub))
 
     def collect(self) -> None:
         key = self.text("ai_default_api_key")
@@ -869,9 +1037,10 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
     ``mint_zone_wizard_token`` verbatim — one device path, no pexpect.
     """
 
-    def __init__(self, plan: InstallPlan) -> None:
+    def __init__(self, plan: InstallPlan, *, recheck: bool = False) -> None:
         super().__init__()
         self.plan = plan
+        self._recheck_entry = recheck
         self._epoch = 0
         self._proc: subprocess.Popen[str] | None = None
         self._observer: DeviceFlowObserver | None = None
@@ -896,7 +1065,7 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
                 yield Button("Cancel", id="cancel", variant="default")
 
     def on_mount(self) -> None:
-        self._restart(recheck_only=False)
+        self._restart(recheck_only=self._recheck_entry)
 
     @on(Button.Pressed, "#recheck")
     def recheck(self) -> None:
@@ -1105,6 +1274,62 @@ class TailscaleClaimScreen(_ThreadUiMixin, ModalScreen[bool]):
                 pass
 
         self._ui(apply)
+
+
+class GatewayClaimScreen(_ThreadUiMixin, ModalScreen[None]):
+    """The provider claim form over the in-process hub (ADR 0039 12-17 pass).
+
+    The hub is the ADR 0038 router bound to loopback instead of a published
+    tunnel: the form opens in the operator's browser at the same URL shape,
+    the wizard drives the provider API headlessly from the submit, and the
+    write-back folds into the plan the moment the outcome lands — the TUI
+    sibling of the web installer's in-page overlay.
+    """
+
+    def __init__(self, plan: InstallPlan, slug: str, hub: ClaimHub) -> None:
+        super().__init__()
+        self.plan = plan
+        self._slug = slug
+        self._hub = hub
+        self._reported = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="gateway-body"):
+            yield Static(f"[b]Claim: {self._slug}[/b]", id="gateway-title", markup=True)
+            yield Static("", id="gateway-status", markup=True)
+            yield RichLog(id="gateway-log", markup=True, wrap=True)
+            yield Button("Close", id="gateway-close")
+
+    def on_mount(self) -> None:
+        url = self._hub.url_for(self._slug)
+        webbrowser.open(url)
+        self.query_one("#gateway-status", Static).update(
+            f"opened [link={url}]{url}[/link] in your browser — submit the form "
+            "there; the receipts land here and the keys fold into the plan "
+            "automatically (Save first if you just pasted values)"
+        )
+        self.set_interval(0.5, self._poll_outcome)
+
+    def _poll_outcome(self) -> None:
+        if self._reported:
+            return
+        outcome = self._hub.outcome(self._slug)
+        if outcome is None:
+            return
+        self._reported = True
+        log = self.query_one("#gateway-log", RichLog)
+        for receipt in outcome.receipts:
+            log.write(receipt)
+        if outcome.ok:
+            for line in apply_outcome_to_plan(self.plan, outcome):
+                log.write(f"[dim]{line}[/dim]")
+            log.write("[b]claim landed — the fields above hold the new values[/b]")
+        else:
+            log.write(f"[red]refused: {outcome.error}[/red]")
+
+    @on(Button.Pressed, "#gateway-close")
+    def _close(self) -> None:
+        self.dismiss(None)
 
 
 class RunScreen(_ThreadUiMixin, Screen[None]):
@@ -1357,6 +1582,9 @@ class WizardApp(App[None]):
     #actions { align-horizontal: right; padding: 1 0; }
     #tailnet-rows { height: auto; }
     #tailnet-add { height: auto; }
+    .adv { height: auto; }
+    #gateway-body { height: auto; padding: 1 2; border: round $primary; }
+    #gateway-log { height: 10; border: round $secondary; }
     #env-preview, #run-log { height: 1fr; border: round $primary; }
     #run-note { padding: 0 0 1 0; }
     RadioSet { height: auto; }
@@ -1381,6 +1609,22 @@ class WizardApp(App[None]):
     def __init__(self, plan: InstallPlan | None = None) -> None:
         super().__init__()
         self.plan = plan if plan is not None else InstallPlan()
+        self._claim_hub: ClaimHub | None = None
+
+    def claim_hub(self) -> ClaimHub:
+        """One loopback claim hub for the session (the web mount's twin).
+
+        Flows snapshot the env when first opened — the same Save-before-claim
+        rule the web overlay states in its copy. Daemon threads, so an
+        abandoned pop-up never strands the process.
+        """
+        if self._claim_hub is None:
+            env_snapshot = dict(self.plan.build_raw_env().values)
+            self._claim_hub = ClaimHub(
+                tuple(build_flows(OVERLAY_PROVIDERS, env_snapshot))
+            )
+            self._claim_hub.start()
+        return self._claim_hub
 
     def on_mount(self) -> None:
         self.push_screen(ModeScreen(self.plan))

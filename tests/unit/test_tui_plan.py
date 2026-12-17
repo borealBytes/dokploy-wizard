@@ -54,7 +54,7 @@ def test_plan_builds_the_guided_flow_env_shape() -> None:
         "TAILNET_HEADSCALE_HOSTNAME": "example-com-headscale",
         "CLOUDFLARE_API_TOKEN": "cf-token",
         "CLOUDFLARE_ACCOUNT_ID": "acct-1",
-        "PACKS": "coder,gitea,seaweedfs",
+        "PACKS": "coder,filex,gitea,seaweedfs",
         "SEAWEEDFS_ACCESS_KEY": "seaweed-fixed",
         "SEAWEEDFS_SECRET_KEY": "seaweed-secret-fixed",
         "AI_DEFAULT_API_KEY": "sk-ai",
@@ -79,7 +79,7 @@ def test_write_and_reparses_through_the_real_env_reader(tmp_path: Path) -> None:
 
 
 def test_default_pack_selection_is_the_shipped_example() -> None:
-    assert sorted(_plan().packs) == ["coder", "gitea", "seaweedfs"]
+    assert sorted(_plan().packs) == ["coder", "filex", "gitea", "seaweedfs"]
 
 
 def test_admin_password_generates_once_and_survives_rebuild() -> None:

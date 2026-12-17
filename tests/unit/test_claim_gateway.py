@@ -21,8 +21,17 @@ from dokploy_wizard.claim_gateway import cfpin
 from dokploy_wizard.claim_gateway.cfpin import CfPinError
 from dokploy_wizard.claim_gateway.contabo import make_contabo_flow
 from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome, FormField, ProviderFlow
+from dokploy_wizard.claim_gateway.providers import (
+    make_nvidia_flow,
+    make_opencode_flow,
+    make_openrouter_flow,
+)
 from dokploy_wizard.claim_gateway.service import (
+    DEFAULT_PROVIDERS,
+    OVERLAY_PROVIDERS,
+    PROVIDER_FACTORIES,
     ClaimGatewayError,
+    build_flows,
     resolve_emails,
     run_claim_gateway,
 )
@@ -545,7 +554,7 @@ def test_run_claim_gateway_unknown_provider() -> None:
             env_path=None,
             env_values=ENV_VALUES,
             emails=["a@b.c"],
-            providers=["nvidia"],
+            providers=["bogus"],
         )
 
 
@@ -591,3 +600,142 @@ def test_cli_check_reports_readiness(tmp_path: Path, monkeypatch: pytest.MonkeyP
     env_file.write_text("X=1\n")
     monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/" + name)
     assert cli.main(["claim-gateway", "--env-file", str(env_file), "--check"]) == 0
+
+
+# -- ADR 0039 12-17 pass: provider claim adapters + the hub's mount seam ----------
+
+
+def _http(status: int, payload: Any, raw: str = "") -> Any:
+    def call(url: str, headers: Mapping[str, str], body: bytes | None) -> Any:
+        call.seen.append((url, dict(headers), body))  # type: ignore[attr-defined]
+        return status, payload, raw
+    call.seen = []  # type: ignore[attr-defined]
+    return call
+
+
+def test_openrouter_verifies_the_pasted_key_and_never_echoes_it() -> None:
+    http = _http(200, {"data": {"label": "wizard", "is_provisioning_key": False}})
+    outcome = make_openrouter_flow({}, http=http).handler({"api_key": "sk-or-secret"})
+    assert outcome.ok
+    assert outcome.env_updates == {"LITELLM_OPENROUTER_API_KEY": "sk-or-secret"}
+    assert all("sk-or-secret" not in line for line in outcome.receipts)
+    url, headers, body = http.seen[0]
+    assert url == "https://openrouter.ai/api/v1/key"
+    assert headers["authorization"] == "Bearer sk-or-secret"
+    assert body is None
+
+
+def test_openrouter_blank_field_reverifies_the_saved_key() -> None:
+    http = _http(200, {"data": {"label": "saved"}})
+    flow = make_openrouter_flow({"LITELLM_OPENROUTER_API_KEY": "sk-or-saved"}, http=http)
+    outcome = flow.handler({"api_key": ""})
+    assert outcome.ok and outcome.env_updates["LITELLM_OPENROUTER_API_KEY"] == "sk-or-saved"
+
+
+def test_openrouter_refusal_carries_the_providers_message() -> None:
+    http = _http(401, {"error": {"message": "Missing Authentication header"}}, "raw")
+    outcome = make_openrouter_flow({}, http=http).handler({"api_key": "sk-or-bad"})
+    assert not outcome.ok
+    assert "Missing Authentication header" in outcome.error
+
+
+def test_openrouter_create_new_mints_with_the_measured_name_field() -> None:
+    http = _http(
+        200, {"data": {"key": "sk-or-created"}}, ""
+    )
+    flow = make_openrouter_flow({}, http=http)
+    outcome = flow.handler(
+        {"api_key": "sk-or-prov", "create_new": "on", "label": "wizard key"}
+    )
+    assert outcome.ok
+    assert outcome.env_updates["LITELLM_OPENROUTER_API_KEY"] == "sk-or-created"
+    _url, _headers, body = http.seen[-1]
+    assert body is not None and b'"name": "wizard key"' in body
+
+
+def test_openrouter_create_new_names_the_provisioning_gap_when_refused() -> None:
+    def http(url: str, headers: Mapping[str, str], body: bytes | None) -> Any:
+        if url.endswith("/key"):
+            return 200, {"data": {"label": "l", "is_provisioning_key": False}}, ""
+        return 403, {"error": {"message": "provisioning key required"}}, ""
+
+    outcome = make_openrouter_flow({}, http=http).handler(
+        {"api_key": "sk-or-x", "create_new": "on", "label": ""}
+    )
+    assert not outcome.ok
+    assert "provisioning" in outcome.error  # the gap is named, not papered over
+
+
+def test_nvidia_verifies_through_the_models_endpoint_and_pins_base() -> None:
+    http = _http(200, {"object": "list", "data": []})
+    outcome = make_nvidia_flow({}, http=http).handler(
+        {"api_key": "nvapi-measured", "base_url": "https://integrate.api.nvidia.com/v1/"}
+    )
+    assert outcome.ok
+    assert outcome.env_updates["LITELLM_NVIDIA_API_KEY"] == "nvapi-measured"
+    assert outcome.env_updates["LITELLM_NVIDIA_BASE_URL"] == (
+        "https://integrate.api.nvidia.com/v1"  # trailing slash normalized
+    )
+    assert http.seen[0][0] == "https://integrate.api.nvidia.com/v1/models"
+
+
+def test_nvidia_reports_a_refusal_as_the_provider_worded_it() -> None:
+    http = _http(401, {"detail": "Invalid API key"})
+    outcome = make_nvidia_flow({}, http=http).handler({"api_key": "nvapi-bad", "base_url": ""})
+    assert not outcome.ok and "Invalid API key" in outcome.error
+
+
+def test_opencode_counts_the_models_it_saw() -> None:
+    http = _http(200, {"object": "list", "data": [{"id": "big-pickle"}, {"id": "x"}]})
+    outcome = make_opencode_flow({}, http=http).handler({"api_key": "oc_sk_live"})
+    assert outcome.ok
+    assert "2 models visible" in outcome.receipts[0]
+    assert outcome.env_updates == {"LITELLM_OPENCODE_GO_API_KEY": "oc_sk_live"}
+
+
+def test_all_overlay_providers_register_but_default_stays_offline() -> None:
+    assert set(OVERLAY_PROVIDERS) <= set(PROVIDER_FACTORIES)
+    # ``claim-gateway --check`` must keep working without any provider reachable
+    assert DEFAULT_PROVIDERS == ("contabo",)
+    flows = build_flows(list(OVERLAY_PROVIDERS), {})
+    assert [flow.slug for flow in flows] == list(OVERLAY_PROVIDERS)
+
+
+def test_hub_handle_fires_the_outcome_callback_once_per_slug() -> None:
+    calls: list[tuple[str, bool]] = []
+    handler_seen: list[int] = []
+
+    def flow() -> ProviderFlow:
+        def handle(values: Mapping[str, str]) -> ClaimOutcome:
+            handler_seen.append(len(handler_seen) + 1)
+            return ClaimOutcome(ok=True, env_updates={"K": "v"}, receipts=("done",))
+
+        return ProviderFlow(
+            slug="probe", title="Probe", blurb="", fields=(), handler=handle
+        )
+
+    hub = ClaimHub(
+        (flow(),), on_outcome=lambda slug, outcome: calls.append((slug, outcome.ok))
+    )
+    status, body = hub.handle("POST", "/probe/", "k=v")
+    assert status == 200 and b"done" in body
+    # a refresh-repost must not re-mint nor re-fire the callback
+    hub.handle("POST", "/probe/", "k=v")
+    assert calls == [("probe", True)]
+    assert handler_seen == [1]
+    # the standalone wait lane is still fed
+    assert hub.wait("probe", timeout=0.1)
+
+
+def test_hub_handle_serves_forms_and_404s_off_router() -> None:
+    def handle(values: Mapping[str, str]) -> ClaimOutcome:
+        return ClaimOutcome(ok=False, error="nope")
+
+    hub = ClaimHub(
+        (ProviderFlow(slug="solo", title="Solo", blurb="b", fields=(), handler=handle),)
+    )
+    assert hub.handle("GET", "/solo/", None)[0] == 200
+    assert hub.handle("GET", "/solo/extra/", None)[0] == 404
+    assert hub.handle("GET", "/other/", None)[0] == 404
+    status, body = hub.handle("GET", "/", None)
+    assert status == 200 and b"/solo/" in body

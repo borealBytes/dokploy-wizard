@@ -9,8 +9,12 @@ row, never a box), and the network radio reseeds its preset rows exactly as
 ``NetworkScreen._preset_changed`` does — typed credentials carried from the
 matching prior row, unrendered policy knobs carried by index.
 
-Pure state changes: dispatching the returned action (save/run/pair/claim) is
-the server's job, so this whole lane is testable without a socket.
+Pure state changes: dispatching the returned action (save/run/pair/claim/
+profile/gateway) is the server's job, so this whole lane is testable without a
+socket. The 12-17 pass adds the simple-view mode rule: the advanced radio
+wins whenever it names a verb beyond install/modify; otherwise the single
+Update checkbox decides (ticked = modify, unticked = install). The ``advanced``
+checkbox is plain view state on the plan.
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ def apply_form(plan: InstallPlan, form: Form) -> str:
     """Write the whole page into ``plan`` and report the posted action."""
     action = _value(form, "action", "collect")
     _collect_simple(plan, form)
+    _collect_mode(plan, form, action)
     _collect_network(plan, form)
     _collect_packs(plan, form)
     _collect_roster(plan, form, action)
@@ -70,9 +75,36 @@ def apply_form(plan: InstallPlan, form: Form) -> str:
 def _collect_simple(plan: InstallPlan, form: Form) -> None:
     for screen in SCREEN_SPECS:
         for spec in screen.options:
+            # ``profiles`` writes no attribute; ``check-mode`` is the mode
+            # checkbox handled by _collect_mode (both NON_COLLECTING lanes)
             if spec.kind not in ("text", "password", "check", "radio"):
                 continue
+            if spec.key == "mode":
+                continue  # the radio+checkbox pair is decided in _collect_mode
             _collect_one(plan, spec, form)
+
+
+def _collect_mode(plan: InstallPlan, form: Form, action: str) -> None:
+    """Mode precedence (ADR 0039 12-17 pass): the advanced radio names a
+    verb beyond the install/modify pair, it wins; otherwise the Update
+    checkbox decides. Loading a profile sets the mode itself, so the page
+    reload must not second-guess it on that action.
+
+    An unchecked checkbox posts no key at all, so a real page POST carries
+    the ``page_epoch`` marker render.py puts in the form: with the marker,
+    absence of ``update_mode`` means UNticked; without it (hand-built form
+    bodies in tests and old bookmarks), the radio answers directly.
+    """
+    if action in ("load-profile", "new-profile"):
+        return
+    radio = _value(form, "mode")
+    if radio in ("proof", "snapshot", "uninstall"):
+        plan.mode = radio
+        return
+    if "page_epoch" in form:
+        plan.mode = "modify" if _checked(form, "update_mode") else "install"
+    elif radio:
+        plan.mode = radio
 
 
 # password answers replace only when typed; the review checkbox is a plain check

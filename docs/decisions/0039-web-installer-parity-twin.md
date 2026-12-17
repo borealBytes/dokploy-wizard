@@ -97,3 +97,113 @@ HTML-escaped on the web.
 - Deferred: re-shooting the gallery (ADR 0031) with a browser capture of the
   page; a TUI button for the claim-gateway lane itself; the OpenRouter/NVIDIA
   provider adapters (ADR 0038) are untouched by this slice.
+
+## Addendum — the same-day redesign (2026-12-17, operator-drive feedback)
+
+The first live drive of the published page came back as a UX spec, and the
+spec is now doctrine for both front-ends (the parity rule survived it
+untouched — simple/advanced is a shared *presentation* layer, the flag lives
+in the spec, both UIs hide advanced controls, never remove them, so a simple
+submit still carries every answer):
+
+- **Simple view by default**, one `Advanced options` checkbox on the mode
+  screen reveals the expert knobs (`InstallPlan.advanced` is view state,
+  never an env key). The simple page asks: config, update?, which box, root
+  domain + admin pair, the pairing button, one network row, packs, people,
+  claims, review.
+- **Config profiles dropdown** (the operator picked "scan existing
+  `.install*.env`" over a profiles dir or live-box reads): `profile_candidates()`
+  globs `.install*`/`install*` + `*.env` in the env file's directory and the
+  working directory, newest first, by NAME shape only — never a secret scan.
+  `load-profile` adopts the file through `InstallPlan.from_env_file` + a new
+  `adopt()` (in-place field copy) and **switches the verb to modify** — loading
+  a previous config means updating that stack. `new-profile` resets to defaults.
+  Nothing on disk is touched by either.
+- **The Update checkbox replaces the verb radio in the simple view** (the
+  label "Verb" is gone). The advanced radio keeps the engine's verbs with
+  modify shown as "update (modify in place)". Precedence, mirrored in
+  `webui.form._collect_mode` and `ModeScreen.collect`: the radio wins when it
+  names anything beyond install/modify; otherwise the checkbox decides. An
+  unchecked checkbox posts NO key, so the page carries a hidden `page_epoch`
+  marker — with it, absence means unticked; without it (hand-built bodies)
+  the radio answers directly. Installing on a provisioned box stays honest
+  through the engine's contamination refusal, and the checkbox hint says so
+  rather than hiding the teeth.
+- **Identity asks only the root domain** in simple view; stack name and the
+  dokploy subdomain are derived and live advanced. The admin pair got the
+  copy the operator asked for: *this becomes the password you log into every
+  service with*, and the email names itself as the sign-in-everywhere account.
+- **Packs**: `DEFAULT_PACKS` is now the day-four set the operator named —
+  SeaweedFS, FileX, Gitea, Coder — and the picker renders the spec's
+  `choices` order, defaults FIRST (the parity test pins the exact order,
+  the labels, and the set-minus-headscale against the pack catalog).
+  Matrix/Moodle/DocuSeal ride unticked.
+- **Networks deduped**: the private-network quick-shape radio was the rows
+  lane answering the same question twice — it is advanced-only now. A hosted
+  row renders a "minted on apply — nothing to fill" note and no inputs; a
+  joined row's claim button is the simple view's whole interface; every row
+  knob (ids, modes, paste-a-key, tags, SSH, add/remove) is advanced.
+- **Dry run appears once** — the review checkbox (the action button that
+  duplicated it is gone); Save still writes the env file itself.
+- **Pairing, the 404 that wasn't**: the printed `oauth2/device/verify` URL is
+  cf's own bare consent page (302 → dash, alive). The real bug was the missing
+  one-time code, and the code is real output drift: cf CLI 1.0.0-beta.28
+  prints the URL bare on its own line, the prompt `and enter the code:` on its
+  own line, and the **code on the NEXT line** (measured); the old same-line
+  regex silently matched nothing, and the web lane re-logged the link per
+  stderr line. `DeviceFlowObserver` is now a line-spanning state machine
+  accepting both shapes (inline + next-line, pinned by tests), and the web
+  pair lane logs ONE complete consent line via the observer's update callback.
+  A "Already approved — mint now" button landed on both front-ends
+  (web `pair-recheck`, TUI `PairingScreen(recheck=True)`) for the case where
+  consent was granted but the mint never started.
+- **Claims became in-page pop-overs, not navigations.** `ClaimHub` grew a pure
+  router — `handle(command, path, body) -> (status, html)` — plus an
+  `on_outcome(slug, outcome)` callback fired once per slug, and
+  `url_for(slug)`; the standalone service and the web installer mount the
+  SAME flows through it. The web page mounts the hub at `/gateway/` on the
+  installer origin: gateway actions open a `<dialog>` with an iframe, the
+  Hub's relative links (`./<slug>/`, form `action=./`) keep the iframe inside
+  the prefix, and the outcome callback folds the write-back through
+  `claim_gateway.gateway_writeback.apply_outcome_to_plan` — the four
+  `CONTABO_API_*` keys map onto plan fields, every other key rides `extra`,
+  and the plan's env file gets the same atomic 0600 upsert the published
+  gateway does. The dialog's bar offers "Reload config from disk" for the
+  published-gateway case. The TUI opens the same hub on loopback
+  (`WizardApp.claim_hub` + `GatewayClaimScreen`): browser out, receipts in.
+- **The provider claims landed** (ADR 0038's "registrations, not
+  architecture"), each VERIFYING with the provider's own answer before any
+  write, measured 2026-12-17 against live accounts:
+  OpenRouter `GET https://openrouter.ai/api/v1/key` → 200
+  `{"data": {"label", "is_provisioning_key", …}}`, foreign key → 401;
+  minting via `POST /api/v1/keys` requires the body field **`name`**
+  (measured 400 `Invalid request field: name`) and a *provisioning* key —
+  ordinary keys answer `is_provisioning_key: false`, so "create new" refuses
+  with that named gap rather than guessing. NVIDIA verifies
+  `GET {base}/models` on `https://integrate.api.nvidia.com/v1` (200, base
+  pinned to `LITELLM_NVIDIA_BASE_URL`, trailing slash normalized); the org
+  key-mint API (`api.nvidia.in/nim-iam/...`) rides the portal's interactive
+  JWT, not the bearer shape — verify/paste only, gap stated on the receipt.
+  OpenCode Zen `GET https://opencode.ai/zen/v1/models` → 200 (the
+  `/api/zen/...` guess 404s), receipt counts the models the key can see.
+  Write-back keys: `LITELLM_OPENROUTER_API_KEY`, `LITELLM_NVIDIA_API_KEY`
+  (+`_BASE_URL`), `LITELLM_OPENCODE_GO_API_KEY` — the same names the env
+  files already carry, so a claimed key re-emits on every later pass.
+- **`claim-gateway --check` stays offline-capable**: `DEFAULT_PROVIDERS` is
+  still `("contabo",)`; the extra slugs in `OVERLAY_PROVIDERS` are only
+  constructed when an operator opens an overlay, and every provider HTTP
+  happens inside a flow handler behind a `http` seam the tests fake.
+- **The Tailscale claim did not move in-page, and cannot**: the sign-in that
+  bounced the operator was login.tailscale.com's own session (its console
+  forbids framing — X-Frame-Options), not our page losing state; that lane
+  stays a window on the operator's machine with receipts in the log lane.
+  The Contabo claim + second-user invite is part of the default flow (the
+  ops section's first control in simple view), and the hint tells the truth
+  about ordering: the overlay drives the SAVED config, so Save first if you
+  just pasted credentials.
+- Parity machinery updated to the new kinds: `NON_COLLECTING_KINDS =
+  {action, review, profiles}`; `check-mode` writes the same `mode` attribute
+  its radio twin owns; the mode screen's collect set gained `advanced`; the
+  web page's control-existence test now walks `actions` per action option and
+  pins the `update_mode` checkbox, the `profile` select, and both
+  load/new buttons.

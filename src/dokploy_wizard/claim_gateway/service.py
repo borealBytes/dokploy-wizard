@@ -19,6 +19,11 @@ from pathlib import Path
 from dokploy_wizard.claim_gateway.cfpin import PublishedTunnel
 from dokploy_wizard.claim_gateway.contabo import make_contabo_flow
 from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome, ProviderFlow
+from dokploy_wizard.claim_gateway.providers import (
+    make_nvidia_flow,
+    make_opencode_flow,
+    make_openrouter_flow,
+)
 from dokploy_wizard.claim_gateway.vendored import tooling_notes, verify_vendor_manifest
 
 CLAIM_GATEWAY_EMAIL_KEY = "CLAIM_GATEWAY_EMAIL"
@@ -28,8 +33,17 @@ ALERT_EMAIL_FALLBACK_KEY = "WIZARD_ALERT_EMAIL"
 
 PROVIDER_FACTORIES: dict[str, Callable[[Mapping[str, str]], ProviderFlow]] = {
     "contabo": lambda env: make_contabo_flow(env),
+    # ADR 0038's "registrations, not architecture", landed by the ADR 0039
+    # web pass: each proves the provider's own key endpoint before any write
+    "openrouter": lambda env: make_openrouter_flow(env),
+    "nvidia": lambda env: make_nvidia_flow(env),
+    "opencode": lambda env: make_opencode_flow(env),
 }
 DEFAULT_PROVIDERS: tuple[str, ...] = ("contabo",)
+# the slugs the in-process mounts (web overlay, TUI pop-up) register: all of
+# them, because opening an overlay is an explicit operator action — unlike
+# ``claim-gateway --check``, which must stay offline on DEFAULT_PROVIDERS
+OVERLAY_PROVIDERS: tuple[str, ...] = ("contabo", "openrouter", "nvidia", "opencode")
 
 
 class ClaimGatewayError(RuntimeError):

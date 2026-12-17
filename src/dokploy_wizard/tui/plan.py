@@ -49,7 +49,11 @@ UNINSTALL_MODES: tuple[str, ...] = ("retain", "destroy")
 # The shipped example env's selection (PACKS=seaweedfs,coder,gitea): what the
 # pack picker starts with. HeadScale is deliberately not here — the private
 # network screen owns it, exactly as the guided flow does.
-DEFAULT_PACKS: frozenset[str] = frozenset({"seaweedfs", "coder", "gitea"})
+# The web/TUI starting selection: the four packs a normal box wants on day
+# one (storage, files, git, dev workspaces). Matrix/Moodle/DocuSeal ride
+# unticked; headscale is deliberately not here — the private-network screen
+# owns it, exactly as the guided flow does.
+DEFAULT_PACKS: frozenset[str] = frozenset({"seaweedfs", "filex", "gitea", "coder"})
 
 _MODIFIABLE_MODES = frozenset({"modify", "snapshot", "uninstall"})
 
@@ -287,6 +291,9 @@ class InstallPlan:
     # --- verb options ------------------------------------------------------------
     dry_run: bool = False  # review: write the env file only, run nothing
     strict_idempotency: bool = False  # proof
+    # view state (never an env key): the simple/advanced half of both UIs
+    # (ADR 0039 12-17 pass) — advanced=True reveals every expert knob
+    advanced: bool = False
     snapshot_verb: str = "status"  # snapshot
     uninstall_mode: str = "retain"  # uninstall
     # written by the uninstall confirmation screen beside the env file; the
@@ -682,6 +689,16 @@ class InstallPlan:
 
     # ------------------------------------------------------------------ remote argv
 
+    def adopt(self, other: "InstallPlan") -> None:
+        """In-place load: copy every field of ``other`` into this plan.
+
+        The web front-end hands one long-lived ``InstallPlan`` to every lane;
+        the profiles dropdown replaces its contents without rebinding anyone's
+        reference (ADR 0039 12-17 pass).
+        """
+        for name in self.__dataclass_fields__:
+            setattr(self, name, getattr(other, name))
+
     def remote_argv(self) -> list[str]:
         """The exact ``dokploy-wizard-remote`` argv for this plan's verb.
 
@@ -751,6 +768,15 @@ class InstallPlan:
 # A parity test walks the specs against the TUI widgets (ids, choice labels,
 # hint keys) and against the rendered web form, so an option added on one side
 # fails CI until the other renders it too.
+#
+# The 12-17 pass adds the SIMPLE/ADVANCED split: every option carries
+# ``advanced``, and the default view hides the expert knobs (both UIs hide
+# them the same way, because the flag lives here, not in either front-end).
+# Two kinds carry the new top-of-page lanes: ``profiles`` (pick a previous
+# ``.install*.env`` config or start a new one — a selector, so it writes no
+# plan attribute) and ``check-mode`` (the Update checkbox: ticked = modify an
+# existing stack, unticked = fresh install; it drives the ``mode`` attribute,
+# with the advanced radio winning whenever it names a verb beyond install).
 
 
 @dataclass(frozen=True)
@@ -765,6 +791,11 @@ class RowFieldSpec:
     choices: tuple[str, ...] = ()
     choice_labels: tuple[str, ...] = ()
     hint: str = ""
+    advanced: bool = False
+
+    @property
+    def shown_labels(self) -> tuple[str, ...]:
+        return self.choice_labels or self.choices
 
 
 @dataclass(frozen=True)
@@ -772,15 +803,21 @@ class OptionSpec:
     """One question the installer asks, with everything both UIs render."""
 
     key: str  # InstallPlan attribute, or the pseudo-key of a composite widget
-    kind: str  # text | password | check | radio | packs | rows | roster | review | action
+    kind: str  # text | password | check | check-mode | radio | select-profiles
+    # | rows | packs | roster | review | action
     label: str
-    choices: tuple[str, ...] = ()
-    choice_labels: tuple[str, ...] = ()
+    choices: tuple[str, ...] = ()  # radio values / pack names, in render order
+    choice_labels: tuple[str, ...] = ()  # display text (default: the values)
     hint: str = ""  # HINTS key; empty = no provenance line (actions)
     note: str = ""  # dim footnote under the widget (pack-picker shape)
-    actions: tuple[str, ...] = ()  # buttons this option owns
+    actions: tuple[str, ...] = ()  # buttons this option owns (one each)
     row_fields: tuple[RowFieldSpec, ...] = ()  # kinds rows/roster/packs-payload
     carry: tuple[str, ...] = ()  # row attributes carried, never rendered
+    advanced: bool = False  # simple view hides this control
+
+    @property
+    def shown_labels(self) -> tuple[str, ...]:
+        return self.choice_labels or self.choices
 
 
 @dataclass(frozen=True)
@@ -804,11 +841,42 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
         title="What do you want to do?",
         options=(
             OptionSpec(
+                key="advanced",
+                kind="check",
+                label="Advanced options (show every expert knob)",
+                hint="advanced",
+            ),
+            OptionSpec(
+                key="profile",
+                kind="profiles",
+                label="Config",
+                actions=("load-profile", "new-profile"),
+                hint="profile",
+            ),
+            OptionSpec(
                 key="mode",
                 kind="radio",
-                label="Verb",
+                label="Mode",
                 choices=MODES,
+                choice_labels=(
+                    "install (fresh box)",
+                    "proof (install + verify)",
+                    "update (modify in place)",
+                    "snapshot",
+                    "uninstall",
+                ),
                 hint="mode",
+                advanced=True,
+            ),
+            OptionSpec(
+                # same attribute as the radio: the simple view's single
+                # install-vs-update decision (ticked = modify). The radio wins
+                # when it names a verb beyond that pair; both front-ends apply
+                # that precedence in their collect() lanes.
+                key="mode",
+                kind="check-mode",
+                label="Update an existing stack (unticked: fresh install)",
+                hint="mode_update",
             ),
             OptionSpec(
                 key="traffic_mode",
@@ -816,6 +884,7 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                 label="Traffic",
                 choices=TRAFFIC_MODES,
                 hint="traffic_mode",
+                advanced=True,
             ),
             OptionSpec(
                 key="snapshot_verb",
@@ -823,6 +892,7 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                 label="snapshot verb",
                 choices=SNAPSHOT_VERBS,
                 hint="snapshot_verb",
+                advanced=True,
             ),
             OptionSpec(
                 key="uninstall_mode",
@@ -830,12 +900,14 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                 label="uninstall mode",
                 choices=UNINSTALL_MODES,
                 hint="uninstall_mode",
+                advanced=True,
             ),
             OptionSpec(
                 key="strict_idempotency",
                 kind="check",
                 label="proof: rerun install afterwards and require noop",
                 hint="strict_idempotency",
+                advanced=True,
             ),
         ),
     ),
@@ -855,7 +927,8 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                 key="remote_path", kind="text", label="Remote path", hint="remote_path"
             ),
             OptionSpec(
-                key="env_path", kind="text", label="Write env file to", hint="env_path"
+                key="env_path", kind="text", label="Write env file to",
+                hint="env_path", advanced=True,
             ),
         ),
     ),
@@ -869,11 +942,11 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
             ),
             OptionSpec(
                 key="stack_name", kind="text", label="Stack name (blank = derived)",
-                hint="stack_name",
+                hint="stack_name", advanced=True,
             ),
             OptionSpec(
                 key="dokploy_subdomain", kind="text", label="Dokploy subdomain",
-                hint="dokploy_subdomain",
+                hint="dokploy_subdomain", advanced=True,
             ),
             OptionSpec(
                 key="dokploy_admin_email", kind="text", label="Admin email",
@@ -881,7 +954,7 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
             ),
             OptionSpec(
                 key="dokploy_admin_password", kind="password",
-                label="Dokploy admin password (blank = generate)",
+                label="Admin password (blank = generate)",
                 hint="dokploy_admin_password",
             ),
         ),
@@ -891,22 +964,26 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
         title="Cloudflare credential",
         options=(
             OptionSpec(
+                key="pair", kind="action", actions=("pair", "pair-recheck"),
+                label="Mint a token with the device flow…",
+                hint="cloudflare_pairing",
+                note=(
+                    "the recheck button finishes a pass whose consent you already "
+                    "approved in the browser"
+                ),
+            ),
+            OptionSpec(
                 key="cloudflare_token", kind="password", label="API token",
-                hint="cloudflare_token",
+                hint="cloudflare_token", advanced=True,
             ),
             OptionSpec(
                 key="cloudflare_account_id", kind="text", label="Account ID",
-                hint="cloudflare_account_id",
+                hint="cloudflare_account_id", advanced=True,
             ),
             OptionSpec(
                 key="cloudflare_zone_id", kind="text",
                 label="Zone ID (optional — resolved from the domain)",
-                hint="cloudflare_zone_id",
-            ),
-            OptionSpec(
-                key="pair", kind="action",
-                label="Mint a token with the device flow…",
-                hint="cloudflare_pairing",
+                hint="cloudflare_zone_id", advanced=True,
             ),
         ),
     ),
@@ -921,20 +998,28 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                 choices=PRIVATE_NETWORKS,
                 choice_labels=("hosted tailnet", "join a tailnet", "none", "hosted + joined"),
                 hint="private_network",
+                advanced=True,
             ),
             OptionSpec(
                 key="tailnets",
                 kind="rows",
-                label="Tailnets",
+                label="Networks",
+                hint="tailnets",
                 actions=("add-join", "add-hosted"),
                 carry=("ssh_users", "policy_json"),
+                note=(
+                    "By default the box hosts its own network (headscale) and mints "
+                    "its own key on apply — nothing to fill. Advanced reveals every "
+                    "row knob: ids, modes, paste-a-key, tags, SSH, add/remove."
+                ),
                 row_fields=(
                     RowFieldSpec(
                         key="net_id", name="id", kind="text", label="Network id",
-                        hint="tailnet_id",
+                        hint="tailnet_id", advanced=True,
                     ),
                     RowFieldSpec(
-                        key="label", name="label", kind="text", label="Label (optional)"
+                        key="label", name="label", kind="text",
+                        label="Label (optional)", advanced=True,
                     ),
                     RowFieldSpec(
                         key="mode", name="mode", kind="radio", label="Network mode",
@@ -942,28 +1027,31 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                         choice_labels=(
                             "join an existing tailnet", "hosted by this box (headscale)"
                         ),
+                        advanced=True,
                     ),
                     RowFieldSpec(
                         key="control_plane", name="cp", kind="check",
                         label="Control plane reachable from this network (SSH, panel, report)",
-                        hint="tailnet_control_plane",
+                        hint="tailnet_control_plane", advanced=True,
                     ),
                     RowFieldSpec(
                         key="hostname", name="hostname", kind="text",
-                        label="Node hostname", hint="tailscale_hostname",
+                        label="Node hostname", hint="tailscale_hostname", advanced=True,
                     ),
                     RowFieldSpec(
                         key="auth_key", name="key", kind="password",
                         label="Auth key (joined networks)", hint="tailnet_auth_key",
+                        advanced=True,
                     ),
                     RowFieldSpec(
                         key="tags", name="tags", kind="text",
                         label="Advertise tags (csv, tag:…)", hint="tailscale_tags",
+                        advanced=True,
                     ),
                     RowFieldSpec(
                         key="enable_ssh", name="ssh", kind="check",
                         label="Enable Tailscale SSH (joined networks, host daemon only)",
-                        hint="tailscale_enable_ssh",
+                        hint="tailscale_enable_ssh", advanced=True,
                     ),
                 ),
             ),
@@ -978,6 +1066,12 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                 kind="packs",
                 label="Application packs",
                 hint="packs",
+                # render order = defaults first; the parity test pins this set
+                # against the pack catalog (minus headscale, owned by network)
+                choices=("seaweedfs", "filex", "gitea", "coder", "matrix", "moodle",
+                         "docuseal"),
+                choice_labels=("SeaweedFS", "FileX", "Gitea", "Coder", "Matrix",
+                               "Moodle", "DocuSeal"),
                 note=(
                     "Headscale is chosen on the private-network screen. Casdoor and "
                     "LiteLLM are shared core: always on, no checkbox (CASDOOR_ENABLED=0 "
@@ -1015,33 +1109,59 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
         title="Optional: AI, alerts, and snapshots",
         options=(
             OptionSpec(
+                key="contabo_claim", kind="action", actions=("gateway-contabo",),
+                label="Claim Contabo access (in a pop-up form)",
+                hint="contabo_claim",
+                note=(
+                    "verifies the panel credentials, pins the instance, can rotate "
+                    "the client secret and invite a second user; the keys land here "
+                    "automatically afterwards"
+                ),
+            ),
+            OptionSpec(
+                key="openrouter_claim", kind="action", actions=("gateway-openrouter",),
+                label="OpenRouter key (in a pop-up form)",
+                hint="provider_claim",
+            ),
+            OptionSpec(
+                key="nvidia_claim", kind="action", actions=("gateway-nvidia",),
+                label="NVIDIA key (in a pop-up form)",
+                hint="provider_claim",
+            ),
+            OptionSpec(
+                key="opencode_claim", kind="action", actions=("gateway-opencode",),
+                label="OpenCode key (in a pop-up form)",
+                hint="provider_claim",
+            ),
+            OptionSpec(
                 key="ai_default_api_key", kind="password",
                 label="AI provider key (optional)", hint="ai_default_api_key",
+                advanced=True,
             ),
             OptionSpec(
                 key="alert_email", kind="text", label="Alert email (optional)",
-                hint="alert_email",
+                hint="alert_email", advanced=True,
             ),
             OptionSpec(
                 key="contabo_client_id", kind="text", label="Contabo client id",
-                hint="contabo",
+                hint="contabo", advanced=True,
             ),
             OptionSpec(
                 key="contabo_client_secret", kind="password",
-                label="Contabo client secret", hint="contabo",
+                label="Contabo client secret", hint="contabo", advanced=True,
             ),
             OptionSpec(
                 key="contabo_username", kind="text", label="Contabo sub-user",
-                hint="contabo",
+                hint="contabo", advanced=True,
             ),
             OptionSpec(
                 key="contabo_password", kind="password",
-                label="Contabo sub-user password", hint="contabo",
+                label="Contabo sub-user password", hint="contabo", advanced=True,
             ),
             OptionSpec(
                 key="snapshot_opt_out", kind="check",
                 label="No nightly snapshots (manual `snapshot --now` still works)",
-                hint="snapshot_opt_out",
+                hint="snapshot_opt_out", advanced=True,
             ),
         ),
     ),
@@ -1056,7 +1176,7 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
             ),
             OptionSpec(
                 key="review", kind="review", label="Env preview and actions",
-                actions=("save", "run", "confirm", "status"),
+                actions=("save", "run", "status"),
                 note="secret values render as shape, never contents",
             ),
         ),
@@ -1069,3 +1189,41 @@ def screen_spec(name: str) -> ScreenSpec:
         if spec.name == name:
             return spec
     raise KeyError(f"unknown installer screen {name!r}")
+
+
+# Option kinds that drive a plan attribute only through a named action or a
+# composite widget — the parity test excludes them from the collect()-writes
+# rule (``check-mode`` writes ``mode``, which the radio option already owns).
+NON_COLLECTING_KINDS: frozenset[str] = frozenset({"action", "review", "profiles"})
+
+
+def profile_candidates(env_path: Path) -> list[Path]:
+    """Previous configs to offer the dropdown: ``.install*.env`` files beside
+    the current env file and in the working directory, newest first, deduped.
+
+    ADR 0039 (12-17 pass): the operator's answer to “where do the saved
+    configs come from?” was “scan existing ``.install*.env`` files” — so the
+    list is exactly the files the wizard itself would have written, matched
+    by name shape, never a secret scan of the whole disk.
+    """
+    found: dict[Path, float] = {}
+    import os
+
+    for directory in (env_path.parent, Path.cwd()):
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        for candidate in entries:
+            name = candidate.name
+            if not (name.startswith(".install") or name.startswith("install")):
+                continue
+            if not name.endswith(".env"):
+                continue
+            if not candidate.is_file():
+                continue
+            try:
+                found[candidate.resolve()] = os.stat(candidate).st_mtime
+            except OSError:
+                continue
+    return sorted(found, key=lambda path: found[path], reverse=True)

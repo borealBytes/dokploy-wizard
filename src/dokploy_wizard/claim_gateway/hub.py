@@ -155,12 +155,23 @@ def _done_page(flow: ProviderFlow, outcome: ClaimOutcome) -> bytes:
 
 
 class ClaimHub:
-    """Threaded loopback server holding the per-slug claim state."""
+    """Threaded loopback server holding the per-slug claim state.
 
-    def __init__(self, flows: tuple[ProviderFlow, ...]) -> None:
+    ``on_outcome`` (optional) fires once per slug when the first submission is
+    recorded — the web installer uses it to apply env write-backs synchronously
+    instead of owning the claim-gateway service's wait loop.
+    """
+
+    def __init__(
+        self,
+        flows: tuple[ProviderFlow, ...],
+        *,
+        on_outcome: Callable[[str, ClaimOutcome], None] | None = None,
+    ) -> None:
         if not flows:
             raise ValueError("claim hub needs at least one provider flow")
         self.flows = {flow.slug: flow for flow in flows}
+        self._on_outcome = on_outcome
         self._events = {slug: threading.Event() for slug in self.flows}
         self._lock = threading.Lock()
         self._statuses: dict[str, str] = {slug: "pending" for slug in self.flows}
@@ -201,6 +212,18 @@ class ClaimHub:
             self._server.server_close()
             self._server = None
 
+    # -- urls ------------------------------------------------------------------
+
+    @property
+    def base_url(self) -> str:
+        if self._server is None:
+            raise RuntimeError("claim hub not started")
+        return f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def url_for(self, slug: str) -> str:
+        """The one provider's form URL on this hub (loopback mounts, ADR 0039)."""
+        return f"{self.base_url}/{slug}/"
+
     # -- state -------------------------------------------------------------
 
     def statuses(self) -> dict[str, str]:
@@ -215,35 +238,42 @@ class ClaimHub:
         return self._events[slug].wait(timeout)
 
     def _record(self, slug: str, outcome: ClaimOutcome) -> None:
+        first = False
         with self._lock:
-            if slug in self._outcomes:
-                return  # first submission wins; a refresh-POST must not re-mint
-            self._outcomes[slug] = outcome
-            self._statuses[slug] = "done" if outcome.ok else "failed"
-            self._errors[slug] = outcome.error
-        self._events[slug].set()
+            if slug not in self._outcomes:
+                first = True
+                self._outcomes[slug] = outcome
+                self._statuses[slug] = "done" if outcome.ok else "failed"
+                self._errors[slug] = outcome.error
+            # first submission wins; a refresh-POST must not re-mint
+        if first:
+            self._events[slug].set()  # the claim-gateway service's wait lane
+            if self._on_outcome is not None:
+                self._on_outcome(slug, outcome)
 
     # -- routing -----------------------------------------------------------
 
-    def _route(self, request: BaseHTTPRequestHandler, body: str | None) -> None:
-        path = request.path.split("?", 1)[0]
+    def handle(self, command: str, path: str, body: str | None) -> tuple[int, bytes]:
+        """Pure request lane: (method, path, form body) -> (status, html).
+
+        The standalone hub and the web installer's mount (ADR 0039: claim
+        overlays under ``/gateway/`` on the installer origin) both drive this
+        one router, so a lane cannot exist on one mount and not the other.
+        """
+        path = path.split("?", 1)[0]
         if path in ("/", "/index.html"):
-            self._send(request, 200, _index_page(tuple(self.flows.values()), self.statuses()))
-            return
+            return 200, _index_page(tuple(self.flows.values()), self.statuses())
         slug, _, rest = path.lstrip("/").partition("/")
         if rest and rest != "":
-            self._send(request, 404, _page("Not found", "<p>No such lane.</p>"))
-            return
+            return 404, _page("Not found", "<p>No such lane.</p>")
         flow = self.flows.get(slug)
         if flow is None:
-            self._send(request, 404, _page("Not found", "<p>No such lane.</p>"))
-            return
-        if request.command == "POST":
+            return 404, _page("Not found", "<p>No such lane.</p>")
+        if command == "POST":
             with self._lock:
                 if self._statuses[slug] == "done":
                     existing = self._outcomes[slug]
-                    self._send(request, 200, _done_page(flow, existing))
-                    return  # a refresh-repost never re-mints
+                    return 200, _done_page(flow, existing)  # refresh never re-mints
             values = {k: v[0] for k, v in parse_qs(body or "", keep_blank_values=True).items()}
             try:
                 outcome = flow.handler(values)
@@ -251,21 +281,21 @@ class ClaimHub:
                 outcome = ClaimOutcome(ok=False, error=f"{type(exc).__name__}: {exc}")
             self._record(slug, outcome)
             if outcome.ok:
-                self._send(request, 200, _done_page(flow, outcome))
-            else:
-                self._send(request, 200, _form_page(flow, outcome.error or "refused"))
-            return
+                return 200, _done_page(flow, outcome)
+            return 200, _form_page(flow, outcome.error or "refused")
         with self._lock:
             status = self._statuses[slug]
             error = self._errors.get(slug, "")
             done = self._outcomes.get(slug)
         if status == "done" and done is not None:
-            self._send(request, 200, _done_page(flow, done))
-            return
+            return 200, _done_page(flow, done)
         if status == "failed":
-            self._send(request, 200, _form_page(flow, error or "the last attempt was refused"))
-            return
-        self._send(request, 200, _form_page(flow))
+            return 200, _form_page(flow, error or "the last attempt was refused")
+        return 200, _form_page(flow)
+
+    def _route(self, request: BaseHTTPRequestHandler, body: str | None) -> None:
+        code, payload = self.handle(request.command, request.path, body)
+        self._send(request, code, payload)
 
     @staticmethod
     def _send(request: BaseHTTPRequestHandler, code: int, payload: bytes) -> None:

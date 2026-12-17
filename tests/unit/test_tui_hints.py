@@ -69,7 +69,12 @@ def test_the_traps_are_in_the_copy() -> None:
     hints = HINTS
     assert "API Tokens Write" in hints["cloudflare_pairing"]  # the measured 403
     assert "deploy key" in hints["ssh_password"].lower()  # ADR 0030
-    assert "used once" in hints["dokploy_admin_password"]
+    assert "used once" in hints["dokploy_admin_password"].lower()
+    assert "password you log into every service" in hints["dokploy_admin_password"]
+    assert "sign in with everywhere" in hints["dokploy_admin_email"]
+    assert "Already approved" in hints["cloudflare_pairing"]  # the recheck lane
+    assert "pop-up" in hints["contabo_claim"]
+    assert "provider's own API" in hints["provider_claim"]
     assert "hosted = the box runs headscale" in hints["private_network"]  # ADR 0036
     assert "join = enroll in a tailnet" in hints["private_network"]
     assert "none = no overlay network" in hints["private_network"]

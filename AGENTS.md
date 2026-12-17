@@ -129,6 +129,21 @@ a publish that answers 200 (ungated). Dry run writes
 `install-<domain>-<stamp>-web.env`; uninstall keeps the CLI's typed
 confirmation gate (`collect_confirmation_lines`).
 
+The 12-17 pass (ADR 0039 addendum) made both UIs **simple by default**: every
+option carries an `advanced` flag in the spec, one checkbox reveals the expert
+knobs, and both front-ends hide advanced controls by CSS/class, never by
+removing them (a simple submit still carries every answer). The top of the
+page lists previous configs — `.install*.env` files beside the env file — and
+loading one flips the pass to **update** (the simple view drives that with one
+Update checkbox; the advanced verb radio wins when it names a verb beyond
+install/modify). Claims (Contabo, OpenRouter, NVIDIA, OpenCode — each verifies
+the key against the provider's own API before writing) open as **in-page
+dialogs** on the installer origin at `/gateway/…`: the same `ClaimHub` router
+the published gateway uses, mounted in-process, write-back folded into the
+plan and the env file by `claim_gateway/gateway_writeback`. The TUI's twins:
+the same gating, the same profiles dropdown, and a loopback claim pop-up
+(`GatewayClaimScreen`) that opens the hub's form in the operator's browser.
+
 ### Upgrade (drift check / gated LiteLLM pin bump)
 
 ```bash

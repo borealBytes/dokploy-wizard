@@ -266,3 +266,41 @@ def test_confirmation_prompts_mirror_the_tui_gate() -> None:
     plan.uninstall_mode = "destroy"
     prompts = confirmation_prompts(plan)
     assert len(prompts) == 3 and "example-com" in prompts[2]
+
+
+# -- ADR 0039 12-17 pass: the Update checkbox, the view toggle, the profiles lane --
+
+
+def test_update_checkbox_drives_mode_and_advanced_is_view_state() -> None:
+    plan = InstallPlan()
+    apply_form(plan, _page(page_epoch="1", mode="install", update_mode=True, advanced=True))
+    assert plan.mode == "modify"
+    assert plan.advanced is True
+    apply_form(plan, _page(page_epoch="1", mode="install", update_mode=False, advanced=True))
+    assert plan.mode == "install"
+    apply_form(plan, _page(mode="install", advanced=False))
+    assert plan.advanced is False
+    # unticked with the box absent entirely still means fresh install
+    apply_form(plan, _page(page_epoch="1", mode="modify", update_mode=False))
+    assert plan.mode == "install"
+
+
+def test_the_advanced_radio_outranks_the_update_checkbox() -> None:
+    plan = InstallPlan()
+    apply_form(plan, _page(mode="proof", update_mode=True))
+    assert plan.mode == "proof"
+    apply_form(plan, _page(mode="uninstall", update_mode=True))
+    assert plan.mode == "uninstall"
+    # but install/modify on the radio are only the checkbox's display state
+    apply_form(plan, _page(page_epoch="1", mode="modify", update_mode=False))
+    assert plan.mode == "install"
+
+
+def test_profile_actions_do_not_second_guess_the_mode() -> None:
+    plan = InstallPlan(mode="snapshot")
+    apply_form(plan, _page(action="load-profile", mode="install", update_mode=True))
+    assert plan.mode == "snapshot"  # the loader sets the verb; collect defers
+    apply_form(plan, _page(action="new-profile", mode="install"))
+    assert plan.mode == "snapshot"
+    # the profiles select itself writes no plan attribute
+    assert not hasattr(plan, "profile")

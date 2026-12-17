@@ -14,6 +14,17 @@ HINTS: dict[str, str] = {
     # --- mode / target -------------------------------------------------------
     "mode": "install = fresh box · proof = install + verify + inspect · modify = converge "
     "changed answers · snapshot = provider backups · uninstall = teardown.",
+    "advanced": "the default view asks the questions a normal install needs and "
+    "fills everything else with the same defaults the guided flow uses. Tick this "
+    "to reveal every knob: the verb radio, token paste fields, per-network row "
+    "details, AI/Contabo credentials, and the env-file path.",
+    "profile": "previous configs are the .install*.env files beside the current one "
+    "— choose one to load it (the pass switches to Update), or start a new config. "
+    "Nothing here rewrites a file until Save.",
+    "mode_update": "ticked = the box already runs this stack, converge changed "
+    "answers (the engine's modify verb — unchanged boxes answer noop in seconds); "
+    "unticked = fresh install, which the engine refuses on a box that already "
+    "provisions a wizard stack (no half-built-box surprises).",
     "traffic_mode": "remote drives a fresh VPS over SSH (the dokploy-wizard-remote lane); "
     "local runs the wizard on this machine.",
     "host": "your VPS provider's IPv4 for this box (VPS_HOST); :22, :80 and :443 must "
@@ -34,10 +45,13 @@ HINTS: dict[str, str] = {
     "domain (dots → dashes). Change only if the name is taken.",
     "dokploy_subdomain": "the control-plane login hostname (default dokploy.<root>) — "
     "the panel answers here forever, :3000 never goes public (ADR 0029).",
-    "dokploy_admin_email": "the Dokploy control-plane admin (a login, not a mailing "
-    "address); Casdoor becomes the real door for every app.",
-    "dokploy_admin_password": "used once at bootstrap to sign in and mint the API key, "
-    "then lives in box state; the TUI generates a strong one when blank.",
+    "dokploy_admin_email": "the account you sign in with everywhere — Dokploy direct, "
+    "and Casdoor as the real door for every SSO'd app; invites and recovery notices "
+    "arrive at this address.",
+    "dokploy_admin_password": "this becomes the password you log into every service "
+    "with — one stack password for the whole box (ADR 0009). Used once at bootstrap "
+    "to sign in and mint the API key, then lives in box state; generated strong when "
+    "blank. Leave blank here to keep the current one.",
     # --- cloudflare ---------------------------------------------------------------
     "cloudflare_token": "Dash → My Profile → API Tokens → Create Custom Token with "
     "Zone · DNS · Edit — or mint one on the next screen with the device flow.",
@@ -45,10 +59,16 @@ HINTS: dict[str, str] = {
     "rail. With a minted token the TUI discovers this one for you.",
     "cloudflare_zone_id": "optional — the TUI resolves it from the root domain; paste "
     "it only to pin an exact zone.",
-    "cloudflare_pairing": "opens the Cloudflare consent page in your browser and mints "
-    "a scoped token automatically: keep API Tokens Write ticked under Sensitive "
-    "scopes — unchecking it 403s the mint.",
+    "cloudflare_pairing": "starts the cf device flow and pastes the sign-in link and "
+    "one-time code into the log lane below the section: open the link in any browser "
+    "(it is Cloudflare's own page), approve — keep API Tokens Write ticked under "
+    "Sensitive scopes, unchecking it 403s the mint — then the page mints the scoped "
+    "token automatically. Already approved and the page is still waiting? Press "
+    "'Already approved — mint now'.",
     # --- private network ------------------------------------------------------------
+    "tailnets": "each row is one private network (ADR 0036). The hosted row needs "
+    "nothing: the box runs headscale and mints its own key on apply. A joined row "
+    "claims its key with the button (or paste one in advanced).",
     "private_network": "quick shapes (ADR 0036): hosted = the box runs headscale and "
     "joins its own tailnet; join = enroll in a tailnet that already exists (SaaS or "
     "any headscale); none = no overlay network; both = joined + hosted together. "
@@ -88,6 +108,18 @@ HINTS: dict[str, str] = {
     "means the model lanes have one provider on day one. Add more later with modify.",
     "alert_email": "optional — the ADR 0033 alarm: one [ALERT] mail when posture "
     "turns red, one [ALL CLEAR] when it heals, nothing between.",
+    "contabo_claim": "opens the PIN-gated claim form from ADR 0038 as a pop-up over "
+    "this page (no navigation away): it verifies the four panel credentials, pins "
+    "the instance id, can rotate the client secret (the old value dies on return) "
+    "and can invite a second user — Contabo emails them their own password link. "
+    "Everything written back lands in the saved config; close the pop-up and reload "
+    "the config to see it. Uses the credentials as saved — Save first if you just "
+    "pasted them.",
+    "provider_claim": "opens the provider's key lane as a pop-up over this page — "
+    "no navigation away, nothing re-typed: the wizard PROVES the key against the "
+    "provider's own API (a real call, its real answer) before writing it into the "
+    "saved config. Where the provider's API can mint keys, the form also offers a "
+    "create-new option.",
     "contabo": "the four panel credentials (client id + secret from Access & Security; "
     "a dedicated sub-user) turn on whole-VM snapshots (ADR 0034). The instance is "
     "discovered from the box IP — nothing to type.",
