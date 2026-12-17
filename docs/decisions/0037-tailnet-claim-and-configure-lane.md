@@ -213,3 +213,55 @@ can only prove liveness and refuses on that — one honest refusal costs less
 than a window handed to the operator's daily browser. Regressions:
 `tests/unit/test_tailscale_claim.py` (foreign holder, stale lock, recycled pid,
 no-`/proc` live owner, and the no-lock normal case).
+
+## Addendum 2026-12-17 (the owed `--renew` lane lands)
+
+The third v2 follow-up — the renew cron note for 90 d keys — is closed as
+code, not prose: `tailscale-claim --renew [--renew-before-days N]` is a fully
+headless rotation lane (no browser, no Playwright, the env pair alone), and the
+`--check` path now always reports key health.
+
+Measured against the reference tailnet with the wizard's own client
+(2026-12-17, live probe + one real rotation):
+
+- `GET /api/v2/tailnet/-/keys` answers `{"keys": […]}`; every row carries
+  `id`, `description`, `created`, `expires`, `capabilities` — and **no secret
+  and no key prefix**. A stored key therefore cannot be matched to its own row
+  by its text, which is why rotation retires by **description + id**, and only
+  rows carrying the lane's own description (`dokploy-wizard`): an operator's
+  hand-minted key is theirs to keep.
+- `POST` answers the created row **including** `id` and the one-time `key`
+  (the secret rides exactly once); `DELETE /api/v2/tailnet/-/keys/<id>`
+  answers 200 with an empty body, and the lane treats a 404 as already-retired.
+- No new env key: the row id is deliberately *not* persisted
+  (`TAILNET_<ID>_AUTH_KEY_ID` would be an unsupported modify key and trip the
+  classifier guard for a field nothing else reads). The roster is the source
+  of truth; a row the lane cannot read is a key it cannot vouch for, so an
+  unreadable or unparseable expiry reads as **due** — the safe direction for
+  the credential the box signs in with. A roster that dies between the mint
+  and the retire sweep is a note, not a failure: the fresh key is what the
+  pass was for.
+
+The cron shape (the ADR's owed note, now with an implementation): run
+monthly — comfortably inside the 30-day renewal horizon — on the **operator**
+machine (the pair never touches the box, so this is not a box timer):
+
+```cron
+@monthly dokploy-wizard tailscale-claim --env-file ./.install.env --renew
+```
+
+`--renew` rotates only when less than `--renew-before-days` (default 30) of
+life remains, so the line is idempotent: a no-op pass prints
+`renew not due: auth key: 80 d 0 h left…` — a silent no-op on a monthly
+schedule would read like a broken timer. `--rotate-auth-key` stays the
+unconditional "rotate now" verb.
+
+Live proof the same day, in order: `--check` printed the health line
+(`89 d 18 h left across 1 wizard row(s)`) with no secret anywhere in the
+receipt; `--renew` answered `renew not due` without a single POST; a real
+`--rotate-auth-key` minted a fresh 90 d key (expiry on the receipt, key into
+the env file at 0600) and retired the superseded wizard row — roster back to
+exactly one wizard row. Regressions: `tests/unit/test_tailscale_claim.py`
+(renew-due rotation + retire, healthy-key no-op with the why-note, foreign
+rows untouched, unreadable roster as note-not-crash, secret-free health
+receipt, tolerant roster parsing).

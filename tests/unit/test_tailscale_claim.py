@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from dokploy_wizard.tailscale.claim import (
     TailscaleApi,
     TailscaleClaimError,
     TailscaleOAuth,
+    auth_key_status,
     ensure_tag_owner_in_policy,
     ghost_rows,
     run_claim,
@@ -481,3 +484,170 @@ def test_no_lock_file_is_the_normal_case(tmp_path: Path) -> None:
     profile = tmp_path / "playwright-tailscale"
     profile.mkdir()
     console_browser._refuse_a_held_profile(profile)
+
+
+# -- the renew lane (ADR 0037 v2 follow-up, measured 2026-12-17) --------------------
+
+_PAIR_ENV = {
+    "TAILSCALE_OAUTH_CLIENT_ID": "kclient1",
+    "TAILSCALE_OAUTH_CLIENT_SECRET": "tskey-client-kclient1-secret",
+}
+
+
+def _wizard_row(key_id: str, *, hours: int, description: str = "dokploy-wizard") -> dict[str, Any]:
+    expires = datetime.now(UTC) + timedelta(hours=hours)
+    return {
+        "id": key_id,
+        "description": description,
+        "created": "2026-12-16T20:33:47Z",
+        "expires": expires.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "capabilities": {"devices": {"create": {"reusable": True}}},
+    }
+
+
+class KeyRosterHttp:
+    """Bearer-lane double holding a live key roster: mints append, deletes remove.
+
+    Shapes are the 2026-12-17 measurements: the create response carries the
+    id AND the one-time key, the list carries neither, and the delete answers
+    200 with an empty body.
+    """
+
+    def __init__(self, rows: list[dict[str, Any]], *, list_status: int = 200) -> None:
+        self.rows = rows
+        self.list_status = list_status
+        self.calls: list[tuple[str, str]] = []
+        self.minted = 0
+
+    def __call__(
+        self, method: str, url: str, *, headers: Any, body: str | None
+    ) -> tuple[int, Any]:
+        self.calls.append((method, url.split("api.tailscale.com")[-1]))
+        if url.endswith("/api/v2/oauth/token"):
+            return 200, {"access_token": "tskey-token-x", "expires_in": 3600}
+        if url.endswith("/api/v2/tailnet/-/acl"):
+            return 200, {"grants": []}
+        if url.endswith("/api/v2/tailnet/-/keys"):
+            if method == "GET":
+                if self.list_status >= 400:
+                    return self.list_status, {"message": "insufficient scopes"}
+                return 200, {"keys": [dict(row) for row in self.rows]}
+            self.minted += 1
+            expires = datetime.now(UTC) + timedelta(days=90)
+            row = {
+                "id": f"kNEW{self.minted}",
+                "description": "dokploy-wizard",
+                "created": "2026-12-17T01:00:00Z",
+                "expires": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "capabilities": {"devices": {"create": {"reusable": True}}},
+                "key": f"tskey-auth-kNEW{self.minted}-magic",
+                "keyType": "auth",
+            }
+            self.rows.append({key: value for key, value in row.items() if key != "key"})
+            return 200, row
+        if method == "DELETE" and "/api/v2/tailnet/-/keys/" in url:
+            key_id = url.rsplit("/", 1)[-1]
+            self.rows = [row for row in self.rows if row.get("id") != key_id]
+            return 200, {}
+        return 404, {"message": f"unscripted {method} {url}"}
+
+    def deleted(self) -> list[str]:
+        return [url.rsplit("/", 1)[-1] for method, url in self.calls if method == "DELETE"]
+
+
+def _no_browser(_status: Any) -> Any:
+    raise AssertionError("browser opened on a headless path")
+
+
+def test_renew_rotates_a_key_that_is_short_on_life() -> None:
+    http = KeyRosterHttp([_wizard_row("kOLD1", hours=72)])
+    receipt, _ = run_claim(
+        env_values=_PAIR_ENV,
+        tags=["tag:dokploy"],
+        http=http,
+        renew=True,
+        session_factory=_no_browser,
+    )
+    assert receipt.auth_key_minted is True
+    assert take_minted_key(receipt) == "tskey-auth-kNEW1-magic"
+    assert http.deleted() == ["kOLD1"]
+    assert receipt.auth_keys_retired == ("kOLD1",)
+    assert receipt.auth_key_status is not None and receipt.auth_key_status.renew_due is False
+
+
+def test_renew_leaves_a_healthy_key_alone() -> None:
+    http = KeyRosterHttp([_wizard_row("kGOOD", hours=24 * 80 + 1)])
+    receipt, _ = run_claim(
+        env_values=_PAIR_ENV,
+        tags=["tag:dokploy"],
+        http=http,
+        renew=True,
+        session_factory=_no_browser,
+    )
+    assert receipt.auth_key_minted is False
+    assert take_minted_key(receipt) is None
+    assert not [1 for method, url in http.calls if method == "POST" and url.endswith("/keys")]
+    status = receipt.auth_key_status
+    assert status is not None and status.renew_due is False
+    assert "80 d" in status.summary()
+    # A cron-shaped --renew pass that does nothing says WHY in the receipt —
+    # a silent no-op on a monthly schedule reads like a broken timer.
+    (note,) = receipt.notes
+    assert note.startswith("renew not due: ")
+    assert "80 d" in note
+
+
+def test_a_rotation_never_touches_an_operators_own_key() -> None:
+    http = KeyRosterHttp(
+        [_wizard_row("kOLD1", hours=12), {"id": "kHUMAN", "description": "hand key", "expires": ""}]
+    )
+    receipt, _ = run_claim(
+        env_values=_PAIR_ENV,
+        tags=["tag:dokploy"],
+        http=http,
+        mint_auth_key=True,
+        session_factory=_no_browser,
+    )
+    assert http.deleted() == ["kOLD1"]
+    assert [row["id"] for row in http.rows] == ["kHUMAN", "kNEW1"]
+    assert receipt.auth_key_expires.endswith("Z")
+
+
+def test_an_unreadable_roster_is_a_note_not_a_crash() -> None:
+    http = KeyRosterHttp([_wizard_row("kOLD1", hours=72)], list_status=403)
+    receipt, _ = run_claim(
+        env_values=_PAIR_ENV,
+        tags=["tag:dokploy"],
+        http=http,
+        renew=True,
+        session_factory=_no_browser,
+    )
+    # The key the box signs in with is the thing that matters: the lane mints
+    # fresh and says the roster went unreadable instead of failing the pass.
+    assert receipt.auth_key_minted is True
+    assert http.deleted() == []
+    assert any("roster unreadable" in note for note in receipt.notes)
+
+
+def test_check_reports_key_health_without_secrets() -> None:
+    http = KeyRosterHttp([_wizard_row("kGOOD", hours=24 * 45 + 1)])
+    receipt, _ = run_claim(
+        env_values=_PAIR_ENV, tags=["tag:dokploy"], http=http, session_factory=_no_browser
+    )
+    lines = "\n".join(receipt.redacted_lines())
+    assert "45 d" in lines
+    assert "tskey-auth" not in lines  # the secret never rides the receipt
+
+
+def test_auth_key_status_parsing_tolerates_junk() -> None:
+    rows = [
+        {"description": "dokploy-wizard", "expires": "2027-01-01T00:00:00Z"},  # no id
+        {"id": "k1", "description": "dokploy-wizard", "expires": "not a date"},
+        {"id": "k2", "description": "other", "expires": "2030-01-01T00:00:00Z"},
+    ]
+    status = auth_key_status(rows, now=time.time())
+    # the id-less row is not a row, the foreign row is not ours, and a row
+    # whose expiry cannot be parsed is a key the lane cannot vouch for.
+    assert status.wizard_rows == 1
+    assert status.seconds_left is None and status.renew_due is True
+    assert "expiry unknown" in status.summary()

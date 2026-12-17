@@ -622,6 +622,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="mint a fresh reusable (90d) auth key into the env file",
     )
     tailscale_claim_parser.add_argument(
+        "--renew",
+        action="store_true",
+        help=(
+            "rotate the auth key only when it has less than --renew-before-days "
+            "of life left; headless, cron-shaped (ADR 0037)"
+        ),
+    )
+    from dokploy_wizard.tailscale.claim import RENEW_BEFORE_DAYS_DEFAULT
+
+    tailscale_claim_parser.add_argument(
+        "--renew-before-days",
+        type=int,
+        default=RENEW_BEFORE_DAYS_DEFAULT,
+        help="renewal horizon in days (default: 30)",
+    )
+    tailscale_claim_parser.add_argument(
         "--net-id",
         default="tailscale",
         help="which tailnet row's AUTH_KEY field receives a rotated key (default: tailscale)",
@@ -1349,6 +1365,8 @@ def _handle_tailscale_claim(args: argparse.Namespace) -> int:
             session_factory=session_factory,
             on_status=lambda message: print(message, file=sys.stderr),
             mint_auth_key=args.rotate_auth_key,
+            renew=args.renew,
+            renew_before_seconds=args.renew_before_days * 86_400,
             force_mint=args.force_mint,
         )
     except tailnet_claim.TailscaleClaimError as error:

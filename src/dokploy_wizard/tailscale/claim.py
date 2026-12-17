@@ -42,6 +42,7 @@ import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError
@@ -68,12 +69,24 @@ CLIENT_DESCRIPTION = "dokploy-wizard"
 BOOTSTRAP_SCOPES: tuple[str, ...] = ("policy_file", "tailnets:read")
 FULL_SCOPES: tuple[str, ...] = ("devices:core", "auth_keys", "policy_file", "tailnets:read")
 AUTH_KEY_EXPIRY_SECONDS = 90 * 24 * 60 * 60  # the longest option the API allows
+# The renew lane's horizon: rotate a key that has less than this much life
+# left (the cron note in ADR 0037 runs monthly, so a month of slack is the
+# smallest window that can never wake up on a dead key).
+RENEW_BEFORE_SECONDS_DEFAULT = 30 * 24 * 60 * 60
+RENEW_BEFORE_DAYS_DEFAULT = RENEW_BEFORE_SECONDS_DEFAULT // 86_400
 GHOST_OFFLINE_SECONDS = 24 * 60 * 60
 CONSOLE_KEYS_PATH = "/admin/api/public/tailnet/-/keys/"
 CONSOLE_KEY_PATH = "/admin/api/public/tailnet/-/keys/"  # + keyId for DELETE
 CONSOLE_SELF_PATH = "/admin/api/self"
 CONSOLE_DEVICE_PATH = "/admin/api/public/device/"  # + numericId
 KEYS_LOGIN_PATH = "/api/v2/oauth/token"
+# Measured 2026-12-17 against the reference tailnet with the wizard's own
+# client: POST answers the created row INCLUDING ``id`` and the one-time
+# ``key``; GET answers ``{"keys": […]}`` with id/description/created/expires
+# and NO secret (no key prefix either — so a stored key cannot be matched to
+# its row by its own text, which is why rotation retires by description and
+# id instead); DELETE answers 200 with an empty body.
+API_KEYS_PATH = "/api/v2/tailnet/-/keys"
 
 # Callbacks: status lines (never secrets) and the sign-in URL to open.
 StatusFn = Callable[[str], None]
@@ -222,6 +235,17 @@ class TailscaleApi:
         description: str = CLIENT_DESCRIPTION,
         expiry_seconds: int = AUTH_KEY_EXPIRY_SECONDS,
     ) -> str:
+        return self.create_auth_key(
+            tags=tags, description=description, expiry_seconds=expiry_seconds
+        ).key
+
+    def create_auth_key(
+        self,
+        *,
+        tags: Sequence[str],
+        description: str = CLIENT_DESCRIPTION,
+        expiry_seconds: int = AUTH_KEY_EXPIRY_SECONDS,
+    ) -> "MintedAuthKey":
         body = json.dumps(
             {
                 "description": description,
@@ -240,11 +264,131 @@ class TailscaleApi:
                 "expirySeconds": int(expiry_seconds),
             }
         )
-        payload = self._authorized("POST", "/api/v2/tailnet/-/keys", body)
+        payload = self._authorized("POST", API_KEYS_PATH, body)
         key = payload.get("key") if isinstance(payload, dict) else None
         if not key:
             raise TailscaleClaimError("auth key mint returned no key")
-        return str(key)
+        return MintedAuthKey(
+            key=str(key),
+            key_id=str(payload.get("id") or ""),
+            expires=str(payload.get("expires") or ""),
+        )
+
+    def list_auth_keys(self) -> tuple[dict[str, Any], ...]:
+        payload = self._authorized("GET", API_KEYS_PATH)
+        rows = payload.get("keys") if isinstance(payload, dict) else None
+        return tuple(row for row in (rows or []) if isinstance(row, dict))
+
+    def retire_auth_key(self, key_id: str) -> None:
+        """Delete one key row; a row that is already gone counts as retired."""
+        status, payload = self._http(
+            "DELETE",
+            TAILSCALE_API_BASE + API_KEYS_PATH + "/" + key_id,
+            headers={"Authorization": f"Bearer {self.access_token()}"},
+            body=None,
+        )
+        if status == 404:
+            return
+        if status >= 400:
+            message = payload.get("message") if isinstance(payload, dict) else payload
+            raise TailscaleClaimError(f"auth key retire failed ({status}): {message}")
+
+
+# -- auth-key roster (pure; measured shapes from 2026-12-17) ------------------------
+
+
+@dataclass(frozen=True)
+class MintedAuthKey:
+    """One freshly minted key: the secret, its row id, and its absolute expiry."""
+
+    key: str
+    key_id: str
+    expires: str
+
+
+@dataclass(frozen=True)
+class AuthKeyRow:
+    key_id: str
+    description: str
+    expires: str
+
+
+@dataclass(frozen=True)
+class AuthKeyStatus:
+    """What the roster says about the lane's own reusable key — no secrets."""
+
+    wizard_rows: int
+    seconds_left: int | None
+    renew_due: bool
+
+    def summary(self) -> str:
+        if self.seconds_left is None:
+            return (
+                f"auth key: expiry unknown ({self.wizard_rows} wizard row(s) readable)"
+                if self.wizard_rows
+                else "auth key: no wizard-minted key on the tailnet yet"
+            )
+        days, rest = divmod(max(self.seconds_left, 0), 86_400)
+        hours = rest // 3_600
+        state = " — renew due" if self.renew_due else ""
+        return (
+            f"auth key: {days} d {hours} h left across {self.wizard_rows} "
+            f"wizard row(s){state}"
+        )
+
+
+def parse_auth_key_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[AuthKeyRow, ...]:
+    """Tolerant parse of the roster: a row without an id is not a row."""
+    parsed: list[AuthKeyRow] = []
+    for row in rows:
+        key_id = str(row.get("id") or "").strip()
+        if not key_id:
+            continue
+        parsed.append(
+            AuthKeyRow(
+                key_id=key_id,
+                description=str(row.get("description") or "").strip(),
+                expires=str(row.get("expires") or "").strip(),
+            )
+        )
+    return tuple(parsed)
+
+
+def _expiry_seconds(expires: str, *, now: float) -> int | None:
+    if not expires:
+        return None
+    try:
+        stamped = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return int(stamped.timestamp() - now)
+
+
+def auth_key_status(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    now: float,
+    renew_before_seconds: int = RENEW_BEFORE_SECONDS_DEFAULT,
+) -> AuthKeyStatus:
+    """The lane's own key health: the LATEST expiry it can find.
+
+    Only rows carrying the lane's description count — the operator's hand
+    minted keys are theirs, and the renew lane never touches them. An expired
+    or unparseable expiry reads as due: a key the lane cannot vouch for is a
+    key the box should not have to discover at re-auth time.
+    """
+    owned = [row for row in parse_auth_key_rows(rows) if row.description == CLIENT_DESCRIPTION]
+    lives = [
+        life
+        for life in (_expiry_seconds(row.expires, now=now) for row in owned)
+        if life is not None
+    ]
+    seconds_left = max(lives) if lives else None
+    return AuthKeyStatus(
+        wizard_rows=len(owned),
+        seconds_left=seconds_left,
+        renew_due=seconds_left is None or seconds_left <= renew_before_seconds,
+    )
 
 
 # -- pure policy repair ----------------------------------------------------------
@@ -336,6 +480,10 @@ class ClaimReceipt:
     ghosts_removed: tuple[str, ...] = ()
     reused_credential: bool = False
     notes: list[str] = field(default_factory=list)
+    # roster health (secret-free) and the rows a rotation superseded.
+    auth_key_status: AuthKeyStatus | None = None
+    auth_key_expires: str = ""
+    auth_keys_retired: tuple[str, ...] = ()
     # one-time auth key; deliberately never rendered by redacted_lines.
     _minted_key: str | None = field(default=None, repr=False, compare=False)
 
@@ -353,10 +501,68 @@ class ClaimReceipt:
             if self.auth_key_minted
             else "  auth key: left as-is (the env pair keeps driving registration)"
         )
+        if self.auth_key_expires:
+            lines.append(f"  auth key: expires {self.auth_key_expires}")
+        if self.auth_keys_retired:
+            lines.append(
+                f"  auth key: retired {len(self.auth_keys_retired)} superseded row(s)"
+            )
+        if self.auth_key_status is not None:
+            lines.append(f"  {self.auth_key_status.summary()}")
         if self.reused_credential:
             lines.append("  credential: reused the pair already in the env file")
         lines.extend(f"  note: {note}" for note in self.notes)
         return lines
+
+
+def _read_key_status(
+    api: TailscaleApi,
+    receipt: ClaimReceipt,
+    *,
+    renew_before_seconds: int,
+) -> AuthKeyStatus:
+    """Roster health, best effort: an unreadable roster is reported, not fatal.
+
+    A pre-`auth_keys` credential (or a control plane that says no) must not
+    stop a policy repair; the renew lane then treats the key as due, which is
+    the safe direction for a credential the box signs in with.
+    """
+    try:
+        status = auth_key_status(
+            api.list_auth_keys(), now=time.time(), renew_before_seconds=renew_before_seconds
+        )
+    except TailscaleClaimError as error:
+        receipt.notes.append(f"auth key roster unreadable ({error}); treating the key as due")
+        return AuthKeyStatus(wizard_rows=0, seconds_left=None, renew_due=True)
+    receipt.auth_key_status = status
+    return status
+
+
+def _rotate_auth_key(
+    api: TailscaleApi,
+    receipt: ClaimReceipt,
+    *,
+    tags: Sequence[str],
+) -> str:
+    """Mint the fresh key and retire every older row the lane itself minted."""
+    minted = api.create_auth_key(tags=tags, description=CLIENT_DESCRIPTION)
+    receipt.auth_key_minted = True
+    receipt.auth_key_expires = minted.expires
+    try:
+        rows = api.list_auth_keys()
+    except TailscaleClaimError as error:
+        # The key is minted and that is what the box signs in with; a roster
+        # that vanished between the calls must not fail the pass.
+        receipt.notes.append(
+            f"auth key roster unreadable after the mint ({error}); superseded rows left in place"
+        )
+        return minted.key
+    for row in parse_auth_key_rows(rows):
+        if row.description != CLIENT_DESCRIPTION or row.key_id == minted.key_id:
+            continue  # an operator's own key is theirs to keep
+        api.retire_auth_key(row.key_id)
+        receipt.auth_keys_retired += (row.key_id,)
+    return minted.key
 
 
 # -- the lane ----------------------------------------------------------------------
@@ -371,6 +577,8 @@ def run_claim(
     http: JsonHttp = urlopen_json,
     on_status: StatusFn = _NOOP_STATUS,
     mint_auth_key: bool = False,
+    renew: bool = False,
+    renew_before_seconds: int = RENEW_BEFORE_SECONDS_DEFAULT,
     force_mint: bool = False,
     sweep_ghosts: bool = True,
 ) -> tuple[ClaimReceipt, TailscaleOAuth | None]:
@@ -383,6 +591,12 @@ def run_claim(
     or typing them into the TUI). Otherwise ``session_factory`` must supply
     a console lane (the browser, or a test fake) and the full bootstrap →
     repair → mint → retire sequence runs.
+
+    The key half comes with a renew lane (ADR 0037): the roster is always
+    read and reported, ``mint_auth_key`` rotates now, and ``renew`` rotates
+    only when the key has less than ``renew_before_seconds`` of life left —
+    the idempotent shape a monthly cron wants. A rotation retires the rows it
+    superseded, so the tailnet never accumulates wizard keys.
     """
     tags = tuple(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))
     existing = None if force_mint else TailscaleOAuth.from_env(env_values)
@@ -400,11 +614,14 @@ def run_claim(
             policy_tags_added=added,
             reused_credential=True,
         )
-        if mint_auth_key:
-            receipt.auth_key_minted = True
-            receipt._minted_key = api.mint_auth_key(
-                tags=tags or _client_tags_from(env_values), description=CLIENT_DESCRIPTION
+        status = _read_key_status(api, receipt, renew_before_seconds=renew_before_seconds)
+        if mint_auth_key or (renew and status.renew_due):
+            receipt._minted_key = _rotate_auth_key(
+                api, receipt, tags=tags or _client_tags_from(env_values)
             )
+            status = _read_key_status(api, receipt, renew_before_seconds=renew_before_seconds)
+        elif renew:
+            receipt.notes.append(f"renew not due: {status.summary()}")
         return receipt, existing
     if session_factory is None:
         raise TailscaleClaimError(
@@ -449,11 +666,10 @@ def run_claim(
             full_api = TailscaleApi(full, http=http)
             _ = full_api  # verify the new pair works before persisting it
             full_api.policy()
-        if mint_auth_key:
-            full_api = TailscaleApi(full, http=http)
-            receipt.auth_key_minted = True
-            receipt._minted_key = full_api.mint_auth_key(
-                tags=tags or _client_tags_from(env_values), description=CLIENT_DESCRIPTION
+        status = _read_key_status(full_api, receipt, renew_before_seconds=renew_before_seconds)
+        if mint_auth_key or (renew and status.renew_due):
+            receipt._minted_key = _rotate_auth_key(
+                full_api, receipt, tags=tags or _client_tags_from(env_values)
             )
         return receipt, full
     finally:
