@@ -592,3 +592,29 @@ content override, ENABLE_SSH notwithstanding; a forced re-pass answered
 docs too); dropping all three keys restored the generated acls-only
 document, the `:22` DNAT, and `RunSSH: false` — the box back to its original
 posture.
+
+## Addendum — 2026-12-17 (the session-check proof ran headlessly; the caveat moved, not closed)
+
+The pending proof above — "a session check needs a human device in the
+net" — was run the same night without a human: the OIDC join was driven
+end to end over HTTP from the box (a throwaway `tailscaled` in userspace
+mode, Casdoor form login against `app-built-in` with `type:"login"`, the
+register→authorize→callback chain, and the confirm POST — which is
+CSRF-gated: the confirm GET sets a `headscale_register_confirm` cookie and
+the POST must resend it as a form field). The human user row and its
+device landed in the net. Result, measured: **the hosted node's netmap
+still carries ZERO SSHPolicy rules — and so does the human device's own**
+— while `policy get` serves exactly the stored document (shapes tried:
+`@all` and explicit `admin@` sources; both devices' netmaps; unit restarts
+between). So the zero is NOT the preauth-only-user artifact the first
+addendum suspected; it reproduces upstream issue #3149 ("tailscale debug
+netmap shows SSHPolicy of { rules: null }") at the v0.29.8 pin. What the
+lane guarantees stays what the addendum above claimed — the wizard's
+document is validated, stored, and served by the server, reclaimed on
+drift — and the session check now waits on headscale's netmap path, not on
+an operator's browser. Cleanup verified: proof device logged out and
+deleted (`headscale nodes delete --force -i <id>` — the flag is
+`--identifier`, uint), userspace daemon and /etc/hosts edits gone, the
+wizard force-phase reclaimed its own acls-only document. The one residue
+is the `admin` user row in the net — inert, and honest to leave: it is
+exactly what a human's first OIDC join creates.

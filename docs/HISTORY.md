@@ -100,7 +100,10 @@ policy lane (pack env `HEADSCALE_POLICY_MODE=database`, the wizard's own
 policy document pushed over the distroless CLI's `policy check`/`set`,
 compare-first so a settled net is a skip, measured v2 ssh schema stricter
 than the docs suggest). One proof stays named: a session check needs a human
-device in the net; a preauth-only tailnet compiles zero netmap SSH rules.
+device in the net — and that proof has since run headlessly: a human user
+and its registered device still compile zero netmap rules, reproducing
+headscale issue #3149 at the pin, so the session check waits on headscale's
+netmap path, not on an operator's browser (ADR 0036 investigation addendum).
 The policy lane then took its customization knobs on the same model the lane was
 built on: `TAILNET_<ID>_SSH_USERS` decides who the ssh rule admits, and
 `TAILNET_<ID>_POLICY_JSON` hands the lane a hand-written document it still
