@@ -41,6 +41,15 @@ ENV_OPENROUTER_KEY = "LITELLM_OPENROUTER_API_KEY"
 ENV_NVIDIA_KEY = "LITELLM_NVIDIA_API_KEY"
 ENV_NVIDIA_BASE = "LITELLM_NVIDIA_BASE_URL"
 ENV_OPENCODE_KEY = "LITELLM_OPENCODE_GO_API_KEY"
+# ADR 0040 opencode-lane correction (operator, 12-18): the opencode CLI on
+# the operator's machine gets its OWN keys, never the LiteLLM pair — the
+# blast radius of a CLI key leaks to the CLI, not to the stack's proxy.
+# OpenRouter mints its share through the claim form (POST /v1/keys, same
+# lane as create_new); OpenCode cannot mint personal keys by API at all
+# (docs/console/api: "no API key can create or revoke personal API keys"),
+# so its CLI key is a paste field verified by the same models probe.
+ENV_OPENCODE_CLI_KEY = "OPENCODE_GO_CLI_API_KEY"
+ENV_OPENROUTER_CLI_KEY = "OPENROUTER_CLI_API_KEY"
 
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 OPENROUTER_KEYS_URL = "https://openrouter.ai/api/v1/keys"
@@ -88,6 +97,16 @@ def _shape(value: str) -> str:
 # -- OpenRouter ------------------------------------------------------------------
 
 
+def _created_key(payload: object) -> str:
+    """The plaintext key out of an OpenRouter create response, whatever field
+    it arrived under (measured shapes differ across revisions)."""
+    if isinstance(payload, Mapping):
+        data = payload.get("data") or {}
+        if isinstance(data, Mapping):
+            return str(data.get("key") or data.get("secret") or data.get("api_key") or "")
+    return ""
+
+
 def make_openrouter_flow(
     env_values: Mapping[str, str], *, http: HttpCall = _urlopen
 ) -> ProviderFlow:
@@ -105,43 +124,56 @@ def make_openrouter_flow(
             )
         data = payload.get("data") or {}
         label = str(data.get("label") or "(unnamed)")
-        if not (values.get("create_new") or "").strip():
-            return ClaimOutcome(
-                ok=True,
-                receipts=(
-                    f"key verified at OpenRouter (label {label}), stored as "
-                    f"LITELLM_OPENROUTER_API_KEY={_shape(key)}",
-                ),
-                env_updates={ENV_OPENROUTER_KEY: key},
+        receipts = [f"key verified at OpenRouter (label {label}), stored as "
+                    f"LITELLM_OPENROUTER_API_KEY={_shape(key)}"]
+        updates = {ENV_OPENROUTER_KEY: key}
+        if (values.get("create_new") or "").strip():
+            name = (values.get("label") or "").strip() or "dokploy-wizard"
+            status, payload, raw = http(
+                OPENROUTER_KEYS_URL,
+                {**headers, "content-type": "application/json"},
+                json.dumps({"name": name}).encode("utf-8"),
             )
-        name = (values.get("label") or "").strip() or "dokploy-wizard"
-        status, payload, raw = http(
-            OPENROUTER_KEYS_URL,
-            {**headers, "content-type": "application/json"},
-            json.dumps({"name": name}).encode("utf-8"),
-        )
-        created = ""
-        if isinstance(payload, Mapping):
-            data = payload.get("data") or {}
-            if isinstance(data, Mapping):
-                created = str(data.get("key") or data.get("secret") or data.get("api_key") or "")
-        if status not in (200, 201) or not created:
-            return ClaimOutcome(
-                ok=False,
-                error=f"the key verified, but minting failed (HTTP {status or 'offline'}): "
-                + _provider_error(payload, raw)
-                + " — minting needs a *provisioning* key (OpenRouter → Keys → "
-                "Provisioning); paste one above or keep this key as-is",
-            )
-        return ClaimOutcome(
-            ok=True,
-            receipts=(
+            created = _created_key(payload)
+            if status not in (200, 201) or not created:
+                return ClaimOutcome(
+                    ok=False,
+                    error=f"the key verified, but minting failed (HTTP {status or 'offline'}): "
+                    + _provider_error(payload, raw)
+                    + " — minting needs a *provisioning* key (OpenRouter → Keys → "
+                    "Provisioning); paste one above or keep this key as-is",
+                )
+            receipts = [
                 f"created a new OpenRouter key named {name}, stored as "
                 f"LITELLM_OPENROUTER_API_KEY={_shape(created)} (the plaintext is on "
-                "this answer only — OpenRouter does not show it again)",
-            ),
-            env_updates={ENV_OPENROUTER_KEY: created},
-        )
+                "this answer only — OpenRouter does not show it again)"
+            ]
+            updates = {ENV_OPENROUTER_KEY: created}
+        cli_name = (values.get("cli_key_name") or "").strip()
+        if cli_name:
+            # the separate opencode-CLI key (operator correction, 12-18: the
+            # CLI must not share the LiteLLM key). Minted with the key that
+            # just verified — same provisioning requirement as create_new.
+            status, payload, raw = http(
+                OPENROUTER_KEYS_URL,
+                {**headers, "content-type": "application/json"},
+                json.dumps({"name": cli_name}).encode("utf-8"),
+            )
+            created = _created_key(payload)
+            if status not in (200, 201) or not created:
+                return ClaimOutcome(
+                    ok=False,
+                    error=f"the stack key is fine, but the CLI-key mint failed (HTTP "
+                    f"{status or 'offline'}): " + _provider_error(payload, raw)
+                    + " — blank the CLI-key name to claim without it",
+                )
+            updates[ENV_OPENROUTER_CLI_KEY] = created
+            receipts.append(
+                f"minted a SEPARATE OpenRouter key named {cli_name} for the opencode "
+                f"CLI, stored as OPENROUTER_CLI_API_KEY={_shape(created)} (plaintext "
+                "on this answer only)"
+            )
+        return ClaimOutcome(ok=True, receipts=tuple(receipts), env_updates=updates)
 
     return ProviderFlow(
         slug="openrouter",
@@ -164,6 +196,16 @@ def make_openrouter_flow(
                 "checkbox",
             ),
             FormField("label", "New key name", "text", default="dokploy-wizard"),
+            FormField(
+                "cli_key_name",
+                "Also mint a SEPARATE key for the opencode CLI (blank = none)",
+                "text",
+                default="",
+                help="name it (e.g. dokploy-wizard-opencode) to store a second key as "
+                "OPENROUTER_CLI_API_KEY — the codespace seeds opencode's auth store "
+                "with THAT key, so CLI and LiteLLM revoke independently; needs a "
+                "provisioning key above",
+            ),
         ),
         handler=handle,
     )
@@ -250,29 +292,59 @@ def make_opencode_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlop
         models = ""
         if isinstance(payload, Mapping) and isinstance(payload.get("data"), list):
             models = f" ({len(payload['data'])} models visible)"
-        return ClaimOutcome(
-            ok=True,
-            receipts=(
-                f"key verified against the Zen API{models}, stored as "
-                f"LITELLM_OPENCODE_GO_API_KEY={_shape(key)}",
-            ),
-            env_updates={ENV_OPENCODE_KEY: key},
-        )
+        receipts = [
+            f"key verified against the Zen API{models}, stored as "
+            f"LITELLM_OPENCODE_GO_API_KEY={_shape(key)}",
+        ]
+        updates = {ENV_OPENCODE_KEY: key}
+        cli_key = (values.get("cli_api_key") or "").strip()
+        if cli_key:
+            # OpenCode mints no personal key by API (docs/console/api), so the
+            # separate CLI key is pasted — but never stored unverified: the
+            # SAME models probe must answer 200 for it (ADR 0040 correction
+            # 12-18: the codespace seeds the CLI from its own key).
+            status, payload, raw = http(
+                OPENCODE_MODELS_URL,
+                {"authorization": f"Bearer {cli_key}", "accept": "application/json"},
+                None,
+            )
+            if status != 200:
+                return ClaimOutcome(
+                    ok=False,
+                    error=f"the CLI key was refused (HTTP {status or 'offline'}): "
+                    + _provider_error(payload, raw)
+                    + " — the stack key was fine; paste a working CLI key or blank it",
+                )
+            updates[ENV_OPENCODE_CLI_KEY] = cli_key
+            receipts.append(
+                f"CLI key verified against the same endpoint, stored as "
+                f"OPENCODE_GO_CLI_API_KEY={_shape(cli_key)}"
+            )
+        return ClaimOutcome(ok=True, receipts=tuple(receipts), env_updates=updates)
 
     return ProviderFlow(
         slug="opencode",
-        title="OpenCode (Zen) API key",
+        title="OpenCode Go API key",
         blurb=(
-            "The wizard PROVES the key by listing Zen models through it. Paste a "
-            "fresh key to replace the saved one, or submit blank to re-verify what "
-            "is already stored."
+            "The wizard PROVES the key by listing models through it. Blank "
+            "api-key field means: use the one already saved and just verify it."
         ),
         fields=(
             FormField(
                 "api_key",
                 "API key (blank = the saved one)",
                 "password",
-                help="oc_sk_… — from opencode.ai → Zen keys",
+                help="oc_sk_… — from opencode.ai → API keys",
+            ),
+            FormField(
+                "cli_api_key",
+                "Separate key for the opencode CLI (blank = keep saved)",
+                "password",
+                default="",
+                help="create a SECOND key in the OpenCode console and paste it here — "
+                "verified against the same endpoint, stored as OPENCODE_GO_CLI_API_KEY; "
+                "the codespace seeds opencode with THIS key, never the LiteLLM one "
+                "(OpenCode has no key-minting API, so this one is a paste)",
             ),
         ),
         handler=handle,

@@ -167,13 +167,18 @@ re-attaches) + the
 panel kept open on purpose, printing the click-lane linkified
 `http://localhost:8765/` — one click opens exactly one wizard tab)
 make the installer the whole first impression.
-The codespace also self-provisions OpenCode on boot (CLI + the saved Zen
-key, ADR 0040 addendum 2026-12-18): the pinned installer runs once when no
-binary answers (same pin as the Coder workspace template,
+The codespace also self-provisions OpenCode on boot (CLI + the DEDICATED
+CLI keys, ADR 0040 addendum 2026-12-18): the pinned installer runs once when
+no binary answers (same pin as the Coder workspace template,
 `templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf` — assignments
-on the bash end of the pipe), links into `~/.local/bin`, and
-`LITELLM_OPENCODE_GO_API_KEY` is merged into opencode's own `auth.json`
-(`opencode-go` entry, 0600 atomic, an existing entry is never clobbered) —
+on the bash end of the pipe), links into `~/.local/bin`, and the claim
+lanes' dedicated keys merge into opencode's own `auth.json`:
+`OPENCODE_GO_CLI_API_KEY` → `opencode-go` (pasted second key — OpenCode
+forbids key creation by API) and `OPENROUTER_CLI_API_KEY` → `openrouter`
+(claim form mints it via OpenRouter's create endpoint; seeded whenever
+present, with or without the Go key). The shared LiteLLM pair is NEVER
+seeded (say()s so when it exists alone); the new pair joins the box-bundle
+scrub and redaction. 0600 atomic, an existing entry is never clobbered —
 codespace-guarded, idempotent, never fatal.
 `.devcontainer/kiosk/` is the sibling hard-lock config (desktop-lite +
 `chromium --kiosk`; noVNC rides the same GitHub port auth). The Host gate

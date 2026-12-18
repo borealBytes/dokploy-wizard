@@ -36,7 +36,13 @@ TAILSCALE_OAUTH_ENV_KEYS: tuple[str, ...] = (
 # reads it, and it is PII the bundle has no reason to carry.
 CLAIM_GATEWAY_ENV_KEYS: tuple[str, ...] = ("CLAIM_GATEWAY_EMAIL",)
 
+# Dedicated opencode-CLI keys (ADR 0040 correction, 12-18): the CLI on the
+# operator's machine (codespace included) gets its OWN provider keys so a
+# CLI-side leak or revocation never touches the stack's LiteLLM pair. The
+# box runs LiteLLM, not opencode — the box has no business seeing these.
+OPENCODE_CLI_ENV_KEYS: tuple[str, ...] = ("OPENCODE_GO_CLI_API_KEY", "OPENROUTER_CLI_API_KEY")
+
 # Single scrub list for the box bundle. Keep sorted for stable receipts.
 OPERATOR_ONLY_ENV_KEYS: frozenset[str] = frozenset(
-    TAILSCALE_OAUTH_ENV_KEYS + CLAIM_GATEWAY_ENV_KEYS
+    TAILSCALE_OAUTH_ENV_KEYS + CLAIM_GATEWAY_ENV_KEYS + OPENCODE_CLI_ENV_KEYS
 )

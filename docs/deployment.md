@@ -96,11 +96,19 @@ pin as the Coder workspace template,
 `templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf`; the
 installer assignments ride the bash end of the pipe or the pin no-ops) and
 links it into `~/.local/bin` (the codespace terminal's PATH), then merges
-the captured OpenCode Zen key into opencode's own auth store
-(`$XDG_DATA_HOME/opencode/auth.json`, the `opencode-go` provider entry,
-0600 atomic). Idempotent and never fatal — an existing entry or an
-unparseable store is left alone, a missing key is a quiet skip, and any
-failure is one boot-log line (ADR 0040 addendum, 2026-12-18).
+the **dedicated CLI keys** into opencode's own auth store
+(`$XDG_DATA_HOME/opencode/auth.json`, 0600 atomic): `OPENCODE_GO_CLI_API_KEY`
+→ the `opencode-go` entry (a SECOND key you mint in the OpenCode console and
+paste into the claim form — OpenCode forbids key creation by API) and
+`OPENROUTER_CLI_API_KEY` → the `openrouter` entry (the claim form can mint it
+for you through OpenRouter's own create endpoint; seed rides whenever the key
+exists, with or without the Go key). The shared LiteLLM pair is deliberately
+NEVER seeded — the CLI and the proxy revoke independently — and both new keys
+join the box-bundle scrub and the state redaction (ADR 0037 discipline).
+Idempotent and never fatal: an existing entry or an unparseable store is
+left alone, a missing key is a quiet skip (a present-but-shared key says so
+explicitly), and any failure is one boot-log line (ADR 0040 addendum,
+2026-12-18).
 
 A Codespace is disposable, so the durable artifact is the **portable
 bundle** (also in the TUI, also on the plain web page): **Download bundle**

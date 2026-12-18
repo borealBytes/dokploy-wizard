@@ -1,8 +1,9 @@
 # ADR 0040 addendum (2026-12-18): the codespace web boot self-provisions
 # OpenCode — the pinned CLI when no binary answers, and the wizard-captured
-# Zen key merged into opencode's own auth store. Codespace-guarded,
-# idempotent, never fatal; the subprocess and PATH seams keep every test
-# off the network.
+# DEDICATED CLI keys (OPENCODE_GO_CLI_API_KEY / OPENROUTER_CLI_API_KEY, never
+# the shared LiteLLM pair) merged into opencode's own auth store.
+# Codespace-guarded, idempotent, never fatal; the subprocess and PATH seams
+# keep every test off the network.
 
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ from dokploy_wizard.webui.service import (
 )
 
 _ROOT = Path(__file__).resolve().parents[2]
-_ZEN_KEY = "oc_sk_test_0123456789abcdef"
+_CLI_KEY = "oc_sk_test_0123456789abcdef"
+_OR_KEY = "sk-or-test-0123456789abcdef"
 
 
 class _Run:
@@ -242,15 +244,15 @@ def test_a_failing_link_is_only_a_line(tmp_path: Path) -> None:
     assert any("could not link" in line for line in sayed), sayed
     # the flow rode on: the auth store was still seeded
     assert json.loads(_auth_path(home).read_text(encoding="utf-8"))["opencode-go"]["key"] == (
-        _ZEN_KEY
+        _CLI_KEY
     )
 
 
 # -- the configure step -----------------------------------------------------------
 
 
-def _key_line(name: str = "LITELLM_OPENCODE_GO_API_KEY") -> str:
-    return f"{name}={_ZEN_KEY}"
+def _key_line(name: str = "OPENCODE_GO_CLI_API_KEY") -> str:
+    return f"{name}={_CLI_KEY}"
 
 
 def test_auth_json_created_0600_with_the_captured_key(tmp_path: Path) -> None:
@@ -265,7 +267,7 @@ def test_auth_json_created_0600_with_the_captured_key(tmp_path: Path) -> None:
     auth = _auth_path(home)
     assert auth.stat().st_mode & 0o777 == 0o600
     assert json.loads(auth.read_text(encoding="utf-8")) == {
-        "opencode-go": {"type": "api", "key": _ZEN_KEY}
+        "opencode-go": {"type": "api", "key": _CLI_KEY}
     }
 
 
@@ -282,23 +284,23 @@ def test_xdg_data_home_moves_the_store(tmp_path: Path) -> None:
     assert not _auth_path(home).exists()
 
 
-def test_the_workspace_name_falls_back_then_the_environment(tmp_path: Path) -> None:
-    # env-file fallback: OPENCODE_GO_API_KEY (the workspace-side name)
+def test_the_dedicated_key_resolves_from_file_then_environment(tmp_path: Path) -> None:
+    # the env-file name (claim lane territory)
     home = tmp_path / "home-a"
     _provision_codespace_opencode(
         _codespace(home),
-        _env_file(tmp_path, _key_line("OPENCODE_GO_API_KEY")),
+        _env_file(tmp_path, _key_line()),
         lambda _line: None,
         run=_Run(),
         which=_no_binary,
     )
     assert json.loads(_auth_path(home).read_text(encoding="utf-8"))["opencode-go"]["key"] == (
-        _ZEN_KEY
+        _CLI_KEY
     )
     # and with no env file at all, the (injected) process environment answers
     home_b = tmp_path / "home-b"
     _provision_codespace_opencode(
-        _codespace(home_b, LITELLM_OPENCODE_GO_API_KEY="oc_sk_from_process_env"),
+        _codespace(home_b, OPENCODE_GO_CLI_API_KEY="oc_sk_from_process_env"),
         tmp_path / "missing.env",
         lambda _line: None,
         run=_Run(),
@@ -389,7 +391,7 @@ def test_a_merge_preserves_every_other_provider(tmp_path: Path) -> None:
     )
     assert json.loads(auth.read_text(encoding="utf-8")) == {
         "openai": oauth,
-        "opencode-go": {"type": "api", "key": _ZEN_KEY},
+        "opencode-go": {"type": "api", "key": _CLI_KEY},
     }
 
 
@@ -492,7 +494,7 @@ def test_run_web_installer_threads_the_run_seam_to_the_installer(
     assert code == 0
     assert recorder.calls[0][0][0] == "bash"  # the installer, through the seam
     assert json.loads(_auth_path(home).read_text(encoding="utf-8"))["opencode-go"]["key"] == (
-        _ZEN_KEY
+        _CLI_KEY
     )
 
 
@@ -501,3 +503,69 @@ def test_the_wiring_line_follows_the_prefill_line() -> None:
     source = Path(service.__file__).read_text(encoding="utf-8")
     body = source[source.index("def run_web_installer") :]
     assert body.index("_prefill_email_from_github(") < body.index("_provision_codespace_opencode(")
+
+
+# -- dedicated keys only (operator correction, 12-18) ------------------------------
+
+
+def test_the_shared_litellm_key_is_never_seeded_and_says_so(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    sayed: list[str] = []
+    _provision_codespace_opencode(
+        _codespace(home),
+        _env_file(tmp_path, "LITELLM_OPENCODE_GO_API_KEY=oc_sk_shared\n"),
+        sayed.append,
+        run=_Run(),
+        which=_no_binary,
+    )
+    assert not _auth_path(home).exists()
+    assert any("deliberately NOT seeded" in line for line in sayed), sayed
+
+
+def test_openrouter_seeds_alone_and_together(tmp_path: Path) -> None:
+    # OpenRouter rides with Go or alone — independent doors (operator 12-18)
+    home_a = tmp_path / "home-a"
+    _provision_codespace_opencode(
+        _codespace(home_a),
+        _env_file(tmp_path, f"OPENROUTER_CLI_API_KEY={_OR_KEY}\n" + _key_line()),
+        lambda _line: None,
+        run=_Run(),
+        which=_no_binary,
+    )
+    assert json.loads(_auth_path(home_a).read_text(encoding="utf-8")) == {
+        "opencode-go": {"type": "api", "key": _CLI_KEY},
+        "openrouter": {"type": "api", "key": _OR_KEY},
+    }
+    home_b = tmp_path / "home-b"
+    _provision_codespace_opencode(
+        _codespace(home_b),
+        _env_file(tmp_path, f"OPENROUTER_CLI_API_KEY={_OR_KEY}\n"),
+        lambda _line: None,
+        run=_Run(),
+        which=_no_binary,
+    )
+    assert json.loads(_auth_path(home_b).read_text(encoding="utf-8")) == {
+        "openrouter": {"type": "api", "key": _OR_KEY}
+    }
+
+
+def test_clobber_rules_are_per_provider(tmp_path: Path) -> None:
+    # an operator-owned opencode-go entry blocks ONLY that provider; the
+    # OpenRouter key still lands in the same atomic write
+    home = tmp_path / "home"
+    auth = _auth_path(home)
+    auth.parent.mkdir(parents=True)
+    auth.write_text(json.dumps({"opencode-go": {"type": "api", "key": "mine"}}), encoding="utf-8")
+    sayed: list[str] = []
+    _provision_codespace_opencode(
+        _codespace(home),
+        _env_file(tmp_path, f"{_key_line()}\nOPENROUTER_CLI_API_KEY={_OR_KEY}\n"),
+        sayed.append,
+        run=_Run(),
+        which=_no_binary,
+    )
+    assert json.loads(auth.read_text(encoding="utf-8")) == {
+        "opencode-go": {"type": "api", "key": "mine"},
+        "openrouter": {"type": "api", "key": _OR_KEY},
+    }
+    assert any("wins" in line for line in sayed), sayed

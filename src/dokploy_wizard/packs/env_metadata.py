@@ -47,6 +47,10 @@ _SENSITIVE_ENV_KEYS = frozenset(
         "LITELLM_OPENROUTER_API_KEY",
         "LITELLM_NVIDIA_API_KEY",
         "OPENCODE_GO_API_KEY",
+        # ADR 0040 correction (12-18): dedicated opencode-CLI keys, seeded
+        # from the claim lanes; secrets like every other key on this list.
+        "OPENCODE_GO_CLI_API_KEY",
+        "OPENROUTER_CLI_API_KEY",
         # ADR 0020 rung F: the Casdoor-issued client pairs. The client ID is
         # carried through the placeholder channel too — the pair is what the
         # seed lane rotates together, and the compose text is a public

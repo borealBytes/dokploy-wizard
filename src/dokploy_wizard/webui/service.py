@@ -14,8 +14,9 @@ codespace's own ``GITHUB_TOKEN`` can name an email, the PIN/alert recipient
 prefills from it (best effort: a repo-scoped token says nothing, quietly).
 And when the boot runs inside the codespace, it self-provisions OpenCode
 (ADR 0040 addendum, 2026-12-18): the pinned CLI when no binary answers, and
-the captured Zen key merged into opencode's own auth store — best effort
-again, lines in the boot log instead of failures.
+the DEDICATED CLI keys (never the shared LiteLLM pair) merged into
+opencode's own auth store — best effort again, lines in the boot log
+instead of failures.
 
 The page mutates only the in-process plan; the env file lands on Save, and
 verbs run here, on the operator's machine, exactly where ``dokploy-wizard tui``
@@ -42,7 +43,12 @@ from dokploy_wizard.claim_gateway.cfpin import (
     probe_gate,
     publish,
 )
-from dokploy_wizard.claim_gateway.providers import ENV_OPENCODE_KEY
+from dokploy_wizard.claim_gateway.providers import (
+    ENV_OPENCODE_CLI_KEY,
+    ENV_OPENCODE_KEY,
+    ENV_OPENROUTER_CLI_KEY,
+    ENV_OPENROUTER_KEY,
+)
 from dokploy_wizard.claim_gateway.service import resolve_emails
 from dokploy_wizard.claim_gateway.vendored import tooling_notes, verify_vendor_manifest
 from dokploy_wizard.state.env import parse_env_file
@@ -146,12 +152,25 @@ OPENCODE_VERSION = "2.2.5"
 # MB; past this the boot declares failure and moves on)
 _OPENCODE_INSTALLER_TIMEOUT = 180
 _OPENCODE_LINK_TIMEOUT = 30
-# the Zen provider id verified in a real auth store (2026-12-18):
+# the provider ids verified against a real auth store (2026-12-18):
 # {"opencode-go": {"type": "api", "key": "…"}} — the naive "opencode" id is
 # the legacy spelling (our own _canonical_ai_default_provider already
 # aliases it); presence under either id counts as "the operator chose one".
 _OPENCODE_AUTH_PROVIDER = "opencode-go"
 _OPENCODE_AUTH_LEGACY = "opencode"
+# what to seed, in order: provider id, optional legacy alias, then the env
+# names tried. DEDICATED keys only (operator correction, 12-18: "a separate
+# key for both — not the one we pushed to LiteLLM"): the claim lanes store
+# OPENCODE_GO_CLI_API_KEY (pasted — OpenCode mints no personal key by API)
+# and OPENROUTER_CLI_API_KEY (minted through the same create endpoint).
+# OpenRouter rides whenever its key exists at all — with Go or alone.
+_OPENCODE_SEEDS: tuple[tuple[str, str | None, tuple[str, ...]], ...] = (
+    (_OPENCODE_AUTH_PROVIDER, _OPENCODE_AUTH_LEGACY, (ENV_OPENCODE_CLI_KEY,)),
+    ("openrouter", None, (ENV_OPENROUTER_CLI_KEY,)),
+)
+# shared keys named ONLY to say "you have the stack key but no CLI key" —
+# never seeded, so the isolation the operator asked for cannot rot silently
+_OPENCODE_SHARED_HINTS = (ENV_OPENCODE_KEY, ENV_OPENROUTER_KEY)
 
 # test seam: (argv, timeout) -> process result; production streams (never
 # captures) output so the installer's progress rides the boot log
@@ -176,19 +195,22 @@ def _opencode_auth_path(home: Path, env: Mapping[str, str]) -> Path:
     return base / "opencode" / "auth.json"
 
 
-def _codespace_opencode_key(env_file: Path | None, env: Mapping[str, str]) -> str:
-    """The wizard-captured Zen key: the env file first (the claim lane writes
-    the file, not the process env), the environment mapping second; the
-    workspace-side name rides as the fallback in both. Tolerant like
-    ``build_plan``: a missing or unparseable file simply means "no answer"."""
-    values: Mapping[str, str] = {}
-    if env_file is not None and env_file.exists():
-        try:
-            values = parse_env_file(env_file).values
-        except (StateValidationError, OSError):
-            values = {}
-    for source in (values, env):
-        for name in (ENV_OPENCODE_KEY, "OPENCODE_GO_API_KEY"):
+def _env_file_values(env_file: Path | None) -> Mapping[str, str]:
+    """Env-file answers, read like ``build_plan``: tolerant — a missing or
+    unparseable file simply means "no answer". The file is the authority
+    because the claim lanes write the file, not the process env."""
+    if env_file is None or not env_file.exists():
+        return {}
+    try:
+        return parse_env_file(env_file).values
+    except (StateValidationError, OSError):
+        return {}
+
+
+def _lookup_key(names: Sequence[str], *sources: Mapping[str, str]) -> str:
+    """First non-blank answer for any of ``names``, source by source."""
+    for source in sources:
+        for name in names:
             key = source.get(name, "").strip()
             if key:
                 return key
@@ -216,12 +238,30 @@ def _seed_opencode_auth(
     env_file: Path | None,
     say: Callable[[str], None],
 ) -> None:
-    """Merge the Zen key into opencode's own auth store, the exact shape
-    ``opencode auth login`` writes. Never clobbers an entry the operator
-    already made, never touches a store it cannot parse."""
-    key = _codespace_opencode_key(env_file, env)
-    if not key:
-        return  # no captured key: quiet skip — there is nothing to seed
+    """Merge the wizard-captured DEDICATED CLI keys into opencode's own auth
+    store, the exact shape ``opencode auth login`` writes. Never clobbers an
+    entry the operator already made, never touches a store it cannot parse,
+    and never seeds the shared LiteLLM keys (operator rule, 12-18 — the CLI
+    and the proxy revoke independently)."""
+    values = _env_file_values(env_file)
+    seeds: list[tuple[str, str]] = []
+    for provider, alias, names in _OPENCODE_SEEDS:
+        key = _lookup_key(names, values, env)
+        if key:
+            seeds.append((provider, key))
+            continue
+        shared = _lookup_key(_OPENCODE_SHARED_HINTS, values, env)
+        if shared:
+            # dedicated key absent but the stack has one: say exactly that,
+            # so the isolation rule cannot rot into a silent no-op
+            say(
+                f"opencode: no dedicated CLI key for {provider} — the shared "
+                f"stack key is deliberately NOT seeded (claim form: the "
+                f"\"separate key for the opencode CLI\" field)"
+            )
+        # no key anywhere for this provider: quiet skip
+    if not seeds:
+        return
     path = _opencode_auth_path(home, env)
     store: dict[str, object] = {}
     if path.exists():
@@ -234,23 +274,26 @@ def _seed_opencode_auth(
             say(f"opencode: {path} is not a JSON object — leaving it untouched")
             return
         store = loaded
-        held = next(
-            (name for name in (_OPENCODE_AUTH_PROVIDER, _OPENCODE_AUTH_LEGACY) if name in store),
-            None,
-        )
+    wrote: list[str] = []
+    for provider, key in seeds:
+        alias = next((a for p, a, _ in _OPENCODE_SEEDS if p == provider), None)
+        held = next((name for name in (provider, alias) if name and name in store), None)
         if held is not None:
             say(f"opencode: the auth store already carries a {held!r} entry — it wins (no rewrite)")
-            return
-    store[_OPENCODE_AUTH_PROVIDER] = {"type": "api", "key": key}
+            continue
+        store[provider] = {"type": "api", "key": key}
+        wrote.append(provider)
+    if not wrote:
+        return
     try:
         _atomic_write_json(path, store)
     except OSError as error:
         say(
             f"opencode: could not write {path} ({error.strerror or error}) "
-            "— no saved key this boot"
+            "— no saved keys this boot"
         )
         return
-    say(f"opencode: saved the Zen key to {path} (provider {_OPENCODE_AUTH_PROVIDER!r})")
+    say(f"opencode: saved CLI keys to {path} (providers: {', '.join(wrote)})")
 
 
 def _install_codespace_opencode(

@@ -396,3 +396,25 @@ installer failures (exit and raise) that still seed the key, the symlink
 lane and its one-line failure, and the wiring: the step runs inside
 `run_web_installer` behind the server bind (a page that answers beats a
 page that 502s behind a 180 s install ceiling), through the seams.
+
+### Same-day correction (operator): dedicated keys, and it's OpenCode GO
+
+Two fixes to the addendum above, landed with it still fresh: (1) the
+captured credential is the OpenCode **Go** key — provider id `opencode-go`,
+the id the store itself showed — and "Zen" was the endpoint's name, not the
+product's. (2) The CLI must not share the key the stack pushed to LiteLLM:
+revoking the CLI's access should not reach into the proxy, or vice versa.
+The seed therefore reads ONLY dedicated names: `OPENCODE_GO_CLI_API_KEY`,
+pasted into the claim form (OpenCode's console docs are explicit that **no
+API key may create personal keys**, so minting-by-API is the provider's
+door, not ours — the claim verifies the paste against the same models
+endpoint it already uses), and `OPENROUTER_CLI_API_KEY`, minted by the same
+claim form through `POST /api/v1/keys` when the operator names it (same
+provisioning requirement, and same useful failure text, as `create_new`).
+OpenRouter seeds whenever its key exists — with or without the Go key; the
+no-clobber rule is per provider, so an operator-owned `opencode-go` entry
+never blocks the OpenRouter door. When only the shared pair exists the boot
+SAYS so explicitly rather than quietly seeding it: the isolation rule cannot
+rot into a silent no-op. Both new keys join `OPERATOR_ONLY_ENV_KEYS` (the
+VPS runs LiteLLM, not the CLI — the box has no business seeing them) and
+the redaction set. The claim title moved to "OpenCode Go API key".
