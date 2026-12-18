@@ -162,8 +162,10 @@ forwarded port authenticates as the operator's GitHub login, and
 rail click to restore) make the installer tab the whole first impression.
 `.devcontainer/kiosk/` is the sibling hard-lock config (desktop-lite +
 `chromium --kiosk`; noVNC rides the same GitHub port auth). The Host gate
-learned `--allow-host` and the `{CODESPACE_NAME}-{port}.app.github.dev`
-pattern; the PIN mailbox prefills from GitHub `/user/emails` when the token
+learned `--allow-host` and the `{CODESPACE_NAME}-{port}.github.dev` pattern
+(12-17 measured: codespace ports ride the plain `github.dev` parent; the
+older `app.github.dev` shapes stay allowed for older boxes); the PIN mailbox
+prefills from GitHub `/user/emails` when the token
 has scope (repo-scoped default tokens quietly opt out). The **portable
 bundle** makes the codespace disposable: **Download bundle** packs every
 `.install*.env`, sibling `*.ssh_ed25519*` keys, and (default, one-checkbox

@@ -414,12 +414,14 @@ def test_host_gate_admits_the_codespace_preview_and_allow_hosts(tmp_path: Path) 
     try:
         client = _Client(f"http://127.0.0.1:{port}")
         for host, expected in (
+            ("calm-fork-a1b2c3-8765.github.dev", 200),  # the shape GitHub routes today
             ("calm-fork-a1b2c3-8765.app.github.dev", 200),
             ("calm-fork-a1b2c3-9999.preview.app.github.dev", 200),
             ("calm-fork-a1b2c3-8765.githubpreview.dev", 200),
             ("installer.example", 200),
             ("evil-calm-fork-a1b2c3-8765.app.github.dev", 403),
-            ("calm-fork-a1b2c3-8765.evil.example", 403),
+            ("calm-fork-a1b2c3-8765.evil.github.dev", 403),
+            ("calm-fork-a1b2c3.evil.example", 403),
             ("elsewhere.example", 403),
             ("127.0.0.1", 200),
         ):

@@ -84,7 +84,13 @@ _INTERRUPTED_NOTE = (
 
 # Host suffixes a Codespace forwards private ports under (ADR 0040); the port
 # in ``{codespace}-{port}.`` may differ from ours (Ports panel adds extras).
+# 12-17 measured: a new codespace routes ports on the PLAIN ``github.dev``
+# parent (the editor itself lives at ``{codespace}.github.dev``); the older
+# ``app.github.dev`` still answers 404-for-no-listener on the same box, so
+# every shape stays allowed. The per-process token gate is the real
+# write-door either way; this list only picks which Hosts may knock.
 _CODESPACE_DOMAINS = (
+    "github.dev",
     "app.github.dev",
     "preview.app.github.dev",
     "githubpreview.dev",

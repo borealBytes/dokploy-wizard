@@ -208,8 +208,10 @@ def run_web_installer(
             # the ADR 0040 lane: the private preview port IS the door — GitHub
             # login authenticates it, so no PIN, no tunnel, no #1752 bounce
             say(f"web installer on {server.url}")
+            # GitHub routes codespace ports on the plain github.dev parent
+            # today (measured 12-17); the legacy hosts stay for older boxes
             say(
-                f"codespace preview: https://{codespace_name}-{port}.app.github.dev/ "
+                f"codespace preview: https://{codespace_name}-{port}.github.dev/ "
                 "(your GitHub login is the gate)"
             )
             say("waiting at the install page — Ctrl-C stops the server")

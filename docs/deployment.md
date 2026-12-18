@@ -70,7 +70,8 @@ the env. The box never needs the extra — it only ever runs
 The entry lane with **no gate at all**: fork the repo, create a Codespace on
 any branch carrying `.devcontainer/`, and the web installer is already
 serving on private port 8765 — GitHub's own login authenticates the preview
-URL (`https://<codespace>-8765.app.github.dev`), so there is no PIN email
+URL (`https://<codespace>-8765.github.dev` — codespace ports ride the plain
+`github.dev` parent; older boxes use `app.github.dev`), so there is no PIN email
 and no #1752 bounce. `updateContentCommand` installs uv and syncs the
 branch's own lockfile; `postStartCommand` serves `web --port 8765 --bind
 0.0.0.0`; `onAutoForward: "openPreview"` makes the Simple Browser tab the

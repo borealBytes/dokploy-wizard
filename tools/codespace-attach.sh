@@ -21,10 +21,11 @@ done
 
 # fallback lane: if the openPreview auto-forward has not happened yet (the
 # server was still booting when the Ports panel looked), open the preview
-# ourselves — same Simple Browser tab, explicit URL
+# ourselves — same Simple Browser tab, explicit URL. GitHub routes codespace
+# ports on the plain github.dev parent (measured 2026-12-17).
 name="${CODESPACE_NAME:-}"
 if [ -n "$name" ]; then
-    url="https://${name}-8765.app.github.dev/"
+    url="https://${name}-8765.github.dev/"
     code --command simpleBrowser.show "[\"${url}\"]" 2>/dev/null \
         || code --command openPreview "[\"${url}\"]" 2>/dev/null || true
 fi

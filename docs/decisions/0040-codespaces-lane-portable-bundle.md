@@ -222,3 +222,29 @@ shape), and an export against a tree with no configs flashes "nothing to
 bundle" instead of lying. Same-day pins: `test_devcontainer.py` (both files)
 now pins image + `remoteUser: vscode` + `.venv/bin/python` + the noPassword
 option, because a config nobody imports is exactly what rots.
+
+### Second drive (same day): the branch trap and the domain that moved
+
+The corrected branch produced a working codespace — but the operator's next
+create landed on **`main`**, whose `.devcontainer` is still the two-line
+stub: no port, no server, no attach pass, README open on a default layout.
+The lane is only as real as the branch you create from (that is the ADR's
+own selling point — the branch IS the version — and its trap: the branch
+selector is one silent dropdown). No code fix; the docs and this line record
+it. If the lane graduates to the default branch, the trap closes itself.
+
+The screenshot also settled a question the first pass had guessed at: this
+codespace's editor lives at `{codespace}.github.dev`, and the forwarded-port
+probe answered `302 → github.com/codespaces/...` on
+`{codespace}-{port}.github.dev` for BOTH an unforwarded and a forwarded
+port, while the same codespace answered bare **404** on the
+`{codespace}-{port}.app.github.dev` hostname the docs still print. Codespace
+port routes moved to the plain `github.dev` parent. The Host allowlist now
+carries all five shapes (fullmatch, so a `evil-` prefix and a
+`{name}-8765.evil.github.dev` suffix both still die) — the older boxes stay
+admissible, the service banner prints the measured `.github.dev` URL, and
+the attach script's fallback navigation follows it. The per-process token
+gate remains the actual write-door under all five: the list decides who may
+knock, never who may enter, and any GitHub account can claim
+`{name}-{port}.github.dev` as its own codespace slug — Host trust was never
+the moat.

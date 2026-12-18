@@ -518,7 +518,7 @@ def test_codespace_lane_announces_the_preview_and_prefills_the_mailbox(
     )
     assert code == 0
     assert any(
-        re.search(r"codespace preview: https://calm-fork-a1b2c3-\d+\.app\.github\.dev/", line)
+        re.search(r"codespace preview: https://calm-fork-a1b2c3-\d+\.github\.dev/", line)
         for line in lines
     ), lines
     # the primary verified address lands in the plan's extras (Save writes it)
