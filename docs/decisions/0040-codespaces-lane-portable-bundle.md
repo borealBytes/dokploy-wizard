@@ -182,3 +182,43 @@ paramiko — pyzipper adds `pycryptodomex` alongside).
 - On-box (first fork drive): create codespace → preview tab answers without
   PIN; run install; pause/resume → interrupted marker; export → zip in the
   local Downloads; second codespace → import → dropdown lists the configs.
+
+## Addendum — first drive (2026-12-17): the container error, measured
+
+The first codespace from this branch landed in **"recovery mode: container
+error"**, and docker reproduced it in one line: `mcr.microsoft.com/
+devcontainers/base:ubuntu-24.04` ships **no `python3` and no `codespace`
+user** — it is a bare ubuntu with the toolkit overlay (measured: `id
+codespace` → no such user; `python3` → command not found; `git`, `curl`,
+passwordless sudo present). The `"remoteUser": "codespace"` I had inherited
+from the universal-image habit names a user that does not exist in any
+`devcontainers/*` library image (they carry `vscode`, uid 1000), and Codespaces
+does not create one for you — the container never starts. The Decision's
+"ubuntu-24.04 base (matches the target OS, ships Python 3.12)" is the wrong
+image for a control-room box anyway: the codespace never IS the target, it
+only runs the web lane, and `mcr.microsoft.com/devcontainers/python:3.12`
+(measured: Python 3.12.16 + pip 25 + `vscode` user) is the boring door that
+opens. The lane moves to that image with `"remoteUser": "vscode"`;
+the pip bootstrap is unchanged in shape (the PEP 668 flag survives — pip 25
+accepts it — but is a no-op on the python.org stack), and `postStartCommand`
+now serves `.venv/bin/python` directly instead of `uv run`, so container
+start never re-resolves the lock.
+
+Two kiosk-lane corrections came out of the same feature-README read:
+desktop-lite ships a Fluxbox desktop and **no browser at all** (its docs
+install firefox-esr by hand), so the sibling config apt-installs Chromium at
+postCreate and starts it with `--no-sandbox` (the container gives Chromium
+no user namespace); and desktop-lite's VNC password defaults to `vscode`, so
+the feature option `password: "noPassword"` is required to make the ADR's
+"GitHub's gate is the password" claim true — the VNC handshake itself is
+localhost-only inside the box.
+
+The corrected lane was then re-driven end-to-end in docker as uid 1000 with
+`CODESPACE_NAME` set: pip → uv → sync → postStart serves 8765, the page
+answers the `{codespace}-8765.app.github.dev` Host, a `evil-` prefix 403s,
+**a multipart `fetch(FormData)`-shaped POST answers 303** (the fix that had
+broken every browser click since `41a8fb4`, proven in the codespace's own
+shape), and an export against a tree with no configs flashes "nothing to
+bundle" instead of lying. Same-day pins: `test_devcontainer.py` (both files)
+now pins image + `remoteUser: vscode` + `.venv/bin/python` + the noPassword
+option, because a config nobody imports is exactly what rots.

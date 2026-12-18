@@ -2,14 +2,23 @@
   // ADR 0040 — the Codespaces lane. Fork → Codespaces → the web installer is
   // already up in a preview tab, on this branch's code, with nothing to type
   // and no PIN: the port is private, so GitHub's own login is the gate.
+  //
+  // Image and user, measured on the first drive (2026-12-17): the base
+  // ubuntu-24.04 image ships NO python3 and NO `codespace` user — a
+  // remoteUser naming a missing user is exactly how the first codespace
+  // landed in "recovery mode: container error". The python:3.12 image
+  // ships Python 3.12 + pip + the `vscode` user (passwordless sudo), so
+  // that is the remoteUser, and the lifecycle bootstraps uv from pip.
+  // updateContentCommand (not postCreate) reruns on every container
+  // rebuild from this branch's own lockfile.
   "name": "dokploy-wizard (installer)",
-  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
-  "remoteUser": "codespace",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "remoteUser": "vscode",
   "updateContentCommand": {
-    "pip": "python3 -m pip install --user --break-system-packages 'uv>=0.5'",
+    "uv": "python3 -m pip install --user --break-system-packages 'uv>=0.5'",
     "sync": "$HOME/.local/bin/uv sync --extra dev"
   },
-  "postStartCommand": "nohup $HOME/.local/bin/uv run python3 -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 &",
+  "postStartCommand": "nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 &",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765],
   "portsAttributes": {

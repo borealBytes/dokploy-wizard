@@ -2,6 +2,11 @@
 # are configuration nobody imports at test time — without this file they can
 # rot silently (a renamed script, a dropped flag) and the first fork to try
 # the lane discovers it. So the contract is asserted here instead.
+#
+# The image and user pins below are NOT opinions: the first codespace drive
+# (2026-12-17) died in "recovery mode: container error" because
+# base:ubuntu-24.04 carries no python3 and no `codespace` user (measured in
+# docker). Everything here reflects what the images actually ship.
 
 from __future__ import annotations
 
@@ -10,6 +15,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
+
+IMAGE = "mcr.microsoft.com/devcontainers/python:3.12"
 
 
 def _load(path: Path) -> dict[str, object]:
@@ -27,7 +34,10 @@ def _attach_script() -> str:
 
 def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     cfg = _load(ROOT / ".devcontainer" / "devcontainer.json")
-    assert cfg["image"] == "mcr.microsoft.com/devcontainers/base:ubuntu-24.04"
+    assert cfg["image"] == IMAGE
+    # the image ships Python 3.12 + pip + this user, and no codespace user —
+    # a remoteUser naming a missing user is the recovery-mode bug itself
+    assert cfg["remoteUser"] == "vscode"
     assert cfg["forwardPorts"] == [8765]
     ports = cfg["portsAttributes"]
     assert isinstance(ports, dict)
@@ -38,21 +48,30 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert lane["visibility"] == "private"
     assert lane["onAutoForward"] == "openPreview"
     post_start = str(cfg["postStartCommand"])
-    assert "dokploy_wizard web" in post_start
+    # serve the synced venv directly: no uv re-resolution at container start
+    assert ".venv/bin/python -m dokploy_wizard web" in post_start
     assert "--port 8765" in post_start
     assert "--bind 0.0.0.0" in post_start
     update = cfg["updateContentCommand"]
     assert isinstance(update, dict)
-    assert "uv" in json.dumps(update)
-    assert "uv sync" in str(update.get("sync"))
+    assert "python3 -m pip install --user" in str(update.get("uv"))
+    assert "uv sync --extra dev" in str(update.get("sync"))
     assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
 
 
 def test_kiosk_config_adds_the_desktop_lane() -> None:
     cfg = _load(ROOT / ".devcontainer" / "kiosk" / "devcontainer.json")
+    assert cfg["image"] == IMAGE
+    assert cfg["remoteUser"] == "vscode"
     features = cfg["features"]
     assert isinstance(features, dict)
-    assert any("desktop-lite" in name for name in features)
+    desktop = next(opts for name, opts in features.items() if "desktop-lite" in name)
+    assert isinstance(desktop, dict)
+    # desktop-lite ships no browser (feature README) — postCreate apt-installs
+    # one, and the noVNC password must be waived explicitly or the ADR's
+    # "GitHub login is the password" claim is a lie (feature default: vscode)
+    assert desktop.get("password") == "noPassword"
+    assert "chromium" in str(cfg["postCreateCommand"])
     assert cfg["forwardPorts"] == [8765, 6080]
     post_start = str(cfg["postStartCommand"])
     assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
