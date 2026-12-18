@@ -1,30 +1,19 @@
 #!/usr/bin/env bash
-# ADR 0040 clean-room pass — devcontainer.json's postAttachCommand, so it
-# runs on EVERY attach: poke around, open five terminals, and the next time
-# you open this codespace the installer link is the headline again. Hidden,
-# never locked: one activity-bar click brings any view back. code --command
-# needs VS Code >= 1.85; Codespaces always ships newer, and every call is
-# failure-tolerant so an older CLI just skips.
+# ADR 0040 attach banner — devcontainer.json's postAttachCommand, so it runs
+# on EVERY attach and its output streams into the terminal the editor shows.
 #
-# Web-editor reality, measured on the operator's browser codespaces
-# (2026-12-18): a browser has no localhost, so a CLICKED localhost:8765 link
-# is answered with a ?ew=true EDITOR window, not the app — and multi-port
-# auto-forward opens made that a storm. The lane that works: ONE port (8765)
-# on openBrowser (the attach auto-opens exactly one wizard tab, cookie-auth
-# as the operator) plus this banner printing the FORWARDED app URL, which
-# loads the wizard as a plain tab in both the web and the desktop editor.
-# The terminal panel stays open so the banner is the first thing you read.
+# Why no `code --command` calls live here (measured 12-18, correction 3):
+# every workbench command needs a CLIENT WINDOW to execute in, and when the
+# web client is still loading or sits under the trust dialog, the window
+# router ANSWERS BY SPAWNING ONE — each call became an extra ?ew=true tab
+# that never ran the command at all (the sidebar stayed open anyway). The
+# clean room is therefore declarative (settings below) and this script is
+# pure text: banners cannot open windows.
+#
+# The ports lane (same measurement): ONE port on openBrowser = exactly one
+# auto-opened wizard tab per attach; the forwarded URL printed here is the
+# manual second door, one click in either the web or the desktop editor.
 set -u
-
-# let the ports panel settle before rearranging furniture
-sleep 2
-
-for cmd in \
-    workbench.action.closeSidebar \
-    workbench.action.closeAuxiliaryBar
-do
-    code --command "$cmd" 2>/dev/null || true
-done
 
 # the forwarded URL works wherever you are; desktop users can still click
 # the localhost link the Ports panel offers

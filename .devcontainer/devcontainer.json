@@ -48,9 +48,12 @@
   "customizations": {
     "vscode": {
       "settings": {
-        // the clean-room default: nothing shouts while the installer tab holds
-        // the stage; every hidden view comes back with one rail click (the
-        // attach script re-applies the layout on every start, ADR 0040)
+        // the clean-room default, declarative: settings hide the noise on
+        // every window from the first paint. The attach script does NOT
+        // rearrange the workbench — a `code --command` on the web client
+        // spawns an extra ?ew=true window whenever the target window is not
+        // ready, and the command is lost anyway (correction 3, 12-18). The
+        // script prints the banner; the settings do the styling.
         "workbench.startupEditor": "none",
         "explorer.autoReveal": false,
         "window.commandCenter": false,

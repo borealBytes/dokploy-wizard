@@ -163,9 +163,12 @@ is `onAutoForward: "openBrowser"` — the installer opens itself as one tab
 per attach (one port carries it; the earlier storm was multi-port opens
 plus clicked `localhost` links, which a browser editor answers with
 `?ew=true` editor windows — a browser has no localhost). The
-`postAttachCommand` clean-room script
-(`tools/codespace-attach.sh`: sidebar/chat hidden on every attach, terminal
-panel kept open on purpose, printing the forwarded
+`postAttachCommand` banner script
+(`tools/codespace-attach.sh`: a pure echo — `code --command` workbench calls
+were the real `?ew=true` window spawner (each call routes into a client
+window, and an unready workbench ANSWERS BY SPAWNING ONE, correction 3);
+the clean room is declarative via `customizations.vscode.settings`, and the
+banner prints the forwarded
 `https://{CODESPACE_NAME}-8765.app.github.dev/` — one click, one wizard
 tab, in either editor) is the second door.
 The codespace also self-provisions OpenCode on boot (CLI + the DEDICATED

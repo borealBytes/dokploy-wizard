@@ -441,3 +441,22 @@ print the forwarded URL, not localhost, so the second door is one click in
 either editor. The earlier addendum's measurement stands (every auto-forward
 kind is a `window.open` in the web editor); its conclusion is superseded —
 with a single openBrowser port that is precisely the feature, not the storm.
+
+### Same-day correction 3 (operator): the `?ew=true` windows were OUR banner
+
+Correction 2 blamed multi-port opens and clicked localhost links and left the
+attach script's `code --command` clean-room calls untouched. On the next
+drive the trust dialog told the truth: clicking "Trust and continue" produced
+two `?ew=true` editor windows for the operator, six on the automation profile
+across three re-attach events — always an even multiple of the two workbench
+calls, and the commands never landed (sidebar stayed visible on every
+attempt). Mechanism: `code --command` routes into a CLIENT WINDOW, and when
+the web client is still loading or under the trust dialog the window router
+ANSWERS BY SPAWNING ONE to run the command in. A shell script that pokes the
+workbench is therefore structurally unsafe on the web editor: it multiplies
+windows exactly when the operator least wants them. The banner is now a pure
+echo (banners cannot open windows); the quiet desktop is declarative
+(`customizations.vscode.settings`, applied on first paint in every window);
+the pin bans `code --command` on executable lines of the attach script. The
+single-port `openBrowser` lane from correction 2 stands — the auto-opened
+wizard tab itself was never the problem, and never re-fires per command.

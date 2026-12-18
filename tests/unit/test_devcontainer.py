@@ -122,25 +122,25 @@ def test_kiosk_config_adds_the_desktop_lane() -> None:
     assert "for n in" in post_start and "sleep 6" not in post_start
 
 
-def test_attach_script_builds_the_clean_room_on_every_start() -> None:
+def test_attach_script_is_pure_text_the_command_lane_was_the_window_storm() -> None:
     script = _attach_script()
-    for command in (
-        "workbench.action.closeSidebar",
-        "workbench.action.closeAuxiliaryBar",
-    ):
-        assert command in script, command
-    # the panel STAYS open: the banner is the documented second door (the
-    # auto-opened tab can be closed; the link cannot rot), and closePanel
-    # there would hide the handle behind the door
-    assert "closePanel" not in script
-    # the click-lane link, and NO simpleBrowser lane (the web editor makes
-    # it a popup the blocker eats — measured 12-18 on the operator's box)
-    assert "code --command simpleBrowser" not in script  # the call, not the prose
-    # the banner prints the FORWARDED app URL: a browser editor has no
-    # localhost, so a clicked localhost link opens an ?ew editor window,
-    # not the wizard (12-18 final; the earlier pin predated that finding)
+    # regression pin for correction 3 (12-18): `code --command` on the web
+    # client routes the command into a CLIENT WINDOW, and when none is ready
+    # (first load, trust dialog) the router SPAWNS ONE — every call an extra
+    # ?ew=true tab, and the layout change never lands (sidebar stayed open
+    # through every attempt). The clean room is settings-only now. (The
+    # ban is on EXECUTABLE lines; the header comment explains the history.)
+    executable = "\n".join(
+        line for line in script.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "code --command" not in executable
+    assert "workbench.action" not in executable
+    # the banner is still the documented second door, forwarded URL and all:
+    # a browser editor has no localhost, so a clicked localhost link opens an
+    # ?ew editor window, not the wizard (12-18 final)
     assert "app.github.dev" in script
     assert "CODESPACE_NAME" in script
+    assert "Save" in script  # the write-your-own-terms promise
     # hidden, never locked: the script closes views, it never touches
     # activityBar.location or disables the workbench UI
     assert "activityBar.location" not in script

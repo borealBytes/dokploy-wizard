@@ -79,12 +79,16 @@ when the lifecycle command returns, and the port answers 502); the port is
 `onAutoForward: "openBrowser"` — the installer opens itself as exactly one
 tab per attach (ONE port carries it; the earlier `?ew=true` storm was
 multi-port opens plus clicked `localhost` links, and a browser editor has
-no localhost to open — the click lands on an editor window instead). The
-`postAttachCommand` door
-(`tools/codespace-attach.sh`): sidebar and chat fold away, the terminal
-panel stays open on purpose, and it prints the forwarded app URL
-(`https://{CODESPACE_NAME}-8765.app.github.dev/`) — one click, one wizard
-tab, in the web editor and the desktop one alike.
+no localhost to open — the click lands on an editor window instead). no `localhost` link (a browser editor has none; clicking one opens an
+`?ew=true` editor window). The
+`postAttachCommand`
+(`tools/codespace-attach.sh`) is a pure terminal banner printing the
+forwarded app URL (`https://{CODESPACE_NAME}-8765.app.github.dev/`) — one
+click, one wizard tab, in either editor. The earlier `code --command`
+clean-room calls were themselves the window spawners: each workbench
+command must route into a client window, and an unready workbench answers
+by spawning one (correction 3, 12-18). The quiet desktop is instead
+declarative (`customizations.vscode.settings`).
 The sibling
 `.devcontainer/kiosk/` config (pick it at create) adds desktop-lite +
 `chromium --kiosk` for the hard-lock crowd; its noVNC port rides the same
