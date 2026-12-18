@@ -744,6 +744,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     web_parser.add_argument("--port", type=int, default=0, help="loopback port (default: ephemeral)")
     web_parser.add_argument(
+        "--bind",
+        default="127.0.0.1",
+        help="interface to listen on; 0.0.0.0 for the GitHub Codespaces preview lane (ADR 0040)",
+    )
+    web_parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="extra Host header accepted by the rebinding gate (repeatable)",
+    )
+    web_parser.add_argument(
         "--publish",
         action="store_true",
         help="serve behind the vendored cf-pin quick tunnel (one-time PIN to the allowlisted mailbox)",
@@ -800,7 +812,8 @@ def _handle_tui(args: argparse.Namespace) -> int:
 
 
 def _handle_web(args: argparse.Namespace) -> int:
-    """ADR 0039: the browser front-end over the same plan (stdlib only)."""
+    """ADR 0039: the browser front-end over the same plan (page is stdlib-only;
+    the ADR 0040 bundle lane rides the core pyzipper dependency)."""
     from dokploy_wizard.claim_gateway import CfPinError
     from dokploy_wizard.webui import WebInstallerError, run_web_installer
     from dokploy_wizard.webui.service import preflight_problems
@@ -824,6 +837,8 @@ def _handle_web(args: argparse.Namespace) -> int:
             publish_link=args.publish,
             emails=args.email,
             tunnel_host=args.host,
+            bind=args.bind,
+            allow_hosts=tuple(args.allow_host),
         )
     except (WebInstallerError, CfPinError) as error:
         print(str(error))

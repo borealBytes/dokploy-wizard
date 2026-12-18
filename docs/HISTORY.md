@@ -144,6 +144,27 @@ sessionStorage draft, and a re-PIN that opens in a small popup, posts back,
 and replays the clicked action on the untouched page (ADR 0038/0039 same-day
 addenda; the pop-over itself grew to a ~90% screen).
 
+The same session cut the gate out of the entry lane entirely (ADR 0040):
+`.devcontainer/` turns a fork's Codespace into the installer — uv syncs the
+branch, `web --port 8765 --bind 0.0.0.0` serves it, and the **private**
+forwarded port authenticates as the operator's GitHub login, so the preview
+tab opens to a working page with no PIN email and no #1752 bounce (a kiosk
+sibling adds desktop-lite + `chromium --kiosk`, its noVNC riding the same
+platform gate). A `postAttachCommand` script re-applies the clean-room
+layout on every attach — hidden by one click, never locked. Because a
+codespace is designed to die, the durable artifact became the feature: the
+**portable bundle** — every `.install*.env`, its sibling deploy keys, and by
+default the whole state dir in one optional-AES-256 zip
+(`dokploy-wizard-bundle/1`, pyzipper, the documented carve-out from
+page-generation-stdlib), with zip-slip refusal and 0600 writes, exported and
+imported in both UIs. Lane logs and the open dialog now persist under the
+state dir, so a pause mid-run reopens to the story with a dead lane marked
+"interrupted — rerun converges" instead of amnesia. The import lane forced
+the pass's real bug into the open: the page's fetch submits are multipart,
+`do_POST` only ever ran `parse_qs`, and every browser click since the fetch
+pass had been dying at the token gate with a 403 no urlencoded test client
+could reproduce — now parsed, and regression-pinned.
+
 ## The pack graveyard
 
 - **OpenClaw, Nexa, Telly, My Farm Advisor, SurfSense** — retired in

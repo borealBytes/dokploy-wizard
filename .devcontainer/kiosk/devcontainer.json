@@ -1,0 +1,46 @@
+{
+  // ADR 0040 sibling config — the hard-lock lane for the kiosk crowd: pick
+  // "dokploy-wizard (kiosk)" at codespace create. desktop-lite brings Xvfb +
+  // noVNC (port 6080, private: GitHub login is the password) and Chromium
+  // starts in --kiosk mode on the installer, so the wizard is the whole
+  // desktop — back-space is a wall. Downloads land inside the codespace
+  // (~/Downloads, grab them via the Explorer's Download action).
+  "name": "dokploy-wizard (kiosk)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "remoteUser": "codespace",
+  "features": {
+    "ghcr.io/devcontainers/features/desktop-lite:1": {
+      "webPort": "6080"
+    }
+  },
+  "updateContentCommand": {
+    "pip": "python3 -m pip install --user --break-system-packages 'uv>=0.5'",
+    "sync": "$HOME/.local/bin/uv sync --extra dev"
+  },
+  "postStartCommand": "nohup $HOME/.local/bin/uv run python3 -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 & sleep 3; DISPLAY=:1 nohup chromium --kiosk --no-first-run --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 &",
+  "postAttachCommand": "bash tools/codespace-attach.sh",
+  "forwardPorts": [8765, 6080],
+  "portsAttributes": {
+    "8765": {
+      "label": "dokploy-wizard installer",
+      "visibility": "private",
+      "onAutoForward": "openPreview"
+    },
+    "6080": {
+      "label": "noVNC kiosk desktop",
+      "visibility": "private",
+      "onAutoForward": "openBrowser"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "workbench.startupEditor": "none",
+        "explorer.autoReveal": false,
+        "window.commandCenter": false,
+        "chat.commandCenter.enabled": false,
+        "workbench.layoutControl.enabled": false
+      }
+    }
+  }
+}

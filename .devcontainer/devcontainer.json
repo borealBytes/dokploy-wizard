@@ -1,5 +1,36 @@
 {
-  "name": "Dokploy Wizard",
-  "image": "mcr.microsoft.com/devcontainers/python:3.12",
-  "postCreateCommand": "python -m pip install --upgrade uv && uv sync --extra dev"
+  // ADR 0040 — the Codespaces lane. Fork → Codespaces → the web installer is
+  // already up in a preview tab, on this branch's code, with nothing to type
+  // and no PIN: the port is private, so GitHub's own login is the gate.
+  "name": "dokploy-wizard (installer)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "remoteUser": "codespace",
+  "updateContentCommand": {
+    "pip": "python3 -m pip install --user --break-system-packages 'uv>=0.5'",
+    "sync": "$HOME/.local/bin/uv sync --extra dev"
+  },
+  "postStartCommand": "nohup $HOME/.local/bin/uv run python3 -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 &",
+  "postAttachCommand": "bash tools/codespace-attach.sh",
+  "forwardPorts": [8765],
+  "portsAttributes": {
+    "8765": {
+      "label": "dokploy-wizard installer",
+      "visibility": "private",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        // the clean-room default: nothing shouts while the installer tab holds
+        // the stage; every hidden view comes back with one rail click (the
+        // attach script re-applies the layout on every start, ADR 0040)
+        "workbench.startupEditor": "none",
+        "explorer.autoReveal": false,
+        "window.commandCenter": false,
+        "chat.commandCenter.enabled": false,
+        "workbench.layoutControl.enabled": false
+      }
+    }
+  }
 }

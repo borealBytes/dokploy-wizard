@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -44,6 +45,15 @@ class _Client:
         except urllib.error.HTTPError as error:
             return error.code, error.read().decode()
 
+    def get_bytes(self, path: str) -> tuple[int, bytes]:
+        """Raw lane for the ADR 0040 bundle download."""
+        req = urllib.request.Request(self.base + path)
+        try:
+            with self.opener.open(req) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
     def post(self, path: str, fields: dict[str, Any]) -> tuple[int, str]:
         body = urllib.parse.urlencode(
             {k: (",".join(v) if isinstance(v, list) else v) for k, v in fields.items()}
@@ -56,10 +66,56 @@ class _Client:
             location = error.headers.get("Location", "")
             return error.code, location or error.read().decode()
 
+    def post_multipart(
+        self,
+        path: str,
+        fields: dict[str, Any],
+        files: dict[str, tuple[str, bytes, str]] | None = None,
+        host: str | None = None,
+    ) -> tuple[int, bytes]:
+        """The browser's own shape: fetch(FormData) is always multipart."""
+        boundary = "----dwTestBoundary0123456789abcdef"
+        parts: list[bytes] = []
+        for name, value in fields.items():
+            for item in value if isinstance(value, list) else [value]:
+                parts.append(
+                    (
+                        f"--{boundary}\r\n"
+                        f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                        f"{item}\r\n"
+                    ).encode()
+                )
+        for name, (filename, blob, content_type) in (files or {}).items():
+            parts.append(
+                (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{name}"; '
+                    f'filename="{filename}"\r\n'
+                    f"Content-Type: {content_type}\r\n\r\n"
+                ).encode()
+                + blob
+                + b"\r\n"
+            )
+        parts.append(f"--{boundary}--\r\n".encode())
+        req = urllib.request.Request(self.base + path, data=b"".join(parts), method="POST")
+        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+        if host:
+            req.add_header("Host", host)
+        try:
+            with self.opener.open(req) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as error:
+            location = error.headers.get("Location")
+            if location:
+                return error.code, location.encode()
+            return error.code, error.read()
+
 
 @pytest.fixture()
 def server(tmp_path: Path) -> Iterator[_App]:
     plan = InstallPlan(env_path=tmp_path / ".install.env")
+    # absolute state dir: the ADR 0040 lane store must not touch the repo cwd
+    plan.state_dir = tmp_path / "wizard-state"
     app = WebInstallerServer(plan, port=0)
     port = app.start()
     try:
@@ -436,3 +492,55 @@ def test_cli_web_check_reports_readiness(tmp_path: Path) -> None:
     assert cli.main(["web", "--check", "--env-file", str(env)]) == 0
     assert cli.main(["web", "--check", "--email", "ops@example.com"]) == 0
     assert cli.main(["web", "--check"]) == 1  # no gate address anywhere yet
+
+
+# -- ADR 0040: the Codespace lane's service shape --------------------------------
+
+
+def test_codespace_lane_announces_the_preview_and_prefills_the_mailbox(
+    tmp_path: Path,
+) -> None:
+    from dokploy_wizard.webui.service import run_web_installer
+
+    lines: list[str] = []
+    seen: list[WebInstallerServer] = []
+    code = run_web_installer(
+        env_file=tmp_path / ".install.env",
+        port=0,
+        environment={"CODESPACE_NAME": "calm-fork-a1b2c3", "GITHUB_TOKEN": "ghu_test"},
+        github_fetch=lambda token: [
+            {"email": "noreply@example.com", "verified": True, "primary": False},
+            {"email": "ops@example.com", "verified": True, "primary": True},
+        ],
+        say=lines.append,
+        wait=lambda _seconds: None,
+        on_ready=seen.append,
+    )
+    assert code == 0
+    assert any(
+        re.search(r"codespace preview: https://calm-fork-a1b2c3-\d+\.app\.github\.dev/", line)
+        for line in lines
+    ), lines
+    # the primary verified address lands in the plan's extras (Save writes it)
+    assert seen[0].plan.extra["CLAIM_GATEWAY_EMAIL"] == "ops@example.com"
+    assert seen[0].plan.extra["WIZARD_ALERT_EMAIL"] == "ops@example.com"
+
+
+def test_codespace_lane_survives_a_repo_scoped_token(tmp_path: Path) -> None:
+    from dokploy_wizard.webui.service import run_web_installer
+
+    lines: list[str] = []
+
+    def refuse(_token: str) -> list[Mapping[str, object]]:
+        raise RuntimeError("403: must have user:email scope")
+
+    code = run_web_installer(
+        env_file=tmp_path / ".install.env",
+        port=0,
+        environment={"CODESPACE_NAME": "calm-fork-a1b2c3", "GITHUB_TOKEN": "ghu_test"},
+        github_fetch=refuse,
+        say=lines.append,
+        wait=lambda _seconds: None,
+    )
+    assert code == 0  # a missing suggestion is a note, never a failure
+    assert any("no email to prefill" in line for line in lines), lines

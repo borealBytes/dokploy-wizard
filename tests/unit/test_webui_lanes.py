@@ -5,12 +5,20 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
+from dokploy_wizard.tui.plan import InstallPlan
 from dokploy_wizard.webui.render import LANE_GATEWAY
-from tests.unit.test_webui_server import _App, _page_fields, _token, server  # noqa: F401
+from tests.unit.test_webui_server import (  # noqa: F401
+    _App,
+    _Client,
+    _page_fields,
+    _token,
+    server,
+)
 
 # NOTE: `server` is the shared fixture (imported, not defined here).
 
@@ -248,3 +256,232 @@ def test_the_wizard_itself_never_answers_401(server: _App) -> None:
     assert status == 403  # not 401 — 401 is reserved for the gate's bounce
     status, _ = client.get("/no-such-path")
     assert status == 404
+
+
+# -- ADR 0040: multipart parity, the bundle routes, the Codespace Host gate,
+# and lane persistence across a paused container --------------------------------
+
+
+def _browser_fields(token: str, action: str) -> dict[str, str]:
+    """The field set a real page posts (page_epoch marker included)."""
+    return {
+        "token": token,
+        "action": action,
+        "page_epoch": "1",
+        "mode": "install",
+        "traffic_mode": "remote",
+        "snapshot_verb": "status",
+        "uninstall_mode": "retain",
+        "private_network": "headscale",
+        "row_count": "0",
+        "root_domain": "multipart.example",
+        "dokploy_admin_email": "admin@example.com",
+        "advanced": "",
+    }
+
+
+def test_multipart_post_from_the_browser_lane_reaches_the_plan(server: _App) -> None:
+    # regression pin (ADR 0040): fetch(FormData) is ALWAYS multipart, and
+    # since 41a8fb4 every browser click fell through parse_qs and died on the
+    # token gate with a 403 no urlencoded test client could reproduce
+    app, client = server
+    _, page = client.get("/")
+    status, _ = client.post_multipart("/", _browser_fields(_token(page), "collect"))
+    assert status == 303
+    assert app.plan.root_domain == "multipart.example"
+    status, _ = client.post_multipart("/", _browser_fields("wrong-token", "collect"))
+    assert status == 403
+
+
+def test_export_bundle_download_roundtrip(server: _App) -> None:
+    import io
+    import re
+
+    import pyzipper  # type: ignore[import-untyped]
+
+    from dokploy_wizard.core import bundle
+
+    app, client = server
+    (app.plan.env_path.parent / ".install-first.env").write_text(
+        "ROOT_DOMAIN=first.example\n", encoding="utf-8"
+    )
+    _, page = client.get("/")
+    status, _ = client.post_multipart(
+        "/",
+        {**_browser_fields(_token(page), "export-bundle"), "bundle_state": "true",
+         "bundle_password": "hunter2"},
+    )
+    assert status == 303
+    _, page = client.get("/")
+    assert "wizard-bundle" in page and "AES-256" in page
+    href = re.search(r'href="(/export\.zip\?token=[^"]+)"', page)
+    assert href is not None
+    status, blob = client.get_bytes(href.group(1))
+    assert status == 200
+    with pyzipper.AESZipFile(io.BytesIO(blob)) as zip_file:
+        zip_file.setpassword(b"hunter2")
+        names = set(zip_file.namelist())
+        manifest = json.loads(zip_file.read(bundle.MANIFEST_NAME))
+    assert ".install-first.env" in names
+    assert manifest["format"] == "dokploy-wizard-bundle/1"
+    wrong = href.group(1).split("?")[0] + "?token=nope"
+    status, _ = client.get_bytes(wrong)
+    assert status == 403
+
+
+def test_export_requires_something_to_bundle(server: _App) -> None:
+    app, client = server
+    del app  # fresh tmp dir: no .install*.env exists yet
+    _, page = client.get("/")
+    status, _ = client.post_multipart(
+        "/", {**_browser_fields(_token(page), "export-bundle"), "page_epoch": "1"}
+    )
+    assert status == 303
+    _, page = client.get("/")
+    assert "nothing to bundle" in page
+    status, _ = client.get(f"/export.zip?token={_token(page)}")
+    assert status == 404  # nothing in flight, and the 404 says so
+
+
+def test_import_bundle_lands_beside_the_env_and_lights_the_dropdown(
+    server: _App, tmp_path: Path
+) -> None:
+    from dokploy_wizard.core import bundle
+
+    app, client = server
+    source = tmp_path / "operator-home"
+    source.mkdir()
+    (source / ".install-imported.env").write_text(
+        "ROOT_DOMAIN=imported.example\nVPS_HOST=203.0.113.55\n", encoding="utf-8"
+    )
+    (source / ".install-imported.ssh_ed25519").write_text("KEY\n", encoding="utf-8")
+    state = source / ".dokploy-wizard-state"
+    state.mkdir()
+    (state / "image-pins.json").write_text('{"pins": {}}', encoding="utf-8")
+    blob = bundle.pack(source / ".install-imported.env", include_state=True)
+
+    _, page = client.get("/")
+    status, _ = client.post_multipart(
+        "/",
+        _browser_fields(_token(page), "import-bundle"),
+        files={"bundle_file": ("bundle.zip", blob, "application/zip")},
+    )
+    assert status == 303
+    home = app.plan.env_path.parent
+    assert (home / ".install-imported.env").is_file()
+    assert (home / ".install-imported.ssh_ed25519").is_file()
+    assert (app.plan.state_dir / "image-pins.json").is_file()
+    _, page = client.get("/")
+    assert ".install-imported.env" in page  # the dropdown lights up
+    assert "imported 3 file(s) + state" in page
+
+
+def test_import_wrong_password_answers_an_error_flash(server: _App, tmp_path: Path) -> None:
+    from dokploy_wizard.core import bundle
+
+    app, client = server
+    del app
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / ".install.env").write_text(
+        "ROOT_DOMAIN=x.example\n", encoding="utf-8"
+    )
+    blob = bundle.encrypt(
+        bundle.pack(tmp_path / "src" / ".install.env", include_state=False), "right"
+    )
+    _, page = client.get("/")
+    status, _ = client.post_multipart(
+        "/",
+        {**_browser_fields(_token(page), "import-bundle"), "bundle_password": "wrong"},
+        files={"bundle_file": ("b.zip", blob, "application/zip")},
+    )
+    assert status == 303
+    _, page = client.get("/")
+    assert "encrypted" in page and "password" in page
+
+
+def test_host_gate_admits_the_codespace_preview_and_allow_hosts(tmp_path: Path) -> None:
+    from dokploy_wizard.webui.server import WebInstallerServer
+
+    plan = InstallPlan(env_path=tmp_path / ".install.env")
+    plan.state_dir = tmp_path / "state"
+    app = WebInstallerServer(
+        plan,
+        port=0,
+        codespace_name="calm-fork-a1b2c3",
+        allow_hosts=["installer.example"],
+    )
+    port = app.start()
+    try:
+        client = _Client(f"http://127.0.0.1:{port}")
+        for host, expected in (
+            ("calm-fork-a1b2c3-8765.app.github.dev", 200),
+            ("calm-fork-a1b2c3-9999.preview.app.github.dev", 200),
+            ("calm-fork-a1b2c3-8765.githubpreview.dev", 200),
+            ("installer.example", 200),
+            ("evil-calm-fork-a1b2c3-8765.app.github.dev", 403),
+            ("calm-fork-a1b2c3-8765.evil.example", 403),
+            ("elsewhere.example", 403),
+            ("127.0.0.1", 200),
+        ):
+            status, _ = client.get("/", host=host)
+            assert status == expected, host
+    finally:
+        app.stop()
+
+
+def test_lane_story_survives_restart_and_a_dead_run_comes_back_interrupted(
+    tmp_path: Path,
+) -> None:
+    from dokploy_wizard.webui.server import WebInstallerServer
+
+    def fresh() -> WebInstallerServer:
+        plan = InstallPlan(env_path=tmp_path / ".install.env")
+        plan.state_dir = tmp_path / "wizard-state"
+        return WebInstallerServer(plan, port=0)
+
+    first = fresh()
+    port = first.start()
+    client = _Client(f"http://127.0.0.1:{port}")
+    _, page = client.get("/")
+    status, _ = client.post(
+        "/", _page_fields(_token(page), "gateway-contabo")
+    )
+    assert status == 303  # opens the overlay: gateway lane resets, logs, runs
+    assert first._lanes[LANE_GATEWAY].state == "running"
+    first.stop()  # container pause: the worker thread dies with the process
+
+    second = fresh()
+    second_port = second.start()  # start() rehydrates the story
+    second_client = _Client(f"http://127.0.0.1:{second_port}")
+    _, page = second_client.get("/")
+    assert "interrupted" in page
+    assert second._lanes[LANE_GATEWAY].state == "done"
+    assert "waiting for the pop-up form" in page  # the old story is back
+    # the open dialog restores too (view state, not a new claim)
+    assert 'data-open="true"' in page
+    snapshot = second.log_snapshot(LANE_GATEWAY, 0)
+    assert snapshot["state"] == "done"
+    second.stop()
+    lines = (tmp_path / "wizard-state" / "webui" / "lanes" / "gateway.log").read_text(
+        encoding="utf-8"
+    )
+    assert "waiting for the pop-up form" in lines
+
+
+def test_lane_store_stays_quiet_on_a_broken_disk(tmp_path: Path) -> None:
+    # a state dir that cannot be written must not take the page down
+    from dokploy_wizard.webui.server import WebInstallerServer
+
+    plan = InstallPlan(env_path=tmp_path / ".install.env")
+    plan.state_dir = tmp_path / "state"
+    (tmp_path / "state").write_text("not a directory", encoding="utf-8")
+    app = WebInstallerServer(plan, port=0)
+    port = app.start()
+    try:
+        client = _Client(f"http://127.0.0.1:{port}")
+        _, page = client.get("/")
+        status, _ = client.post("/", _page_fields(_token(page), "collect"))
+        assert status == 303  # every lane call still answers
+        assert app._store.broken
+    finally:
+        app.stop()

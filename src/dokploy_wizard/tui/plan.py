@@ -803,7 +803,7 @@ class OptionSpec:
     """One question the installer asks, with everything both UIs render."""
 
     key: str  # InstallPlan attribute, or the pseudo-key of a composite widget
-    kind: str  # text | password | check | check-mode | radio | select-profiles
+    kind: str  # text | password | check | check-mode | radio | profiles | bundle
     # | rows | packs | roster | review | action
     label: str
     choices: tuple[str, ...] = ()  # radio values / pack names, in render order
@@ -852,6 +852,16 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
                 label="Config",
                 actions=("load-profile", "new-profile"),
                 hint="profile",
+            ),
+            OptionSpec(
+                # ADR 0040: the portable bundle — configs + keys + (default)
+                # state in one optional-AES zip. A command lane, not a
+                # question: it writes no plan attribute in either UI.
+                key="bundle",
+                kind="bundle",
+                label="Portable bundle",
+                actions=("export-bundle", "import-bundle"),
+                hint="bundle",
             ),
             OptionSpec(
                 key="mode",
@@ -1194,7 +1204,11 @@ def screen_spec(name: str) -> ScreenSpec:
 # Option kinds that drive a plan attribute only through a named action or a
 # composite widget — the parity test excludes them from the collect()-writes
 # rule (``check-mode`` writes ``mode``, which the radio option already owns).
-NON_COLLECTING_KINDS: frozenset[str] = frozenset({"action", "review", "profiles"})
+# ``bundle`` is the ADR 0040 command lane: buttons act immediately, nothing
+# rides collect().
+NON_COLLECTING_KINDS: frozenset[str] = frozenset(
+    {"action", "review", "profiles", "bundle"}
+)
 
 
 def profile_candidates(env_path: Path) -> list[Path]:

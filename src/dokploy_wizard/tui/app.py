@@ -297,6 +297,18 @@ class ModeScreen(FormScreen):
         yield Select(options=options, value="__new__", id="select-profile")
         yield Button("Load selected config", id="load-profile", variant="success")
         yield self._hint_option("profile")
+        # ADR 0040 twin of the web Config section: the bundle lane acts on
+        # click (its spec kind is non-collecting), writing next to the env
+        # file in lieu of a browser download.
+        yield Label(self.option("bundle").label, classes="section")
+        yield HintInput(
+            "Bundle zip password (optional)", "bundle_password", hint_field="bundle", password=True
+        )
+        yield Checkbox("Include wizard state in the bundle", value=True, id="check-bundle_state")
+        yield HintInput("Bundle zip to import (path)", "bundle_file")
+        with Horizontal(id="bundle-actions"):
+            yield Button("Export bundle to disk", id="export-bundle", variant="success")
+            yield Button("Import bundle from path", id="import-bundle")
         update_spec = next(
             spec for spec in screen_spec("mode").options if spec.kind == "check-mode"
         )
@@ -329,6 +341,60 @@ class ModeScreen(FormScreen):
     def _toggle_advanced(self, event: Checkbox.Changed) -> None:
         del event
         self._set_adv_visible(self.checked("advanced"))
+
+    # -- portable bundle lane (ADR 0040): acts on click, writes no plan state -----
+
+    @on(Button.Pressed, "#export-bundle")
+    def _export_bundle(self) -> None:
+        from dokploy_wizard.core import bundle
+
+        password = self.text("bundle_password")
+        try:
+            blob = bundle.pack(
+                self.plan.env_path,
+                include_state=self.checked("bundle_state"),
+                state_dir=self.plan.state_dir,
+            )
+            if password:
+                blob = bundle.encrypt(blob, password)
+        except bundle.BundleError as error:
+            self.notify(str(error), severity="error")
+            return
+        name = bundle.bundle_filename(self.plan.env_path, encrypted=bool(password))
+        path = self.plan.env_path.parent / name
+        try:
+            path.write_bytes(blob)
+            path.chmod(0o600)
+        except OSError as error:
+            self.notify(f"could not write {path}: {error}", severity="error")
+            return
+        self.query_one("#input-bundle_password", Input).value = ""
+        self.notify(f"bundle written: {path} ({len(blob):,} bytes)")
+
+    @on(Button.Pressed, "#import-bundle")
+    def _import_bundle(self) -> None:
+        from dokploy_wizard.core import bundle
+
+        raw = self.text("bundle_file")
+        if not raw:
+            self.notify("type the path of the bundle zip first", severity="error")
+            return
+        path = Path(raw).expanduser()
+        if not path.is_file():
+            self.notify(f"no bundle zip at {path}", severity="error")
+            return
+        try:
+            result = bundle.unpack(
+                path.read_bytes(),
+                dest_dir=self.plan.env_path.parent,
+                password=self.text("bundle_password"),
+                state_dir=self.plan.state_dir,
+            )
+        except bundle.BundleError as error:
+            self.notify(str(error), severity="error")
+            return
+        self.notify(f"{result.receipt()} — pick the loaded config from the dropdown")
+        self.app.switch_screen(ModeScreen(self.plan))
 
     @on(Button.Pressed, "#load-profile")
     def _load_profile(self) -> None:
@@ -1579,7 +1645,8 @@ class WizardApp(App[None]):
     .field-label { text-style: bold; }
     .field-hint { color: $text-muted; height: auto; }
     #fields { height: auto; }
-    #actions { align-horizontal: right; padding: 1 0; }
+    #actions { align-horizontal: right; padding: 1 0; height: auto; }
+    #bundle-actions { height: auto; padding: 0 0 1 0; }
     #tailnet-rows { height: auto; }
     #tailnet-add { height: auto; }
     .adv { height: auto; }

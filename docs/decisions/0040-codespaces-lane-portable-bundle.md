@@ -1,0 +1,184 @@
+# ADR 0040 — Codespaces lane: port-forward entry + the portable bundle
+
+- Status: Accepted (2026-12-17)
+- Implements: the operator ask "make this fork→Codespaces→install, and let me
+  carry my configs/keys/state out and back in"
+- Supersedes nothing; extends ADR 0039 (web twin) and reuses ADR 0038 (the
+  gateway stays available inside the codespace, orthogonal to this lane)
+
+## Context
+
+The published installer rides an anonymous quick tunnel with an email+PIN
+gate (ADR 0038/0039), and that gate keeps biting: upstream
+`cloudflare/cloudflared#1752` expires the PIN session seconds after login,
+so an operator who answers "I'm not doing that again" deserves an entry lane
+with **no gate at all**. GitHub Codespaces provides one for free:
+
+- every forwarded port is **private by default — GitHub's own login session
+  is the authenticator** (docs: "Security in GitHub Codespaces");
+- `devcontainer.json` is read from the branch you create from, so a fork's
+  branch controls the container build and the wizard version together;
+- `updateContentCommand`/`postStartCommand` run per create/start, so
+  "install deps from this branch and start the web installer" is a config
+  file, not new product code.
+
+Facts measured while grounding (2026-12-17):
+
+- The preview hostname is `https://{CODESPACE_NAME}-{PORT}.{domain}` with
+  the domain in `app.github.dev` / `preview.app.github.dev` /
+  `githubpreview.dev` / `preview.github.dev` (docs example uses port 4000 —
+  no ≥10000 floor, so port 8765 is forwardable). A **private** port answered
+  from a REST client needs `X-Github-Token` (docs, "Using curl…"); a browser
+  with the GitHub session just works.
+- The web server already took a bind host (`WebInstallerServer(host=...)`)
+  but the CLI never exposed it, and the Host gate knew only loopback plus
+  the tunnel host — a preview Host would have 403'd.
+- `WebInstallerServer.do_POST` parsed every body with `parse_qs`. The
+  page's own recovery lane (ADR 0039 12-17 pass) posts `fetch(FormData)`,
+  which is **always multipart** — so every real browser click had been
+  dying at the token gate with a 403 since `41a8fb4`, invisible to the
+  urlencoded test clients. The bundle's import upload forces a real
+  multipart parse anyway; landing it fixes the regression.
+- Run lanes live only in process memory: a codespace pause (idle timeout)
+  kills the worker thread AND the log. Rerun is convergence-first (ADR 0007),
+  so the pause is safe — but the page came back to amnesia, which reads as
+  "did my run even happen?".
+- stdlib `zipfile` cannot *write* an encrypted zip; `cryptography` rides the
+  tree via paramiko but writing ZipCrypto/AES-256 zips by hand re-implements
+  a format. `pyzipper` (0.4.0 measured: `WZ_AES` = AES-256, wrong password →
+  `RuntimeError("Bad password…")`, missing password → "requires a password")
+  is one small dep with `pycryptodomex` behind it and keeps the zip a zip:
+  `unzip -l`, 7-Zip, Keka see a real archive. Caveat recorded for the docs:
+  Windows Explorer opens password zips via legacy ZipCrypto only — the
+  encrypted lane needs a cipher-capable unzipper (or the wizard itself).
+- The pre-existing `.devcontainer/devcontainer.json` was a two-line stub
+  (python:3.12 image, `postCreateCommand: uv sync --extra dev`) that nothing
+  ever referenced; this ADR replaces it rather than adding a third shape.
+
+## Decision
+
+**Entry = the port-forwarded preview tab, private port 8765, no PIN.**
+`.devcontainer/devcontainer.json` (replacing the stub): ubuntu-24.04 base
+(matches the target OS, ships Python 3.12), `updateContentCommand` installs
+uv via pip (`--break-system-packages`, PEP 668) and runs
+`uv sync --extra dev` from **the branch being created**, `postStartCommand`
+launches `dokploy-wizard web --env-file .install.env --port 8765 --bind
+0.0.0.0`, `forwardPorts: [8765]` with
+`portsAttributes: {visibility: "private", onAutoForward: "openPreview"}` —
+the Simple Browser tab IS the installer on every start. A sibling
+`.devcontainer/kiosk/devcontainer.json` adds the `desktop-lite` feature +
+`chromium --kiosk` for the hard-lock crowd; noVNC rides GitHub port auth
+(the answer to "noVNC with no password": GitHub's gate is the password).
+The web lane's `[claim]` extra stays optional here too — the bundle reuse
+path keeps claims silent anyway.
+
+**Clean room on EVERY attach.** `postAttachCommand: tools/codespace-attach.sh`
+closes the sidebar, the panel, and the auxiliary bar via `code --command`
+(VS Code ≥1.85; every call failure-tolerant), then re-shows the preview via
+`simpleBrowser.show` as the auto-forward fallback. postAttach (not postStart)
+is the load-bearing choice: poke around for a week, and every reopen is the
+same single-tab installer. Hidden, never locked — activity-bar rail clicks
+restore any view, and the settings keep the chrome quiet
+(`workbench.startupEditor: none`, `explorer.autoReveal: false`, command/
+layout centers off).
+
+**Host gate grows two doors.** `web --allow-host HOST` (repeatable) and an
+allowlist pattern derived from `CODESPACE_NAME`:
+`{codespace}-<digits>.{app.github.dev|preview.app.github.dev|githubpreview.dev|preview.github.dev}`
+— fullmatch, so a `evil-` prefix dies. The per-process token gate stays
+regardless (defense in depth: the codespace token gate is per-viewport in
+`gh cs` shared sessions). Loopback still answers with no Host ceremony, and
+`--publish` keeps working unchanged (GitHub prefill below can fill the
+PIN mailbox from the operator's GitHub account when the token has scope).
+
+**The bundle (core/bundle.py): configs + keys + state, one zip.**
+Format `dokploy-wizard-bundle/1`: `manifest.json` (version, created, file
+list, includes-state flag) + every `.install*.env` beside the env path +
+their sibling `*.ssh_ed25519*` keys + (default; one checkbox opts out) the
+whole state dir. `pack`/`encrypt`/`unpack` are pure bytes-in/bytes-out:
+the web route and the TUI command share them. Rules: import **refuses
+absolute paths and traversal** (zip-slip) — a hostile entry is a named
+refusal, not a write outside the sandbox; only the allowlist shapes are
+written, unknown entries are skipped and reported; every file lands 0600
+via tmp+rename; >64 MB is refused on both sides. Password optional; when
+set, the members are re-written into an AES-256 (WinZip AE-1) archive —
+wrong or missing password names the remedy. Unencrypted export says so on
+the flash ("unencrypted — add a password?") because the zip carries keys.
+
+**Web: `export-bundle` / `import-bundle` in the Config section** (spec kind
+`bundle`, in NON_COLLECTING_KINDS — a command lane, not a question, so the
+parity test forces the TUI twin in the same commit). Export builds the zip
+in memory and answers with a `GET /export.zip?token=…` attachment anchor
+(the handler is quiet, so the token never rides a transcript); import rides
+the now-real **multipart** parse (the same fix that repairs every
+fetch-submitted click since `41a8fb4`). The TUI twin writes the zip beside
+the env file (0600) and imports by typed path.
+
+**Resume honesty: lane persistence.** The state dir gains
+`webui/lanes/<lane>.log` (redacted at the boundary, append-on-log, truncated
+when a lane resets) + `webui/lanes.json` (lane states, rc, open overlay).
+On start the page rehydrates: a lane persisted as `running` renders done
+with an explicit `_INTERRUPTED_NOTE` ("the installer process restarted
+(container paused?)… click Run again; reruns converge"), and the open claim
+dialog comes back. The page now genuinely "looks like it did when you were
+there before" — minus anything that could not survive a pause, which it
+says instead of hiding. A state dir that cannot be written disables the
+store quietly (the page must never depend on it).
+
+**GitHub email prefill (small, best-effort).** When `CODESPACE_NAME` +
+`GITHUB_TOKEN` exist, the service calls `GET /user/emails` once and, if the
+plan holds no `CLAIM_GATEWAY_EMAIL`/`WIZARD_ALERT_EMAIL`, prefills both from
+the primary verified address (rides `plan.extra`, lands on Save). The
+codespace default token is repo-scoped and 403s — that prints one quiet note
+and the operator types the address; publishing from a codespace stays fully
+manual-capable.
+
+**Carve-out, documented:** `webui/` was "stdlib only" (ADR 0039). Bundle
+crypto needs `pyzipper`, so the rule narrows honestly: **page generation
+stays stdlib** (`render.py`/`form.py` unchanged in their deps); the server
+may reach `core/bundle.py`. pyzipper joins the CORE deps (the box wheel
+never runs the web lane, but the wheel already ships pycryptodome via
+paramiko — pyzipper adds `pycryptodomex` alongside).
+
+## Consequences
+
+- The Codespaces lane is the recommended way to *try* the wizard: fork →
+  Codespace → the installer tab is already open, and the PIN gate only
+  re-enters if you deliberately `--publish` from inside.
+- Auto-sleep mid-run is expected, not feared: the interrupted marker names
+  it and rerun converges; the docs say raise the idle timeout for a cold
+  install (the 10–20 min image pulls dominate anyway).
+- The bundle becomes the operator's backup habit ("export before you
+  sleep"), and the same zip round-trips into the TUI on any machine — the
+  feature outlives the codespace lane.
+- Quick caveats recorded: private ports authenticate as the *creator*
+  (org-shared codespaces can share `org` visibility instead); a forwarded
+  port from a desktop VS Code also appears on `127.0.0.1`; the kiosk's
+  downloads land inside the codespace (`~/Downloads`, Explorer Download
+  action). Parked lane C (CDP screencast rendered by our own page) stays a
+  `docs/plans/0040-codespaces-lane.md` idea, not code.
+- Multipart parity is now a test-pinned contract:
+  `test_multipart_post_from_the_browser_lane_reaches_the_plan` is the
+  regression pin the whole 403 saga deserved.
+
+## Verification (what proves it landed)
+
+- `tests/unit/test_bundle.py` — allowlist exact, state opt-out, AES round
+  trip (right/wrong/missing password), zip-slip + absolute refusals, format
+  refusal, skip receipts, header-safe filename.
+- `test_webui_lanes.py` — browser-shaped multipart reaches the plan
+  (303, not the 403 bug); export → anchor → `GET /export.zip` round trip
+  with token 403 and no-export 404; import lands files + lights the dropdown
+  (receipt asserted in the page); wrong-password import flashes; Host gate
+  matrix (four preview domains, prefix-evil 403, allow-host, loopback);
+  pause/restart: gateway-lane story rehydrates, `running` comes back
+  interrupted, overlay restored, broken state dir stays quiet.
+- `test_devcontainer.py` — image/ports/visibility/openPreview/flags pinned,
+  attach script carries the three close commands + fallback, CLI parses
+  `--bind`/`--allow-host`.
+- `test_webui_parity.py` — the bundle branch renders every control, the
+  TUI twin's widget ids exist, the spec kind is NON_COLLECTING (writes no
+  plan attribute in either UI).
+- On-box (first fork drive): create codespace → preview tab answers without
+  PIN; run install; pause/resume → interrupted marker; export → zip in the
+  local Downloads; second codespace → import → dropdown lists the configs.

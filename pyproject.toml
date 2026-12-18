@@ -14,6 +14,9 @@ dependencies = [
   # transitive; now a first-party use.
   "bcrypt>=4.0",
   "paramiko>=3.0",
+  # ADR 0040: the portable bundle writes real password-protected zips
+  # (AES-256) so any unzip tool can open the operator's config package.
+  "pyzipper>=0.3",
   # fresh_vps_validation_harness answers the remote helper's password prompt.
   "pexpect>=4.9",
 ]

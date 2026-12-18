@@ -60,6 +60,8 @@ class PageState:
     profiles: Sequence[str] = ()  # discovered .install*.env file names
     current_profile: str = ""  # selected option (the env file's name)
     overlay: str = ""  # gateway slug the dialog should show open
+    export_url: str = ""  # set once a bundle export is in flight (ADR 0040)
+    export_note: str = ""  # the download label (name, size, cipher)
 
 
 _CSS = """
@@ -120,6 +122,17 @@ dialog { border: 1px solid #2a313c; border-radius: 10px; background: #10141a; co
 dialog::backdrop { background: rgba(4, 6, 10, .72); }
 dialog iframe { border: 0; width: 100%; height: calc(100% - 52px); background: #fff; }
 dialog .bar { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
+/* the portable bundle lane (ADR 0040): password + state toggle + export on
+   one row, file picker + import on the next, the download anchor after */
+.bundle { margin-top: 14px; border-top: 1px solid #2a313c; padding-top: 2px; }
+.bundle h3 { margin: 10px 0 2px; }
+.bundle-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.bundle-row input[type=password], .bundle-row input[type=file] { flex: 1 1 240px; }
+.bundle-row button { margin: 0; }
+.bundle-row label { margin: 0; font-weight: 400; }
+a.button-link { display: inline-block; margin-top: 10px; padding: 8px 14px;
+  border: 1px solid #238636; border-radius: 6px; background: #12261a;
+  color: #7ee2a1; text-decoration: none; font-weight: 600; }
 """
 
 # no SSE: quick tunnels buffer responses (ADR 0038), so the page polls the
@@ -206,6 +219,7 @@ function applyDraft() {
   for (const el of form.elements) {
     const name = el.name;
     if (!name || name === "token" || el.type === "submit") continue;
+    if (el.type === "file") continue;  // a bounced upload cannot restash itself
     if (el.type === "checkbox" || el.type === "radio") {
       el.checked = wanted.get(name) === (el.value || "true");
     } else if (wanted.has(name)) {
@@ -460,6 +474,38 @@ def _profiles_html(state: PageState) -> str:
     )
 
 
+def _bundle_html(state: PageState) -> str:
+    """The ADR 0040 bundle lane, rendered inside the Config section.
+
+    Export answers with a download anchor (the zip is a GET away, token
+    riding the query); import is a file box — the browser ships it
+    multipart, which is the shape do_POST now actually parses.
+    """
+    spec = screen_spec("mode").option("bundle")
+    anchor = ""
+    if state.export_url:
+        anchor = (
+            f'<a class="button-link" href="{_esc(state.export_url)}">'
+            f"Save {_esc(state.export_note)}</a>"
+        )
+    return (
+        '<div class="bundle">'
+        f"<h3>{_esc(spec.label)}</h3>"
+        '<div class="bundle-row">'
+        '<input type="password" name="bundle_password" autocomplete="off"'
+        ' placeholder="zip password (optional)">'
+        '<label class="checks-inline"><input type="checkbox" name="bundle_state"'
+        ' value="true" checked> include wizard state</label>'
+        '<button class="success" name="action" value="export-bundle">Download bundle…</button>'
+        "</div>"
+        '<div class="bundle-row">'
+        '<input type="file" name="bundle_file" accept=".zip,application/zip">'
+        '<button name="action" value="import-bundle">Upload &amp; import…</button>'
+        "</div>"
+        f"{anchor}{_hint_html(spec)}</div>"
+    )
+
+
 def _simple_field(plan: InstallPlan, spec: OptionSpec) -> str:
     if spec.kind == "profiles":
         return ""  # rendered by the profiles lane above the sections
@@ -683,6 +729,7 @@ def render_page(
     # profiles lane: top of the page, first section, before any question
     parts.append('<section id="screen-profiles"><h2>Config</h2>')
     parts.append(_profiles_html(state))
+    parts.append(_bundle_html(state))
     parts.append("</section>")
     for screen in SCREEN_SPECS:
         parts.append(f'<section id="screen-{_esc(screen.name)}">')
@@ -692,8 +739,8 @@ def render_page(
                 parts.append(_simple_field(plan, spec))
             elif spec.kind == "action":
                 parts.append(_action_html(spec))
-            elif spec.kind == "profiles":
-                continue  # rendered at the top (the select + load/new lane)
+            elif spec.kind in ("profiles", "bundle"):
+                continue  # rendered at the top (the select lane and the bundle row)
             elif spec.kind == "rows":
                 parts.append(_network_fields(plan, spec))
             elif spec.kind == "packs":

@@ -5,13 +5,18 @@ so a refresh never reposts a verb (first submit wins, like the claim hub). Long
 lanes — Run, status, device pairing, tailnet claim — execute on worker threads
 feeding log lanes the page polls through ``GET /api/log``; no SSE, because
 quick tunnels buffer responses (measured, ADR 0038). The verbs themselves run
-through the same engine entry points the TUI's Run screen uses
-(``remote.main`` / ``run_install_flow``): the web is a front-end, never a
-second implementation.
+here, on the operator's machine, through the same engine entry points the TUI's
+Run screen uses (``remote.main`` / ``run_install_flow``): the web is a
+front-end, never a second implementation.
 
 Loopback-bound, single operator: every POST must carry the process token
-(CSRF-shaped), and the Host header must name loopback or the published tunnel
-(DNS-rebinding guard while a quick URL sits in an inbox).
+(CSRF-shaped), and the Host header must name loopback, the published tunnel,
+an ``--allow-host`` name, or this Codespace's preview pattern (the ADR 0040
+DNS-rebinding guard while a quick URL sits in an inbox). The 12-17 pass adds
+the bundle lane (``core/bundle.py`` — the one pyzipper carve-out to the
+page-generation-stdlib rule) and lane persistence: log lines and the open
+overlay survive a paused container, and a lane that died mid-run comes back
+as "interrupted — rerun converges", not as amnesia.
 """
 
 from __future__ import annotations
@@ -19,17 +24,21 @@ from __future__ import annotations
 import contextlib
 import html
 import json
+import re
 import secrets
 import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from email import message_from_bytes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from dokploy_wizard.claim_gateway.gateway_writeback import apply_outcome_to_plan
 from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome
 from dokploy_wizard.claim_gateway.service import OVERLAY_PROVIDERS, build_flows
+from dokploy_wizard.core import bundle
 from dokploy_wizard.networking.cf_bootstrap import (
     CfBootstrapError,
     CfCli,
@@ -63,20 +72,106 @@ _STATUS_MODES = frozenset({"install", "proof", "modify"})
 GATEWAY_SLUGS: tuple[str, ...] = OVERLAY_PROVIDERS
 
 _MAX_BODY_BYTES = 1_000_000
+# a bundle upload rides the same POST lane: the pack cap is the honest limit
+_MAX_IMPORT_BYTES = bundle.MAX_BUNDLE_BYTES + 64_000
+
+# rehydrate reads at most this many tail lines per lane (the story, not the tape)
+_LANE_PERSIST_CAP = 4000
+_INTERRUPTED_NOTE = (
+    "— interrupted: the installer process restarted (container paused?). "
+    "Your answers and files survived — click Run again; reruns converge."
+)
+
+# Host suffixes a Codespace forwards private ports under (ADR 0040); the port
+# in ``{codespace}-{port}.`` may differ from ours (Ports panel adds extras).
+_CODESPACE_DOMAINS = (
+    "app.github.dev",
+    "preview.app.github.dev",
+    "githubpreview.dev",
+    "preview.github.dev",
+)
+
+
+class _LaneStore:
+    """Log-lane persistence under ``<state dir>/webui/lanes`` (ADR 0040).
+
+    Lines append as they are logged (already redacted at the boundary), lane
+    states ride ``lanes.json``. Any OSError disables the store quietly — a
+    read-only state dir must never take the page down.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._lock = threading.Lock()
+        self.broken = False
+
+    def append(self, name: str, line: str) -> None:
+        if self.broken:
+            return
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            with self._lock, (self.root / f"{name}.log").open("a", encoding="utf-8") as sink:
+                sink.write(line + "\n")
+        except OSError:
+            self.broken = True
+
+    def save_index(self, payload: Mapping[str, Any]) -> None:
+        if self.broken:
+            return
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            tmp = self.root / "lanes.json.tmp"
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(self.root / "lanes.json")
+        except OSError:
+            self.broken = True
+
+    def load_index(self) -> dict[str, Any]:
+        try:
+            loaded = json.loads((self.root / "lanes.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    def truncate(self, name: str) -> None:
+        """A lane's fresh run starts its persisted story from zero too."""
+        if self.broken:
+            return
+        try:
+            (self.root / f"{name}.log").unlink(missing_ok=True)
+        except OSError:
+            self.broken = True
+
+    def read_lines(self, name: str) -> list[str]:
+        try:
+            text = (self.root / f"{name}.log").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        return text.splitlines()[-_LANE_PERSIST_CAP:]
 
 
 class _Lane:
     """One worker lane's state: lines, lifecycle, exit code (lock-guarded)."""
 
-    def __init__(self, label: str) -> None:
+    def __init__(
+        self,
+        label: str,
+        on_log: Callable[[str], None] | None = None,
+        on_reset: Callable[[], None] | None = None,
+    ) -> None:
         self.label = label
         self.state = "idle"
         self.lines: list[str] = []
         self.rc: int | None = None
+        self._on_log = on_log
+        self._on_reset = on_reset
 
     def log(self, line: str) -> None:
         for part in str(line).splitlines() or [""]:
             self.lines.append(part)
+            if self._on_log is not None:
+                self._on_log(part)
 
     def view(self, *, redact: bool = True) -> LaneView:
         lines = tuple(
@@ -88,6 +183,8 @@ class _Lane:
         self.state = "running"
         self.lines = []
         self.rc = None
+        if self._on_reset is not None:
+            self._on_reset()
 
 
 class _LaneWriter:
@@ -124,16 +221,30 @@ class _LaneWriter:
 class WebInstallerServer:
     """Serves the installer page for one plan; owns the worker lanes."""
 
-    def __init__(self, plan: InstallPlan, *, host: str = "127.0.0.1", port: int = 0) -> None:
+    def __init__(
+        self,
+        plan: InstallPlan,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        allow_hosts: Sequence[str] = (),
+        codespace_name: str = "",
+    ) -> None:
         self.plan = plan
         self.token = secrets.token_urlsafe(24)
         self._lock = threading.RLock()
         self._flash: tuple[str, str] | None = None
+        self._store = _LaneStore(Path(plan.state_dir) / "webui" / "lanes")
         self._lanes = {
-            LANE_RUN: _Lane("run"),
-            LANE_PAIR: _Lane("device pairing"),
-            LANE_CLAIM: _Lane("tailnet claim"),
-            LANE_GATEWAY: _Lane("claim form"),
+            name: _Lane(
+                label, on_log=self._lane_sink(name), on_reset=self._lane_reset(name)
+            )
+            for name, label in (
+                (LANE_RUN, "run"),
+                (LANE_PAIR, "device pairing"),
+                (LANE_CLAIM, "tailnet claim"),
+                (LANE_GATEWAY, "claim form"),
+            )
         }
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -146,10 +257,36 @@ class WebInstallerServer:
         # not pay provider construction costs (ADR 0038 registrations)
         self._hub: ClaimHub | None = None
         self._overlay = ""  # gateway slug the dialog shows open (view state)
+        # ADR 0040: the portable bundle buffer (filename, zip bytes, label)
+        self._export: tuple[str, bytes, str] | None = None
+        self._allow_hosts = frozenset(
+            h.strip().lower() for h in allow_hosts if h.strip()
+        )
+        self._codespace_re: re.Pattern[str] | None = None
+        if codespace_name.strip():
+            domains = "|".join(re.escape(d) for d in _CODESPACE_DOMAINS)
+            self._codespace_re = re.compile(
+                rf"{re.escape(codespace_name.strip())}-\d+\.(?:{domains})"
+            )
 
     # -- lifecycle -------------------------------------------------------------
 
+    def _lane_sink(self, name: str) -> Callable[[str], None]:
+        """Redacted append-through for one lane (secrets stay out of the file)."""
+
+        def write(line: str) -> None:
+            self._store.append(name, redact_text(line))
+
+        return write
+
+    def _lane_reset(self, name: str) -> Callable[[], None]:
+        def clear() -> None:
+            self._store.truncate(name)
+
+        return clear
+
     def start(self) -> int:
+        self.rehydrate_lanes()
         server = ThreadingHTTPServer((self._bind_host, self._bind_port), _make_handler(self))
         server.daemon_threads = True
         self._server = server
@@ -159,6 +296,37 @@ class WebInstallerServer:
         if self.on_origin is not None:
             self.on_origin(port)
         return port
+
+    def rehydrate_lanes(self) -> None:
+        """Come back to the story, not the blank page (ADR 0040).
+
+        A paused container kills the worker threads; the persisted tail says
+        which lane was mid-run. That lane renders as done with an explicit
+        interrupted marker — convergence-first rerun makes the second click
+        cheap, and an honest verdict beats a silent reset.
+        """
+        index = self._store.load_index()
+        lanes = index.get("lanes")
+        if not isinstance(lanes, dict):
+            return
+        overlay = index.get("overlay")
+        if isinstance(overlay, str) and overlay in GATEWAY_SLUGS:
+            self._overlay = overlay
+        with self._lock:
+            for name, lane in self._lanes.items():
+                meta = lanes.get(name)
+                if not isinstance(meta, dict):
+                    continue
+                state = str(meta.get("state") or "")
+                if state not in ("running", "done"):
+                    continue
+                lane.lines = self._store.read_lines(name)
+                lane.state = "done"
+                rc = meta.get("rc")
+                lane.rc = rc if isinstance(rc, int) else None
+                if state == "running":
+                    lane.log(_INTERRUPTED_NOTE)  # the marker rides the file too
+                    lane.rc = None
 
     def stop(self) -> None:
         if self._server is not None:
@@ -177,7 +345,21 @@ class WebInstallerServer:
 
     @property
     def url(self) -> str:
-        return f"http://{self._bind_host}:{self.port}/"
+        shown = self._bind_host
+        if shown in ("0.0.0.0", "::", "::0", ""):
+            shown = "127.0.0.1"  # a wildcard bind still answers on loopback
+        return f"http://{shown}:{self.port}/"
+
+    def host_allowed(self, header: str) -> bool:
+        """The DNS-rebinding gate: loopback, the tunnel, --allow-host names,
+        and this Codespace's own preview pattern (ADR 0040)."""
+        header = header.lower()
+        allowed = {"127.0.0.1", "localhost", "::1", *self._allow_hosts}
+        if self.public_host:
+            allowed.add(self.public_host.lower())
+        if header in allowed:
+            return True
+        return self._codespace_re is not None and self._codespace_re.fullmatch(header) is not None
 
     # -- request surface ---------------------------------------------------------
 
@@ -187,6 +369,8 @@ class WebInstallerServer:
             flash, self._flash = self._flash, None
             lanes = {name: lane.view() for name, lane in self._lanes.items()}
             profiles = [path.name for path in profile_candidates(self.plan.env_path)]
+            export_url = f"/export.zip?token={self.token}" if self._export else ""
+            export_note = self._export[2] if self._export else ""
             return render_page(
                 self.plan,
                 PageState(
@@ -196,6 +380,8 @@ class WebInstallerServer:
                     profiles=profiles,
                     current_profile=self.plan.env_path.name,
                     overlay=self._overlay,
+                    export_url=export_url,
+                    export_note=export_note,
                 ),
             )
 
@@ -215,21 +401,47 @@ class WebInstallerServer:
         with self._lock:
             self._flash = (kind, message)
 
-    def handle_post(self, form: Mapping[str, Sequence[str]]) -> tuple[int, str]:
+    def handle_post(
+        self,
+        form: Mapping[str, Sequence[str]],
+        files: Mapping[str, tuple[str, bytes]] | None = None,
+    ) -> tuple[int, str]:
         """Returns (status, message). 303 everywhere keeps refresh safe."""
         with self._lock:
             if (form.get("token") or [""]) != [self.token]:
                 return 403, "stale page: reload and try again (the token changed)"
             action = webui_form.apply_form(self.plan, form)
-            flash = self._dispatch(action, form)
+            flash = self._dispatch(action, form, files or {})
             if flash is not None:
                 self._flash = flash
+            self._persist_index()
             return 303, "/"
+
+    def export_payload(self) -> tuple[str, bytes] | None:
+        with self._lock:
+            if self._export is None:
+                return None
+            return self._export[0], self._export[1]
+
+    def _persist_index(self) -> None:
+        """Lane states + open overlay ride lanes.json (lock held by callers)."""
+        self._store.save_index(
+            {
+                "overlay": self._overlay,
+                "lanes": {
+                    name: {"state": lane.state, "rc": lane.rc}
+                    for name, lane in self._lanes.items()
+                },
+            }
+        )
 
     # -- action dispatch (runs under the state lock) --------------------------------
 
     def _dispatch(
-        self, action: str, form: Mapping[str, Sequence[str]]
+        self,
+        action: str,
+        form: Mapping[str, Sequence[str]],
+        files: Mapping[str, tuple[str, bytes]],
     ) -> tuple[str, str] | None:
         if action == "save":
             return self._save()
@@ -249,6 +461,10 @@ class WebInstallerServer:
             return self._load_profile(form)
         if action == "new-profile":
             return self._new_profile()
+        if action == "export-bundle":
+            return self._export_bundle(form)
+        if action == "import-bundle":
+            return self._import_bundle(form, files)
         self._overlay = ""  # any plain pass closes the pop-up state
         if action.startswith("gateway-"):
             return self._open_overlay(action.removeprefix("gateway-"))
@@ -296,6 +512,48 @@ class WebInstallerServer:
         return ("ok", "started a new config — fresh defaults, install verb; nothing "
                       "on disk was touched")
 
+    # -- portable bundle lane (ADR 0040) ------------------------------------------
+
+    def _export_bundle(self, form: Mapping[str, Sequence[str]]) -> tuple[str, str]:
+        password = (form.get("bundle_password") or [""])[0]
+        # the checkbox posts only when ticked; a hand-built body (no page
+        # marker) keeps the include-state default — the bundle's whole point
+        page_ruled = "page_epoch" not in form
+        include_state = bool(form.get("bundle_state")) or page_ruled
+        try:
+            blob = bundle.pack(
+                self.plan.env_path, include_state=include_state, state_dir=self.plan.state_dir
+            )
+            if password:
+                blob = bundle.encrypt(blob, password)
+        except bundle.BundleError as error:
+            return ("error", str(error))
+        name = bundle.bundle_filename(self.plan.env_path, encrypted=bool(password))
+        cipher = " · AES-256" if password else " · unencrypted — add a password?"
+        note = f"{name} — {len(blob):,} bytes{cipher}"
+        self._export = (name, blob, note)
+        return ("ok", f"bundle ready ({note}) — use the download link in the Config section")
+
+    def _import_bundle(
+        self, form: Mapping[str, Sequence[str]], files: Mapping[str, tuple[str, bytes]]
+    ) -> tuple[str, str]:
+        upload = files.get("bundle_file")
+        if upload is None or not upload[1]:
+            return ("error", "choose the bundle .zip in the file box first")
+        try:
+            result = bundle.unpack(
+                upload[1],
+                dest_dir=self.plan.env_path.parent,
+                password=(form.get("bundle_password") or [""])[0],
+                state_dir=self.plan.state_dir,
+            )
+        except bundle.BundleError as error:
+            return ("error", redact_text(str(error)))
+        return (
+            "ok",
+            f"{result.receipt()} — pick a loaded config in the dropdown to adopt it",
+        )
+
     # -- in-page claim gateway (ADR 0038 flows on the ADR 0039 origin) -----------------
 
     def _ensure_hub(self) -> ClaimHub:
@@ -341,6 +599,7 @@ class WebInstallerServer:
             if not outcome.ok:
                 lane.log(f"{slug}: refused — {outcome.error}")
                 lane.rc, lane.state = 1, "done"
+                self._persist_index()
                 self._flash = (
                     "error",
                     f"{slug} claim was refused — the log lane says why",
@@ -349,6 +608,7 @@ class WebInstallerServer:
             for line in apply_outcome_to_plan(self.plan, outcome):
                 lane.log(f"{slug}: {line}")
             lane.rc, lane.state = 0, "done"
+            self._persist_index()
             self._flash = (
                 "ok",
                 f"{slug} claim landed. Close the pop-up — the fields above hold "
@@ -441,6 +701,7 @@ class WebInstallerServer:
         with self._lock:
             lane.rc = rc
             lane.state = "done"
+            self._persist_index()
 
     def _begin_run(self) -> None:
         lane = self._lanes[LANE_RUN]
@@ -513,6 +774,7 @@ class WebInstallerServer:
         with self._lock:
             lane.rc = rc
             lane.state = "done"
+            self._persist_index()
 
     def _inspect_argv(self) -> list[str]:
         plan = self.plan
@@ -768,6 +1030,38 @@ def _plain_page(message: str) -> bytes:
     ).encode("utf-8")
 
 
+def _split_multipart(
+    content_type: str, raw: bytes
+) -> tuple[dict[str, list[str]], dict[str, tuple[str, bytes]]]:
+    """Browser-shaped form parse (ADR 0040): fetch(FormData) is ALWAYS multipart.
+
+    The stdlib email module speaks MIME as well as it speaks headers; feeding
+    it the request's Content-Type as a synthesized message is the documented
+    binary-safe recipe. Text parts become form fields; parts with a real
+    filename become uploads. (Until this existed the page's own fetch submits
+    — multipart since 41a8fb4 — fell through parse_qs and died on the token
+    gate: a 403 that no urlencoded test client could ever reproduce.)
+    """
+    header = b"Content-Type: " + content_type.encode("utf-8", "replace") + b"\r\n\r\n"
+    message = message_from_bytes(header + raw)
+    fields: dict[str, list[str]] = {}
+    files: dict[str, tuple[str, bytes]] = {}
+    for part in message.walk():
+        if part.get_content_maintype() == "multipart":
+            continue
+        name = part.get_param("name", header="content-disposition")
+        if not isinstance(name, str) or not name:
+            continue
+        raw_payload = part.get_payload(decode=True)
+        payload = raw_payload if isinstance(raw_payload, bytes) else b""
+        filename = part.get_filename()
+        if isinstance(filename, str) and filename:
+            files[name] = (filename, payload)
+        else:
+            fields.setdefault(name, []).append(payload.decode("utf-8", "replace"))
+    return fields, files
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "dokploy-wizard-web/1"
 
@@ -792,10 +1086,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _host_allowed(self) -> bool:
         header = (self.headers.get("Host") or "").rsplit(":", 1)[0]
-        allowed = {"127.0.0.1", "localhost", "::1"}
-        if self._app.public_host:
-            allowed.add(self._app.public_host)
-        return header in allowed
+        return self._app.host_allowed(header)
 
     # -- routes
     def do_GET(self) -> None:  # noqa: N802
@@ -807,8 +1098,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(
                 403,
                 _plain_page(
-                    "wrong Host header — this installer answers loopback or the "
-                    "published tunnel only"
+                    "wrong Host header — this installer answers loopback, the "
+                    "published tunnel, or an allowed Codespace host only"
                 ),
             )
             return
@@ -830,36 +1121,74 @@ class _Handler(BaseHTTPRequestHandler):
             # session; harmless when there is no gate (ADR 0038 addendum)
             self._send(200, b'{"ok": true}', "application/json")
             return
+        if parsed.path == "/export.zip":
+            self._send_export(parse_qs(parsed.query))
+            return
         if parsed.path == "/gateway" or parsed.path.startswith("/gateway/"):
             code, body = self._app.gateway_http("GET", parsed.path, None)
             self._send(code, body)
             return
         self._send(404, _plain_page("not found"))
 
+    def _send_export(self, query: Mapping[str, list[str]]) -> None:
+        """The bundle download (ADR 0040): token-gated, attachment-shaped.
+
+        log_message stays suppressed, so the token in the query never lands
+        in any transcript. The buffer lives until the next export: a dead
+        link says so instead of serving a stale zip with a fresh name.
+        """
+        if (query.get("token") or [""]) != [self._app.token]:
+            self._send(403, _plain_page("stale page: reload and export again"))
+            return
+        payload = self._app.export_payload()
+        if payload is None:
+            self._send(404, _plain_page("no export in flight — click Download bundle again"))
+            return
+        name, blob = payload
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Content-Length", str(len(blob)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(blob)
+
     def do_POST(self) -> None:  # noqa: N802
         if not self._host_allowed():
             self._send(
                 403,
                 _plain_page(
-                    "wrong Host header — this installer answers loopback or the "
-                    "published tunnel only"
+                    "wrong Host header — this installer answers loopback, the "
+                    "published tunnel, or an allowed Codespace host only"
                 ),
             )
             return
         length = int(self.headers.get("Content-Length") or "0")
-        if length > _MAX_BODY_BYTES:
+        content_type = self.headers.get("Content-Type") or ""
+        limit = (
+            _MAX_IMPORT_BYTES
+            if content_type.startswith("multipart/form-data")
+            else _MAX_BODY_BYTES
+        )
+        if length > limit:
             self._send(413, _plain_page("form body too large"))
             return
-        raw = self.rfile.read(length).decode("utf-8", "replace")
+        raw = self.rfile.read(length)
         if self.path.split("?", 1)[0].startswith("/gateway"):
             # the pop-up's own POST lane: same Host gate as above, hub answers
             # HTML directly (no token: it is the hub's first-submit-wins rule,
             # and no 303: the iframe must show the receipt, not the page)
-            code, body = self._app.gateway_http("POST", self.path, raw)
+            code, body = self._app.gateway_http("POST", self.path, raw.decode("utf-8", "replace"))
             self._send(code, body)
             return
-        form = parse_qs(raw, keep_blank_values=True)
-        status, location = self._app.handle_post(form)
+        if content_type.startswith("multipart/form-data"):
+            # the real page posts this shape (fetch + FormData): fields and
+            # uploads, parsed binary-safe
+            form, files = _split_multipart(content_type, raw)
+        else:
+            form = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
+            files = {}
+        status, location = self._app.handle_post(form, files)
         if status == 303:
             self.send_response(303)
             self.send_header("Location", location)

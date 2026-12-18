@@ -19,6 +19,7 @@ from dokploy_wizard.tui.plan import (
     InstallPlan,
     TailnetRow,
     profile_candidates,
+    screen_spec,
 )
 from dokploy_wizard.webui.render import PageState, render_page
 
@@ -180,6 +181,13 @@ def test_every_option_renders_a_control_with_the_spec_name() -> None:
             elif option.kind == "profiles":
                 assert 'name="profile"' in page, spec.name
                 assert 'value="load-profile"' in page and 'value="new-profile"' in page
+            elif option.kind == "bundle":
+                # ADR 0040: password + include-state box + file box + two verbs
+                assert 'name="bundle_password"' in page, spec.name
+                assert 'name="bundle_state"' in page, spec.name
+                assert 'type="file" name="bundle_file"' in page, spec.name
+                for action in option.actions:
+                    assert f'value="{action}"' in page, f"{spec.name}/{option.key}/{action}"
             elif option.kind == "action":
                 for action in option.actions:
                     assert f'value="{action}"' in page, f"{spec.name}/{option.key}/{action}"
@@ -241,6 +249,29 @@ def test_the_join_row_owns_a_claim_button_in_both_uis() -> None:
     assert 'value="claim-1"' in page
     assert 'value="claim-0"' not in page
     assert 'id=f"tailnet-{index}-claim"' in _APP_SOURCE  # the TUI twin
+
+
+def test_the_bundle_lane_has_a_tui_twin_and_writes_no_plan_state() -> None:
+    # ADR 0040: the command lane exists once, in the spec, and both
+    # front-ends carry it — the TUI as widgets + click handlers (its
+    # collect() writes nothing: the AST scan proves that via the spec's
+    # NON_COLLECTING membership), the web as the Config section's file row.
+    option = screen_spec("mode").option("bundle")
+    assert option.kind in NON_COLLECTING_KINDS
+    assert option.actions == ("export-bundle", "import-bundle")
+    assert option.hint in {"bundle"}
+    for token in (
+        '"bundle_password"',        # HintInput id (input-bundle_password)
+        '"check-bundle_state"',     # the include-state checkbox
+        '"export-bundle"',          # Button ids
+        '"import-bundle"',
+    ):
+        assert token in _APP_SOURCE, token
+    # and the shared hint ships with the spec on both sides
+    from dokploy_wizard.tui.hints import HINTS
+
+    assert "zip" in HINTS["bundle"]
+    assert "bundle_password" in _page()
 
 
 def test_web_row_names_match_tui_widget_ids() -> None:

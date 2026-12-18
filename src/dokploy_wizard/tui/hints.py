@@ -21,6 +21,10 @@ HINTS: dict[str, str] = {
     "profile": "previous configs are the .install*.env files beside the current one "
     "— choose one to load it (the pass switches to Update), or start a new config. "
     "Nothing here rewrites a file until Save.",
+    "bundle": "one zip with the .install*.env configs, the deploy keys beside them, "
+    "and by default the wizard state — the artifact that survives a Codespace. A "
+    "password writes a real AES-256 zip (7-Zip/Keka read it; Explorer does not); "
+    "an upload lands beside the env file and lights the config dropdown.",
     "mode_update": "ticked = the box already runs this stack, converge changed "
     "answers (the engine's modify verb — unchanged boxes answer noop in seconds); "
     "unticked = fresh install, which the engine refuses on a box that already "

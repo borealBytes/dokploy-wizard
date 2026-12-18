@@ -154,6 +154,30 @@ while the tab is open and raises a "re-pass the PIN" bar when the session dies.
 The claim pop-over dialog is ~90% of the viewport. `--host` named mode is the
 durable lane when that matters.
 
+The Codespaces lane (ADR 0040) skips the gate entirely: `.devcontainer/devcontainer.json`
+syncs the branch and serves `web --port 8765 --bind 0.0.0.0`, the **private**
+forwarded port authenticates as the operator's GitHub login, and
+`onAutoForward: "openPreview"` + the `postAttachCommand` clean-room script
+(`tools/codespace-attach.sh`: sidebar/panel/chat hidden on every attach, one
+rail click to restore) make the installer tab the whole first impression.
+`.devcontainer/kiosk/` is the sibling hard-lock config (desktop-lite +
+`chromium --kiosk`; noVNC rides the same GitHub port auth). The Host gate
+learned `--allow-host` and the `{CODESPACE_NAME}-{port}.app.github.dev`
+pattern; the PIN mailbox prefills from GitHub `/user/emails` when the token
+has scope (repo-scoped default tokens quietly opt out). The **portable
+bundle** makes the codespace disposable: **Download bundle** packs every
+`.install*.env`, sibling `*.ssh_ed25519*` keys, and (default, one-checkbox
+opt-out) the state dir into one zip — optionally a real AES-256 archive
+(`core/bundle.py`, format `dokploy-wizard-bundle/1`: traversal refusal, 0600
+writes, 64 MB cap; the pyzipper dep is the documented carve-out from
+page-generation-stdlib) — served from token-gated `GET /export.zip`;
+**Upload & import** is multipart (the browser's own `fetch(FormData)` shape
+— the parser that finally fixed the since-`41a8fb4` token-gate 403 on every
+real click). Lane logs + the open overlay persist under `<state dir>/webui/lanes/`:
+a paused container reopens to its own story, with a dead run rendered
+"interrupted — rerun converges" instead of amnesia. The TUI carries the twin
+buttons (export writes beside the env file; import takes a typed path).
+
 ### Upgrade (drift check / gated LiteLLM pin bump)
 
 ```bash

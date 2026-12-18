@@ -6,6 +6,13 @@ one-time-PIN gate, the quick-tunnel caveats — pointed at the installer page
 instead of the claim hub, so the same operator story works from any browser:
 open the link, pass the PIN from the allowlisted mailbox, install.
 
+ADR 0040 adds the Codespaces lane: ``--bind 0.0.0.0`` plus the preview-Host
+allowlist derived from ``CODESPACE_NAME`` make the port-forwarded private
+preview URL (``https://{codespace}-{port}.app.github.dev``) a first-class
+entry — GitHub login is the gate there, so no PIN and no tunnel. When the
+codespace's own ``GITHUB_TOKEN`` can name an email, the PIN/alert recipient
+prefills from it (best effort: a repo-scoped token says nothing, quietly).
+
 The page mutates only the in-process plan; the env file lands on Save, and
 verbs run here, on the operator's machine, exactly where ``dokploy-wizard tui``
 would have run them.
@@ -14,9 +21,12 @@ would have run them.
 from __future__ import annotations
 
 import contextlib
+import json
+import os
 import signal
 import threading
-from collections.abc import Callable, Sequence
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from dokploy_wizard.claim_gateway.cfpin import (
@@ -61,6 +71,56 @@ def _flush_print(text: str) -> None:
     print(text, flush=True)  # the link banner must reach the terminal before the wait
 
 
+def github_account_emails(token: str) -> list[Mapping[str, object]]:
+    """``GET /user/emails`` — the prefill source (raises on any refusal).
+
+    A codespace's default GITHUB_TOKEN is repo-scoped and 403s here; the
+    caller treats that as "no suggestion", never as an error worth a trace.
+    """
+    request = urllib.request.Request(  # noqa: S310 - fixed https host
+        "https://api.github.com/user/emails",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "dokploy-wizard",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+        payload = json.load(response)
+    if not isinstance(payload, list):
+        raise ValueError("unexpected /user/emails shape")
+    return [item for item in payload if isinstance(item, dict)]
+
+
+def _prefill_email_from_github(
+    plan: InstallPlan,
+    env: Mapping[str, str],
+    say: Callable[[str], None],
+    *,
+    fetch: Callable[[str], list[Mapping[str, object]]] = github_account_emails,
+) -> None:
+    """Suggest the PIN/alert mailbox when the codespace can name it (ADR 0040)."""
+    token = env.get("GITHUB_TOKEN", "")
+    if not (env.get("CODESPACE_NAME") and token):
+        return
+    if plan.extra.get("CLAIM_GATEWAY_EMAIL") or plan.extra.get("WIZARD_ALERT_EMAIL"):
+        return  # a configured mailbox beats a suggestion
+    try:
+        rows = fetch(token)
+    except Exception:  # noqa: BLE001 - a missing suggestion is never fatal
+        say("note: GitHub gave this codespace no email to prefill (token scope) — "
+            "type the PIN recipient if you publish")
+        return
+    verified = [row for row in rows if row.get("verified")]
+    pick = next((row for row in verified if row.get("primary")), verified[0] if verified else None)
+    email = str(pick.get("email", "")) if pick else ""
+    if not email:
+        return
+    plan.extra.setdefault("CLAIM_GATEWAY_EMAIL", email)
+    plan.extra.setdefault("WIZARD_ALERT_EMAIL", email)
+    say(f"prefilled the PIN/alert mailbox from GitHub: {email}")
+
+
 def run_web_installer(
     *,
     env_file: Path | None,
@@ -68,20 +128,37 @@ def run_web_installer(
     publish_link: bool = False,
     emails: Sequence[str] = (),
     tunnel_host: str | None = None,
+    bind: str = "127.0.0.1",
+    allow_hosts: Sequence[str] = (),
+    environment: Mapping[str, str] | None = None,  # test seam for CODESPACE_* env
+    github_fetch: Callable[[str], list[Mapping[str, object]]] = github_account_emails,
     publish_fn: Callable[..., PublishedTunnel] = publish,
     probe_fn: Callable[[str], bool | None] = probe_gate,
     say: Callable[[str], None] = _flush_print,
     wait: Callable[[float], None] | None = None,  # test seam for the keep-alive wait
     on_ready: Callable[[WebInstallerServer], None] | None = None,  # test seam
 ) -> int:
+    env = os.environ if environment is None else environment
     plan = build_plan(env_file)
-    server = WebInstallerServer(plan, port=port)
+    _prefill_email_from_github(plan, env, say, fetch=github_fetch)
+    codespace_name = env.get("CODESPACE_NAME", "")
+    server = WebInstallerServer(
+        plan,
+        host=bind,
+        port=port,
+        allow_hosts=allow_hosts,
+        codespace_name=codespace_name,
+    )
     resolved_emails: tuple[str, ...] = ()
     if publish_link:
         problems = list(verify_vendor_manifest())
         if problems:
             raise WebInstallerError("; ".join(problems))
         values = dict(parse_env_file(env_file).values) if env_file and env_file.exists() else {}
+        for key in ("CLAIM_GATEWAY_EMAIL", "WIZARD_ALERT_EMAIL"):
+            # a codespace GitHub prefill counts as an answer for the gate
+            if not values.get(key) and plan.extra.get(key):
+                values[key] = plan.extra[key]
         resolved_emails = resolve_emails(emails, values)
         if not resolved_emails:
             raise WebInstallerError(
@@ -127,6 +204,15 @@ def run_web_installer(
                 )
             say("the link dies with this process; quick-tunnel URLs change on every republish")
             say("waiting at the install page — Ctrl-C stops the tunnel …")
+        elif codespace_name:
+            # the ADR 0040 lane: the private preview port IS the door — GitHub
+            # login authenticates it, so no PIN, no tunnel, no #1752 bounce
+            say(f"web installer on {server.url}")
+            say(
+                f"codespace preview: https://{codespace_name}-{port}.app.github.dev/ "
+                "(your GitHub login is the gate)"
+            )
+            say("waiting at the install page — Ctrl-C stops the server")
         else:
             say(f"web installer on {server.url}")
             say("Ctrl-C stops the server; the env file is written on Save only")
