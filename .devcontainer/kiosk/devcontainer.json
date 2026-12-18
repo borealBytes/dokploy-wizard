@@ -33,9 +33,9 @@
   "forwardPorts": [8765, 6080],
   "portsAttributes": {
     "8765": {
-      // silent here too: the kiosk desktop already shows the app on its
-      // own screen; an auto-opened browser tab on every attach is storm
-      // fuel (measured 12-18 in the web editor).
+      // silent here: the kiosk desktop already shows the app on its own
+      // screen, so an auto-opened editor tab would only duplicate it on
+      // every attach (the web editor opens forwards as new tabs).
       "label": "dokploy-wizard installer",
       "visibility": "private",
       "onAutoForward": "silent"

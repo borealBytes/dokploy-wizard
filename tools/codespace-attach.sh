@@ -7,13 +7,13 @@
 # failure-tolerant so an older CLI just skips.
 #
 # Web-editor reality, measured on the operator's browser codespaces
-# (2026-12-18): every auto-forward kind is a window.open there — LibreWolf
-# ate the first, and allowing popups delivered a STORM of ?ew=true editor
-# windows across re-attaches. So portsAttributes is "silent" and this script
-# is the door. The terminal panel therefore STAYS OPEN (sidebar and chat
-# fold away): the linkified localhost URL below is the one click that opens
-# exactly one wizard tab — a click is a user gesture, so no popup blocker
-# ever touches it, and nothing re-fires on reload.
+# (2026-12-18): a browser has no localhost, so a CLICKED localhost:8765 link
+# is answered with a ?ew=true EDITOR window, not the app — and multi-port
+# auto-forward opens made that a storm. The lane that works: ONE port (8765)
+# on openBrowser (the attach auto-opens exactly one wizard tab, cookie-auth
+# as the operator) plus this banner printing the FORWARDED app URL, which
+# loads the wizard as a plain tab in both the web and the desktop editor.
+# The terminal panel stays open so the banner is the first thing you read.
 set -u
 
 # let the ports panel settle before rearranging furniture
@@ -26,10 +26,15 @@ do
     code --command "$cmd" 2>/dev/null || true
 done
 
+# the forwarded URL works wherever you are; desktop users can still click
+# the localhost link the Ports panel offers
+installer_url="https://${CODESPACE_NAME:-codespace}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/"
+
 echo ""
 echo "┌─ dokploy-wizard ──────────────────────────────────────────────────┐"
-echo "│ the installer lives below this terminal — click it once:          │"
-echo "│   http://localhost:8765/                                          │"
+echo "│ the installer tab opened itself on attach — if it is ever gone,   │"
+echo "│ open this instead (one click, one tab, either editor):            │"
+echo "│   ${installer_url}"
 echo "│ (GitHub signs the door with your codespace login; the wizard      │"
 echo "│  writes your .install.env only when you press Save)               │"
 echo "└────────────────────────────────────────────────────────────────────┘"

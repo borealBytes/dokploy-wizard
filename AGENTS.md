@@ -159,14 +159,15 @@ syncs the branch and serves `web --port 8765 --bind 0.0.0.0` (postStart's
 daemon is `setsid`-detached — `nohup` alone eats the lifecycle runner's
 process-group kill and the port answers 502), the **private**
 forwarded port authenticates as the operator's GitHub login, and the port
-is `onAutoForward: "silent"` (in the web editor every auto-forward kind is
-a `window.open`; the operator measured a `?ew=true` window storm across
-re-attaches) + the
+is `onAutoForward: "openBrowser"` — the installer opens itself as one tab
+per attach (one port carries it; the earlier storm was multi-port opens
+plus clicked `localhost` links, which a browser editor answers with
+`?ew=true` editor windows — a browser has no localhost). The
 `postAttachCommand` clean-room script
 (`tools/codespace-attach.sh`: sidebar/chat hidden on every attach, terminal
-panel kept open on purpose, printing the click-lane linkified
-`http://localhost:8765/` — one click opens exactly one wizard tab)
-make the installer the whole first impression.
+panel kept open on purpose, printing the forwarded
+`https://{CODESPACE_NAME}-8765.app.github.dev/` — one click, one wizard
+tab, in either editor) is the second door.
 The codespace also self-provisions OpenCode on boot (CLI + the DEDICATED
 CLI keys, ADR 0040 addendum 2026-12-18): the pinned installer runs once when
 no binary answers (same pin as the Coder workspace template,

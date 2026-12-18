@@ -29,21 +29,20 @@
   // (up to 120 s) instead of sleeping flat: a first boot self-provisions
   // OpenCode (ADR 0040 addendum) BEFORE binding the port, and a flat sleep
   // would print "installer probe: 000" on exactly the boots that worked.
-  "postStartCommand": "setsid nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & code=000; for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do sleep 5; code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ || true); [ \"$code\" != 000 ] && break; done; echo \"installer probe: $code\"; echo 'installer: http://localhost:8765/'",
+  "postStartCommand": "setsid nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & code=000; for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do sleep 5; code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ || true); [ \"$code\" != 000 ] && break; done; echo \"installer probe: $code\"; echo \"installer: https://${CODESPACE_NAME}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/\"",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765],
   "portsAttributes": {
     "8765": {
-      // silent, NOT openBrowser/openPreview: in the WEB editor both
-      // auto-forward kinds are implemented as window.open, and every attach
-      // (trust dialog, reload, re-window) spits ANOTHER ?ew=true editor
-      // window or app tab — the operator measured the storm 12-18. The door
-      // is the linkified terminal link the attach script prints: one click,
-      // one tab, no blocker, no storm. The Ports panel icon stays for
-      // people who prefer it.
+      // openBrowser, and EXACTLY one port carries it: in the web editor the
+      // forwarded URL opens as one browser tab per attach (measured 12-18 —
+      // the tab IS the wizard, GitHub login is the key). The earlier storm
+      // was multi-port auto-open plus clicked localhost links, which a
+      // browser editor answers with ?ew=true editor windows — the banner
+      // link now prints the app URL, so both doors are one clean tab.
       "label": "dokploy-wizard installer",
       "visibility": "private",
-      "onAutoForward": "silent"
+      "onAutoForward": "openBrowser"
     }
   },
   "customizations": {

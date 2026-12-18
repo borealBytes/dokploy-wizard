@@ -418,3 +418,26 @@ SAYS so explicitly rather than quietly seeding it: the isolation rule cannot
 rot into a silent no-op. Both new keys join `OPERATOR_ONLY_ENV_KEYS` (the
 VPS runs LiteLLM, not the CLI — the box has no business seeing them) and
 the redaction set. The claim title moved to "OpenCode Go API key".
+
+### Same-day correction 2 (operator): the installer must open ITSELF — one
+### auto-open port, and the banner link is the forwarded URL, not localhost
+
+The clean-attach pass over-corrected. The operator's actual goal is a zero-click
+first experience: attach → the installer is already open, as a tab. Measured
+root of the confusion: in the **web** editor a browser has no localhost, so a
+clicked `http://localhost:8765/` terminal link opens an `?ew=true` **editor
+window**, never the app — which is what looked like a window storm on the
+operator's screen (this box's port was already `silent`; every extra tab was a
+link click). The forwarded app URL (`{name}-8765.app.github.dev`, cookie-auth
+as the operator, already allowed by the Host gate) loads the wizard directly —
+verified from the operator's logged-in profile on the reference box, tab title
+`dokploy-wizard — web installer`, one tab, no redirects.
+
+Final lane: 8765 returns to `onAutoForward: "openBrowser"` and is the ONLY
+port carrying it, so each attach opens exactly one wizard tab (the kiosk
+sibling keeps 8765 `silent` — its screen already shows the app — with noVNC
+still the one openBrowser door); the attach banner and the postStart echo
+print the forwarded URL, not localhost, so the second door is one click in
+either editor. The earlier addendum's measurement stands (every auto-forward
+kind is a `window.open` in the web editor); its conclusion is superseded —
+with a single openBrowser port that is precisely the feature, not the storm.

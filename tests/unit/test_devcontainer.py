@@ -50,12 +50,12 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     lane = ports["8765"]
     assert isinstance(lane, dict)
     # the security story: GitHub login is the gate (private port). The door
-    # is NOT an auto-forward: in the web editor every autoForward kind is a
-    # window.open, and the operator measured a ?ew=true window storm across
-    # re-attaches (12-18). "silent" forwards quietly; the attach script's
-    # linkified terminal link is the one-click door.
+    # IS an auto-forward, and exactly one port carries it: the web editor
+    # opens the forwarded URL as one browser tab per attach (12-18 final —
+    # the earlier storm was multi-port opens plus clicked localhost links,
+    # which a browser editor answers with ?ew=true editor windows).
     assert lane["visibility"] == "private"
-    assert lane["onAutoForward"] == "silent"
+    assert lane["onAutoForward"] == "openBrowser"
     post_start = str(cfg["postStartCommand"])
     # setsid: nohup alone dies with the lifecycle runner's process group
     # (measured 12-18 — GitHub's proxy answered 502 with the boot banner fine)
@@ -66,13 +66,18 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert "--bind 0.0.0.0" in post_start
     # the boot self-probe writes its verdict into the creation log
     assert "installer probe:" in post_start
+    # and the boot banner echoes the FORWARDED app URL, not a localhost a
+    # browser editor cannot open
+    assert "GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN" in post_start
     # ADR 0040 addendum (2026-12-18): the probe WAITS, it does not flat-sleep
     # — a first boot self-provisions OpenCode before binding the port, and
     # "sleep 3; curl" printed a false 000 on exactly the healthy boots
     assert "for n in" in post_start and "sleep 3" not in post_start
-    # the click-lane: Codespaces linkifies terminal localhost URLs, and a
-    # click is a user gesture no popup blocker can eat
-    assert "http://localhost:8765/" in post_start
+    # the click-lane: the boot banner echoes the FORWARDED app URL — a
+    # browser editor has no localhost, and a forwarded URL click opens the
+    # app itself (measured 12-18; the old localhost echo opened an ?ew editor
+    # window instead)
+    assert "https://${CODESPACE_NAME}-8765." in post_start
     update = cfg["updateContentCommand"]
     # one boring string: compound maps are spec-legal but earn nothing, and
     # the Codespaces validator's moods are not worth testing
@@ -124,14 +129,18 @@ def test_attach_script_builds_the_clean_room_on_every_start() -> None:
         "workbench.action.closeAuxiliaryBar",
     ):
         assert command in script, command
-    # the panel STAYS open: with auto-forward silent it carries the only
-    # door, and a closePanel there would hide the handle behind the door
+    # the panel STAYS open: the banner is the documented second door (the
+    # auto-opened tab can be closed; the link cannot rot), and closePanel
+    # there would hide the handle behind the door
     assert "closePanel" not in script
     # the click-lane link, and NO simpleBrowser lane (the web editor makes
     # it a popup the blocker eats — measured 12-18 on the operator's box)
-    assert "localhost:8765" in script
     assert "code --command simpleBrowser" not in script  # the call, not the prose
-    assert "CODESPACE_NAME" not in script  # the URL needs no name anymore
+    # the banner prints the FORWARDED app URL: a browser editor has no
+    # localhost, so a clicked localhost link opens an ?ew editor window,
+    # not the wizard (12-18 final; the earlier pin predated that finding)
+    assert "app.github.dev" in script
+    assert "CODESPACE_NAME" in script
     # hidden, never locked: the script closes views, it never touches
     # activityBar.location or disables the workbench UI
     assert "activityBar.location" not in script

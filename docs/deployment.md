@@ -76,12 +76,15 @@ and no #1752 bounce. `updateContentCommand` installs uv and syncs the
 branch's own lockfile; `postStartCommand` serves `web --port 8765 --bind
 0.0.0.0` (`setsid`-detached — a plain `nohup &` gets process-group-killed
 when the lifecycle command returns, and the port answers 502); the port is
-`onAutoForward: "silent"` because in the web editor EVERY auto-forward kind
-is a `window.open` and re-attaches storm the desktop with `?ew=true`
-windows (measured 12-18). The door is `postAttachCommand`
+`onAutoForward: "openBrowser"` — the installer opens itself as exactly one
+tab per attach (ONE port carries it; the earlier `?ew=true` storm was
+multi-port opens plus clicked `localhost` links, and a browser editor has
+no localhost to open — the click lands on an editor window instead). The
+`postAttachCommand` door
 (`tools/codespace-attach.sh`): sidebar and chat fold away, the terminal
-panel stays open on purpose, and it prints `http://localhost:8765/`
-linkified — one click, one wizard tab, a gesture no popup blocker touches.
+panel stays open on purpose, and it prints the forwarded app URL
+(`https://{CODESPACE_NAME}-8765.app.github.dev/`) — one click, one wizard
+tab, in the web editor and the desktop one alike.
 The sibling
 `.devcontainer/kiosk/` config (pick it at create) adds desktop-lite +
 `chromium --kiosk` for the hard-lock crowd; its noVNC port rides the same
