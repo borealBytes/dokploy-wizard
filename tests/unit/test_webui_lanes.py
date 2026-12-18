@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import time
 import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
@@ -19,6 +20,7 @@ from dokploy_wizard.claim_gateway import service as claim_service
 from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
 from dokploy_wizard.tui.plan import InstallPlan
 from dokploy_wizard.webui.render import LANE_GATEWAY
+from tests.unit.test_claim_gateway import _FakeBrowser
 from tests.unit.test_webui_server import (  # noqa: F401
     _App,
     _Client,
@@ -198,6 +200,63 @@ def test_gateway_mounted_signin_lands_the_key_through_the_callback(
     snapshot = app.log_snapshot(LANE_GATEWAY, 0)
     assert snapshot["state"] == "done" and snapshot["rc"] == 0
     assert any("signed in" in line for line in snapshot["lines"])
+
+
+def test_gateway_mounted_browser_door_signs_in_fetches_and_writes_back(
+    server: _App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0041 pinned on the installer origin end to end: the browser door
+    POST logs in through the fake browser, harvests the key off the fake
+    keys page, verifies it at the (faked) provider endpoint, writes the env,
+    and streams its progress into the gateway lane log — all while the hub
+    status runs and the dialog rides the refresh page."""
+    browser = _FakeBrowser(
+        texts=["Console\nAPI keys\noc_sk_doorkey123\n"],
+    )
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def fake_http(
+        url: str, headers: Mapping[str, str], body: "bytes | None"
+    ) -> "tuple[int, Any, str]":
+        calls.append((url, dict(headers)))
+        return 200, {"object": "list", "data": []}, ""
+
+    monkeypatch.setitem(
+        claim_service.PROVIDER_FACTORIES,
+        "opencode",
+        lambda env: claim_providers.make_opencode_flow(
+            env, http=fake_http, browser_factory=lambda _log: browser
+        ),
+    )
+    app, client = server
+    _, page = client.get("/")
+    client.post("/", _page_fields(_token(page), "gateway-opencode"))
+    status, body = client.post(
+        "/gateway/opencode/",
+        {"lane": "browser", "login_user": "me@example.invalid", "login_password": "pwpw"},
+    )
+    assert status == 200 and "http-equiv=refresh" in body  # the in-flight page
+    # the worker thread lands the outcome; the refresh page shows it
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        status, body = client.get("/gateway/opencode/")
+        if "stored as" in body:
+            break
+        time.sleep(0.05)
+    assert "stored as" in body
+    assert browser.logins == [("me@example.invalid", "pwpw", "")]
+    assert browser.closed
+    # the harvested key rode the same verification the paste lane uses…
+    assert calls[0][1]["authorization"] == "Bearer oc_sk_doorkey123"
+    # …and the write-back is the ordinary claim write-back
+    assert app.plan.extra["LITELLM_OPENCODE_GO_API_KEY"] == "oc_sk_doorkey123"
+    env_text = app.plan.env_path.read_text(encoding="utf-8")
+    assert "LITELLM_OPENCODE_GO_API_KEY=oc_sk_doorkey123" in env_text
+    # progress lines rode the lane log
+    snapshot = app.log_snapshot(LANE_GATEWAY, 0)
+    assert snapshot["state"] == "done" and snapshot["rc"] == 0
+    assert any("signing in" in line for line in snapshot["lines"])
+    assert any("proving the harvested key" in line for line in snapshot["lines"])
 
 
 # -- the Update checkbox ------------------------------------------------------------

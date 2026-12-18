@@ -30,14 +30,24 @@ shapes come from Contabo's own published OpenAPI spec, vendored in the
 from __future__ import annotations
 
 import json
+import re
+import secrets
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from dokploy_wizard.claim_gateway.hub import ClaimOutcome, FormField, ProviderFlow
+from dokploy_wizard.claim_gateway.browser import (
+    BrowserLaneError,
+    LogFn,
+    ReplayBrowser,
+    ReplayBrowserApi,
+    SessionScript,
+    ensure_signed_in,
+)
+from dokploy_wizard.claim_gateway.hub import BrowserFlow, ClaimOutcome, FormField, ProviderFlow
 from dokploy_wizard.snapshots.base import CONTABO_API_ENV_KEYS
 
 AUTH_TOKEN_URL = "https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token"
@@ -50,6 +60,46 @@ _TIMEOUT_SECONDS = 20
     ENV_USERNAME,
     ENV_PASSWORD,
 ) = CONTABO_API_ENV_KEYS
+
+# -- the ADR 0041 sign-in door: selectors are DATA ----------------------------------
+# TODO-MEASURE(ADR 0041 first live drive): every constant below is a guess pinned to
+# the real page the first time a human's account drives the door; failures print the
+# page's own headings and buttons, so each correction stays a one-line change here.
+API_ACCESS_URL = "https://my.contabo.com/account/api_access"
+CONTABO_SCRIPT = SessionScript(
+    slug="contabo",
+    origins=("https://auth.contabo.com", "https://my.contabo.com"),
+    login_url="https://my.contabo.com/account/login",
+    probe_url=API_ACCESS_URL,
+    user_selector="#username",  # the Keycloak default-theme ids
+    pass_selector="#password",
+    submit_selector="#kc-login",
+    code_selector="#otp",
+)
+_RE_UUID = re.compile(r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b")
+_RE_SECRET = re.compile(r"\b[A-Za-z0-9]{30,}\b")
+_RE_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_API_PW_SELECTOR = "input[name=apiPassword], input#apiPassword"
+_API_PW_CONFIRM_SELECTOR = "input[name=apiPasswordConfirm], input#apiPasswordConfirm"
+_API_PW_SAVE_SELECTOR = "button[type=submit]"
+
+
+def _first(pattern: re.Pattern[str], text: str) -> str:
+    match = pattern.search(text)
+    return match.group(0) if match else ""
+
+
+def _labelled_value(text: str, label: str, pattern: re.Pattern[str]) -> str:
+    """First line containing ``label`` (or the line after it) that holds a value
+    shaped like ``pattern`` — innerText scanning survives the SPA's markup."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for index, line in enumerate(lines):
+        if label in line.lower():
+            window = " ".join(lines[index : index + 2])
+            found = pattern.search(window)
+            if found:
+                return found.group(0)
+    return ""
 
 
 class PanelApi(Protocol):
@@ -169,7 +219,10 @@ def _api_error(code: int, detail: str) -> RuntimeError:
 
 
 def make_contabo_flow(
-    env_values: Mapping[str, str], *, panel: PanelApi | None = None
+    env_values: Mapping[str, str],
+    *,
+    panel: PanelApi | None = None,
+    browser_factory: Callable[[LogFn], ReplayBrowserApi] | None = None,
 ) -> ProviderFlow:
     """Build the contabo lane: verify, optionally rotate, optionally invite."""
     api = panel or HttpPanelApi()
@@ -265,6 +318,79 @@ def make_contabo_flow(
             )
         return ClaimOutcome(ok=True, receipts=tuple(receipts), env_updates=env_updates)
 
+    def _launch(log: LogFn) -> ReplayBrowserApi:
+        return ReplayBrowser(CONTABO_SCRIPT, log)
+
+    def browser_run(values: Mapping[str, str], log: LogFn) -> ClaimOutcome:
+        """The ADR 0041 door: log in normally, the wizard fetches the four."""
+        browser = (browser_factory or _launch)(log)
+        try:
+            ensure_signed_in(browser, values, log)
+            log("reading the API Access card from your own session…")
+            browser.goto(API_ACCESS_URL)
+            text = browser.page_text()
+            client_id = _labelled_value(text, "client id", _RE_UUID) or _first(_RE_UUID, text)
+            client_secret = _labelled_value(text, "secret", _RE_SECRET)
+            api_user = (
+                (values.get("login_user") or "").strip()
+                or _labelled_value(text, "api user", _RE_EMAIL)
+                or _first(_RE_EMAIL, text)
+            )
+            if not client_id or not client_secret:
+                raise BrowserLaneError(
+                    "the API Access card did not give up its client pair — it said: "
+                    + browser.describe_page()
+                    + " (if this account has no API credentials yet, press Create on "
+                    "the card once and rerun this door)"
+                )
+            # The API password rides its own form on the card: fill a fresh one
+            # (we keep the generated value — never need to read it back) and
+            # save. A card with no password form keeps the env's current one.
+            generated = "dw-" + secrets.token_hex(16)
+            api_password = ""
+            set_fresh = False
+            try:
+                browser.fill(_API_PW_SELECTOR, generated)
+                browser.fill(_API_PW_CONFIRM_SELECTOR, generated)
+                browser.click(_API_PW_SAVE_SELECTOR)
+                api_password = generated
+                set_fresh = True
+                log("set a fresh API password on the card (the old one dies now)")
+            except Exception:  # noqa: BLE001 — no form: fall back to the saved password
+                api_password = env_values.get(ENV_PASSWORD, "").strip()
+            if not api_user:
+                raise BrowserLaneError(
+                    "the card showed the pair but no API user email — fill the panel "
+                    "login field (it is your panel login email) and rerun"
+                )
+            log("proving the fetched quartet at the token endpoint before any write…")
+            try:
+                api.token(client_id, client_secret, api_user, api_password)
+            except Exception as exc:  # noqa: BLE001 — named refusal, never a trace
+                raise BrowserLaneError(
+                    f"the fetched credentials failed Contabo's own token endpoint: {exc}"
+                ) from exc
+            updates = {
+                ENV_CLIENT_ID: client_id,
+                ENV_CLIENT_SECRET: client_secret,
+                ENV_USERNAME: api_user,
+                ENV_PASSWORD: api_password,
+            }
+            return ClaimOutcome(
+                ok=True,
+                receipts=(
+                    "signed in with the panel login; the client pair was READ from the "
+                    "API Access card"
+                    + (" and a FRESH API password was set" if set_fresh else "")
+                    + ", proven at the token endpoint, and stored as "
+                    + ", ".join(f"{k}=<{len(v)} chars>" for k, v in sorted(updates.items()))
+                    + " (the panel password never left the login form)",
+                ),
+                env_updates=updates,
+            )
+        finally:
+            browser.close()
+
     def fields(_env: Mapping[str, str] = env_values) -> tuple[FormField, ...]:
         return (
             FormField(
@@ -312,11 +438,42 @@ def make_contabo_flow(
         slug="contabo",
         title="Contabo credentials",
         blurb=(
-            "Four values in, once — the exact four on https://my.contabo.com/account/api_access. "
-            "Contabo's token endpoint requires the client pair for every call (no API can mint "
-            "it), so this form cannot skip it; it removes every OTHER panel errand: verification, "
-            "secret takeover, and the second-user invite all run headlessly from here."
+            "Two doors in. The LOG-IN door (recommended): type your normal "
+            "my.contabo.com login — the wizard signs in on Contabo's own page, READS "
+            "the client pair off your API Access card, sets the API password itself "
+            "when needed, proves everything at the token endpoint, and writes the "
+            "config. The manual door below still takes the four values verbatim (the "
+            "exact four on my.contabo.com/account/api_access) for headless scripts."
         ),
         fields=fields(),
         handler=handle,
+        browser=BrowserFlow(
+            fields=(
+                FormField(
+                    "login_user",
+                    "Panel login (your Contabo email)",
+                    "email",
+                    default=env_values.get(ENV_USERNAME, ""),
+                ),
+                FormField(
+                    "login_password",
+                    "Panel login password",
+                    "password",
+                    help="your NORMAL my.contabo.com password — not the special API "
+                    "one; fetching or setting that is this door's job",
+                ),
+                FormField(
+                    "login_code",
+                    "2FA code (only if Contabo asks)",
+                    help="six digits from your authenticator; leave blank until challenged",
+                ),
+                FormField(
+                    "login_link",
+                    "Or paste a link from a Contabo login email",
+                    help="magic-link logins: open the email, copy the button's link here",
+                ),
+            ),
+            run=browser_run,
+            button="Log in to Contabo & fetch the pair",
+        ),
     )

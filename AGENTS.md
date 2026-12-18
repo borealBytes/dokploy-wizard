@@ -105,6 +105,25 @@ downloads on first use); the box sees nothing. Next adapters (OpenRouter,
 NVIDIA developer portal, OpenCode, GitHub/Codespaces) are `ProviderFlow`
 registrations, not architecture.
 
+Every claim lane is now **two doors** (ADR 0041): a paste/manual door, and
+a **sign-in door** that asks only for a normal login. The human types the
+provider's email+password (plus an optional 2FA code, or a link pasted from
+a login email) into the form; the wizard replays it at the provider's own
+pages **on the Codespace** (Playwright is `--extra claim` there, Chromium
+self-installs on first door use with progress lines), harvests the
+credential from the logged-in session — Contabo READS the client pair off
+the API Access card and sets the API password on the card's own form,
+NVIDIA/OpenCode harvest past masked rows clicking the page's own create
+button — and proves it at the provider's endpoint before any write. The
+ladder: provider-native handshake (OpenRouter PKCE, cf device flow) beats
+replay; replay beats the social wall; an undrivable wall is a named refusal
+pointing at the kiosk noVNC hand-off. Doors run on a worker thread (hub
+status `running`, the dialog rides a 3 s refresh page, progress streams to
+the claim lane log). Profiles persist at `~/.dokploy-wizard/playwright-<slug>`
+— outside the bundle, so a fresh Codespace asks for the password once more.
+All first-cut selectors are TODO-MEASURE guesses; a failure embeds the
+page's own headings/buttons so each fix is one line.
+
 ### Web installer (TUI parity twin, ADR 0039)
 
 ```bash
@@ -239,7 +258,9 @@ observed, and a new digest auto-adopts only after holding unchanged for the quie
 
 The snapshot lane needs `SNAPSHOT_PROVIDER=contabo` + the five `CONTABO_*` keys in the env file
 (panel-minted, token-scoped; see docs/deployment.md). `contabo-claim` is the operator-side
-preflight for that lane — Contabo has no credential-minting API, so the panel click stays human
+preflight for that lane — Contabo has no credential-minting API, so the first
+Create press on a brand-new account stays human (the ADR 0041 sign-in door READS
+the pair off the API Access card and sets the API password itself once it exists)
 and the verb proves everything after it; unlike the Tailscale OAuth pair these credentials ride
 to the box (the snapshot timer runs there), so the pin is a plain env key the next upload carries. The alert lane is opt-in via
 `WIZARD_ALERT_EMAIL` and rides the shared-core Postfix relay. All three verbs forward through the

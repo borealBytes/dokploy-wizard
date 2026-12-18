@@ -84,6 +84,10 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert isinstance(update, str)
     assert "python3 -m pip install --user" in update  # root-site is read-only for vscode
     assert "python3 -m uv sync --extra dev" in update  # module form: no ~/.local/bin PATH bet
+    # ADR 0041: the claim sign-in doors DRIVE from the Codespace (that's where
+    # the web installer and its hub run), so playwright joins the box deps;
+    # the chromium binary itself self-installs on first door use
+    assert "--extra claim" in update
     assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
 
 

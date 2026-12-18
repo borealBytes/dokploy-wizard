@@ -325,3 +325,17 @@ cap or a page reload). Both UIs now read "Sign in with Cloudflare (one-time
 code)" / "Approved already? Finish the mint", the note says approval finishes
 the mint automatically, and the hint carries the same truth — pinned by a
 keyword pin in `test_tui_hints`.
+
+## Addendum (2026-12-18) — the anchor redirect must RELOAD (the Pair "nothing happens")
+
+The anchor addendum above shipped a real bug the same day's drive caught:
+assigning `location.href` to a same-page target with a hash is a
+**same-document navigation** — Chromium scrolls, it does NOT reload, and
+the reload is precisely what paints the one-shot flash and starts the lane
+pollers. Pair answered 303→`#cloudflare`, the fetch lane assigned the URL,
+the page didn't move (already there), and the consent line arrived to no
+listener — "nothing happens." The page gained a `goTo()` helper: a
+same-origin/same-path target becomes hash-set + explicit
+`location.reload()`, anything else navigates; both fetch lanes (submit +
+pending retry) route through it, pinned by the JS pin
+(`location.reload()`, two `goTo(to);` call sites).

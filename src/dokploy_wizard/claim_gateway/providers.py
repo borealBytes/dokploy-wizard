@@ -41,7 +41,21 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from dokploy_wizard.claim_gateway.hub import ClaimOutcome, FormField, PkceLane, ProviderFlow
+from dokploy_wizard.claim_gateway.browser import (
+    LogFn,
+    ReplayBrowser,
+    ReplayBrowserApi,
+    SessionScript,
+    ensure_signed_in,
+    harvest_key,
+)
+from dokploy_wizard.claim_gateway.hub import (
+    BrowserFlow,
+    ClaimOutcome,
+    FormField,
+    PkceLane,
+    ProviderFlow,
+)
 
 ENV_OPENROUTER_KEY = "LITELLM_OPENROUTER_API_KEY"
 ENV_NVIDIA_KEY = "LITELLM_NVIDIA_API_KEY"
@@ -274,10 +288,149 @@ def make_openrouter_flow(
     )
 
 
+# -- ADR 0041 sign-in doors (NVIDIA, OpenCode) ---------------------------------------
+# TODO-MEASURE(first live drives): selectors and the probe urls are the
+# documented-page guesses; failures print the page's own headings and buttons,
+# so each correction is a one-line data change in the scripts below.
+
+
+def _door_fields(what: str) -> tuple[FormField, ...]:
+    return (
+        FormField("login_user", f"{what} login (email)", "email"),
+        FormField(
+            "login_password",
+            f"{what} password",
+            "password",
+            help="your NORMAL portal password — typed into the provider's own page; "
+            "the special API key is what this door goes and fetches",
+        ),
+        FormField(
+            "login_code",
+            "2FA code (only if asked)",
+            help="six digits from your authenticator; leave blank until challenged",
+        ),
+        FormField(
+            "login_link",
+            "Or paste the link from a login email",
+            help="magic-link logins: copy the button's URL from the email",
+        ),
+    )
+
+
+def _key_door(
+    *,
+    script: SessionScript,
+    keys_url: str,
+    key_re: str,
+    create_selectors: tuple[str, ...],
+    what: str,
+    verify: Callable[[str], None],
+    env_updates_for: Callable[[str], dict[str, str]],
+    browser_factory: Callable[[LogFn], ReplayBrowserApi] | None,
+) -> BrowserFlow:
+    """One shared door script: sign in, open the keys page, take the one
+    plaintext key (clicking the page's own create button when it shows only
+    masked rows), verify it at the provider's API, then propose the write."""
+
+    def run(values: Mapping[str, str], log: LogFn) -> ClaimOutcome:
+        browser = (browser_factory or (lambda lg: ReplayBrowser(script, lg)))(log)
+        try:
+            ensure_signed_in(browser, values, log)
+            log(f"opening your {what} keys page…")
+            key = harvest_key(
+                browser,
+                keys_url=keys_url,
+                key_re=key_re,
+                create_selectors=create_selectors,
+                reveal_selectors=(),
+                log=log,
+                what=what,
+            )
+            log("proving the harvested key at the provider's own endpoint…")
+            try:
+                verify(key)
+            except Exception as exc:  # noqa: BLE001 — named refusal, never a trace
+                return ClaimOutcome(
+                    ok=False,
+                    error=f"the key the door harvested did not verify: {exc}",
+                )
+            updates = env_updates_for(key)
+            return ClaimOutcome(
+                ok=True,
+                receipts=(
+                    f"signed in and took a working key off your {what} page, stored as "
+                    + ", ".join(f"{k}=<{len(v)} chars>" for k, v in sorted(updates.items()))
+                    + " (the plaintext rode the in-page session only; the separate "
+                    "opencode-CLI key stays its paste field until this door grows a "
+                    "second target)",
+                ),
+                env_updates=updates,
+            )
+        finally:
+            browser.close()
+
+    return BrowserFlow(
+        fields=_door_fields(what),
+        run=run,
+        button=f"Log in to {what} & fetch a key",
+    )
+
+
+NVIDIA_SCRIPT = SessionScript(
+    slug="nvidia",
+    origins=(
+        "https://org.ngc.nvidia.com",
+        "https://login.nvidia.com",
+        "https://api.nvidia.in",
+    ),
+    login_url="https://org.ngc.nvidia.com/login",
+    probe_url="https://org.ngc.nvidia.com/account/api-keys",
+    user_selector="input[name=email], input#email",
+    pass_selector="input[name=password], input#password",
+    submit_selector="button[type=submit]",
+    code_selector="input[name=otp], input#totp",
+)
+NVIDIA_KEYS_URL = "https://org.ngc.nvidia.com/account/api-keys"
+_RE_NVIDIA_KEY = r"nvapi-[A-Za-z0-9_-]{20,}"  # masked rows carry dots — cannot match
+
+OPENCODE_SCRIPT = SessionScript(
+    slug="opencode",
+    origins=(
+        "https://console.opencode.ai",
+        "https://app.opencode.ai",
+        "https://auth.opencode.ai",
+    ),
+    login_url="https://console.opencode.ai/login",
+    probe_url="https://app.opencode.ai/settings/api-keys",
+    user_selector="input[name=email], input#email",
+    pass_selector="input[name=password], input#password",
+    submit_selector="button[type=submit]",
+    code_selector="input[name=otp], input#totp",
+)
+OPENCODE_KEYS_URL = "https://app.opencode.ai/settings/api-keys"
+_RE_OPENCODE_KEY = r"oc_sk_[A-Za-z0-9_-]{8,}"
+
+
 # -- NVIDIA ----------------------------------------------------------------------
 
 
-def make_nvidia_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlopen) -> ProviderFlow:
+def make_nvidia_flow(
+    env_values: Mapping[str, str],
+    *,
+    http: HttpCall = _urlopen,
+    browser_factory: Callable[[LogFn], ReplayBrowserApi] | None = None,
+) -> ProviderFlow:
+    def verify(key: str, base: str) -> None:
+        status, payload, raw = http(
+            f"{base}/models",
+            {"authorization": f"Bearer {key}", "accept": "application/json"},
+            None,
+        )
+        if status != 200:
+            raise RuntimeError(
+                f"HTTP {status or 'offline'}: " + _provider_error(payload, raw)
+            )
+
     def handle(values: Mapping[str, str]) -> ClaimOutcome:
         key = (values.get("api_key") or "").strip() or env_values.get(ENV_NVIDIA_KEY, "")
         base = (values.get("base_url") or "").strip() or env_values.get(
@@ -286,23 +439,19 @@ def make_nvidia_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlopen
         base = base.rstrip("/")
         if not key:
             return ClaimOutcome(ok=False, error="paste the nvapi- key to verify")
-        status, payload, raw = http(
-            f"{base}/models", {"authorization": f"Bearer {key}", "accept": "application/json"}, None
-        )
-        if status != 200:
+        try:
+            verify(key, base)
+        except Exception as exc:  # noqa: BLE001 — the provider's own words carry over
             return ClaimOutcome(
-                ok=False,
-                error=f"NVIDIA refused the key (HTTP {status or 'offline'}): "
-                + _provider_error(payload, raw),
+                ok=False, error=f"NVIDIA refused the key: {exc}"
             )
         return ClaimOutcome(
             ok=True,
             receipts=(
                 f"key verified against {base}/models, stored as "
                 f"LITELLM_NVIDIA_API_KEY={_shape(key)}",
-                "new keys are minted on the org portal (its key API rides an "
-                "interactive session, not this bearer shape — measured gap, named "
-                "here rather than papered over)",
+                "no key to paste next time: the sign-in door logs in and fetches one "
+                "off your own keys page (ADR 0041)",
             ),
             env_updates={ENV_NVIDIA_KEY: key, ENV_NVIDIA_BASE: base},
         )
@@ -311,12 +460,11 @@ def make_nvidia_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlopen
         slug="nvidia",
         title="NVIDIA API key",
         blurb=(
-            "The wizard PROVES the key by listing models through it. Paste a fresh "
-            "nvapi- key from the org portal to replace the saved one, or submit "
-            "blank to re-verify what is already stored. Sign-in cannot be "
-            "automated here: NVIDIA mints keys only behind the org portal's "
-            "interactive session (its key API answers to that session's token, not "
-            "any public endpoint — measured), so the paste IS the honest lane."
+            "Two doors in. The LOG-IN door: type your portal login — the wizard signs "
+            "in on NVIDIA's own page and takes a working key off YOUR keys page (its "
+            "own Add-key button when the rows show only masks), proves it against "
+            "/models, and writes the config. The manual door still verifies any "
+            "pasted nvapi- key the same way."
         ),
         fields=(
             FormField(
@@ -333,13 +481,39 @@ def make_nvidia_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlopen
             ),
         ),
         handler=handle,
+        browser=_key_door(
+            script=NVIDIA_SCRIPT,
+            keys_url=NVIDIA_KEYS_URL,
+            key_re=_RE_NVIDIA_KEY,
+            create_selectors=(
+                "a:has-text('Add Key')",
+                "button:has-text('Add Key')",
+                "a:has-text('Generate')",
+                "button:has-text('Generate')",
+            ),
+            what="NVIDIA",
+            verify=lambda key: verify(
+                key,
+                (env_values.get(ENV_NVIDIA_BASE) or NVIDIA_DEFAULT_BASE).rstrip("/"),
+            ),
+            env_updates_for=lambda key: {
+                ENV_NVIDIA_KEY: key,
+                ENV_NVIDIA_BASE: env_values.get(ENV_NVIDIA_BASE, NVIDIA_DEFAULT_BASE),
+            },
+            browser_factory=browser_factory,
+        ),
     )
 
 
 # -- OpenCode --------------------------------------------------------------------
 
 
-def make_opencode_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlopen) -> ProviderFlow:
+def make_opencode_flow(
+    env_values: Mapping[str, str],
+    *,
+    http: HttpCall = _urlopen,
+    browser_factory: Callable[[LogFn], ReplayBrowserApi] | None = None,
+) -> ProviderFlow:
     def handle(values: Mapping[str, str]) -> ClaimOutcome:
         key = (values.get("api_key") or "").strip() or env_values.get(ENV_OPENCODE_KEY, "")
         if not key:
@@ -392,12 +566,13 @@ def make_opencode_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlop
         slug="opencode",
         title="OpenCode Go API key",
         blurb=(
-            "The wizard PROVES the key by listing models through it. Blank "
-            "api-key field means: use the one already saved and just verify it. "
-            "Sign-in cannot be automated here: OpenCode's console mints no key by "
-            "API at all (docs/console/api — \"no API key can create or revoke "
-            "personal API keys\"), so the paste is the honest lane, verified the "
-            "moment it lands."
+            "Two doors in. The LOG-IN door: type your console login (or paste the "
+            "magic link from its email) — the wizard signs in on OpenCode's own page "
+            "and takes a working oc_sk_ key off YOUR api-keys settings, proves it "
+            "against the Zen endpoint, and writes the config. The manual door still "
+            "verifies any pasted key: OpenCode's API mints no personal key by design "
+            "(\"no API key can create or revoke personal API keys\"), so the "
+            "door reads your session, not a mint endpoint."
         ),
         fields=(
             FormField(
@@ -418,4 +593,31 @@ def make_opencode_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlop
             ),
         ),
         handler=handle,
+        browser=_key_door(
+            script=OPENCODE_SCRIPT,
+            keys_url=OPENCODE_KEYS_URL,
+            key_re=_RE_OPENCODE_KEY,
+            create_selectors=(
+                "button:has-text('Create')",
+                "button:has-text('Add')",
+                "a:has-text('Create')",
+            ),
+            what="OpenCode",
+            verify=lambda key: _verify_models(http, key),
+            env_updates_for=lambda key: {ENV_OPENCODE_KEY: key},
+            browser_factory=browser_factory,
+        ),
     )
+
+
+def _verify_models(http: HttpCall, key: str) -> None:
+    """The OpenCode Zen probe, raising on refusal (the door's verify seam)."""
+    status, payload, raw = http(
+        OPENCODE_MODELS_URL,
+        {"authorization": f"Bearer {key}", "accept": "application/json"},
+        None,
+    )
+    if status != 200:
+        raise RuntimeError(
+            f"HTTP {status or 'offline'}: " + _provider_error(payload, raw)
+        )

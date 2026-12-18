@@ -121,7 +121,10 @@ def run_claim_gateway(
     for problem in tooling_notes():
         say(f"preflight note: {problem}")
 
-    hub = ClaimHub(tuple(flows))
+    hub = ClaimHub(
+        tuple(flows),
+        on_progress=lambda slug, line: _flush_print(f"  {slug}: {line}"),
+    )
     port = hub.start()
     tunnel: PublishedTunnel | None = None
     # SIGTERM must reach the finally-block: python's default action dies

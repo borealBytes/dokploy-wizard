@@ -577,8 +577,16 @@ class WebInstallerServer:
             self._hub = ClaimHub(
                 tuple(build_flows(GATEWAY_SLUGS, env_snapshot)),
                 on_outcome=self._on_gateway_outcome,
+                on_progress=self._on_gateway_progress,
             )
         return self._hub
+
+    def _on_gateway_progress(self, slug: str, line: str) -> None:
+        """Door progress (ADR 0041): one more line on the claim lane."""
+        with self._lock:
+            lane = self._lanes[LANE_GATEWAY]
+            lane.log(f"{slug}: {line}")
+            self._persist_index()
 
     def gateway_http(
         self, command: str, path: str, body: str | None, *, mount: str = ""

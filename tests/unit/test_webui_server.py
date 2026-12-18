@@ -622,6 +622,13 @@ def test_page_js_carries_the_fetch_flash_lane(server: _App) -> None:
     assert "dw-flash-once" in page  # the one-shot restash key
     assert "showStashedFlash" in page  # and its painter
     assert "j.redirect" in page  # the anchor landing spot from redirect_for
+    # 12-18 drive bug: an anchor target is a same-document navigation, so a
+    # bare location.href assignment scrolled without RELOADING — the flash
+    # and the lane pollers never started and Pair looked dead. goTo() turns a
+    # same-page target into hash-set + explicit reload, and both fetch lanes
+    # (submit + retry) must route through it.
+    assert "location.reload()" in page
+    assert page.count("goTo(to);") == 2  # both fetch lanes, not the definition
 
 
 def test_page_puts_the_action_default_before_every_button(server: _App) -> None:

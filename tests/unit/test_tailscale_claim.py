@@ -18,8 +18,9 @@ from typing import Any
 
 import pytest
 
+from dokploy_wizard import browser_profile
 from dokploy_wizard import cli as cli_module
-from dokploy_wizard.tailscale import claim, console_browser
+from dokploy_wizard.tailscale import claim
 from dokploy_wizard.tailscale.claim import (
     TailscaleApi,
     TailscaleClaimError,
@@ -435,12 +436,12 @@ def test_a_foreign_browser_holding_the_profile_refuses_by_name(
     profile = _locked_profile(tmp_path, target="myhost-4242")
     monkeypatch.setattr(os, "kill", lambda pid, sig: None)
     monkeypatch.setattr(
-        console_browser,
-        "_process_cmdline",
+        browser_profile,
+        "process_cmdline",
         lambda pid: f"/usr/bin/chrome\0--user-data-dir={profile}\0--headless\0",
     )
     with pytest.raises(TailscaleClaimError) as excinfo:
-        console_browser._refuse_a_held_profile(profile)
+        browser_profile.refuse_a_held_profile(profile, error_cls=TailscaleClaimError)
     message = str(excinfo.value)
     assert "pid 4242" in message
     assert "/usr/bin/chrome" in message
@@ -456,7 +457,7 @@ def test_a_stale_lock_never_blocks_the_lane(
         raise ProcessLookupError
 
     monkeypatch.setattr(os, "kill", dead)
-    console_browser._refuse_a_held_profile(profile)
+    browser_profile.refuse_a_held_profile(profile)
 
 
 def test_a_recycled_pid_that_never_opened_the_profile_does_not_block(
@@ -464,8 +465,8 @@ def test_a_recycled_pid_that_never_opened_the_profile_does_not_block(
 ) -> None:
     profile = _locked_profile(tmp_path, target="myhost-4242")
     monkeypatch.setattr(os, "kill", lambda pid, sig: None)
-    monkeypatch.setattr(console_browser, "_process_cmdline", lambda pid: "/usr/bin/sleep\03600\0")
-    console_browser._refuse_a_held_profile(profile)
+    monkeypatch.setattr(browser_profile, "process_cmdline", lambda pid: "/usr/bin/sleep\03600\0")
+    browser_profile.refuse_a_held_profile(profile)
 
 
 def test_a_live_owner_without_a_readable_cmdline_still_refuses(
@@ -475,15 +476,15 @@ def test_a_live_owner_without_a_readable_cmdline_still_refuses(
     # wrong refusal is cheaper than a hung browser handoff.
     profile = _locked_profile(tmp_path, target="myhost-4242")
     monkeypatch.setattr(os, "kill", lambda pid, sig: None)
-    monkeypatch.setattr(console_browser, "_process_cmdline", lambda pid: None)
+    monkeypatch.setattr(browser_profile, "process_cmdline", lambda pid: None)
     with pytest.raises(TailscaleClaimError, match="a live process"):
-        console_browser._refuse_a_held_profile(profile)
+        browser_profile.refuse_a_held_profile(profile, error_cls=TailscaleClaimError)
 
 
 def test_no_lock_file_is_the_normal_case(tmp_path: Path) -> None:
     profile = tmp_path / "playwright-tailscale"
     profile.mkdir()
-    console_browser._refuse_a_held_profile(profile)
+    browser_profile.refuse_a_held_profile(profile)
 
 
 # -- the renew lane (ADR 0037 v2 follow-up, measured 2026-12-17) --------------------

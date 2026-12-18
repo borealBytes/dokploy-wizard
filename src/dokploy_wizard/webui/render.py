@@ -276,6 +276,20 @@ function showStashedFlash() {
   div.textContent = f.message;
   document.querySelector("main").prepend(div);
 }
+function goTo(to) {
+  // The 12-18 drive: an anchor landing spot is a SAME-DOCUMENT navigation —
+  // the browser scrolls instead of reloading, and the reload is what paints
+  // the flash and starts the lane pollers. So a same-page target becomes an
+  // explicit hash-set + reload; anything else navigates normally.
+  const target = new URL(to, location.href);
+  if (target.origin === location.origin && target.pathname === location.pathname
+      && target.search === location.search) {
+    location.hash = target.hash;   // the URL the reload will land on
+    location.reload();
+  } else {
+    location.href = to;
+  }
+}
 async function retryPending() {
   let pending;
   try { pending = JSON.parse(sessionStorage.getItem(PENDING_KEY) || "null"); }
@@ -288,7 +302,7 @@ async function retryPending() {
   if (!gateBounced(resp)) {
     const to = await consumeFlash(resp);
     if (resp.ok) clearStash();
-    location.href = to;
+    goTo(to);
     return;
   }
   if (pending.tries < 2) {
@@ -367,7 +381,7 @@ function wireInstaller(form) {
       }
       const to = await consumeFlash(resp);
       if (resp.ok) clearStash();  // answer landed: the server owns them now
-      location.href = to;  // our own 4xx keeps the draft: the fresh page restores
+      goTo(to);  // our own 4xx keeps the draft: the fresh page restores
     });
   });
 }

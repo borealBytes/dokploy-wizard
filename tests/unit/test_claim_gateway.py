@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,9 +22,11 @@ from typing import Any, cast
 import pytest
 
 from dokploy_wizard.claim_gateway import cfpin
+from dokploy_wizard.claim_gateway.browser import BrowserLaneError
 from dokploy_wizard.claim_gateway.cfpin import CfPinError
-from dokploy_wizard.claim_gateway.contabo import make_contabo_flow
+from dokploy_wizard.claim_gateway.contabo import API_ACCESS_URL, make_contabo_flow
 from dokploy_wizard.claim_gateway.hub import (
+    BrowserFlow,
     ClaimHub,
     ClaimOutcome,
     FormField,
@@ -972,3 +975,275 @@ def test_openrouter_signin_form_carries_the_cli_checkbox_and_label_field() -> No
     _, body = hub.handle("GET", "/openrouter/", None)
     assert b"name=issue_cli" in body  # second-key target (ADR 0040 pairing)
     assert b"name=label" in body  # key_label prefill source
+
+
+# ---------------------------------------------- ADR 0041 sign-in doors
+
+
+class _FakeBrowser:
+    """ReplayBrowserApi double: a queue of page texts, fill/click recorders."""
+
+    def __init__(
+        self,
+        *,
+        session: bool = False,
+        texts: "list[str] | None" = None,
+        fill_raises: bool = False,
+    ) -> None:
+        self.session = session
+        self.texts = texts or [""]
+        self.fill_raises = fill_raises
+        self.gone: list[str] = []
+        self.filled: list[tuple[str, str]] = []
+        self.clicked: list[str] = []
+        self.logins: list[tuple[str, str, str]] = []
+        self.closed = False
+        self._reads = 0
+
+    def logged_in(self) -> bool:
+        return self.session
+
+    def login(self, user: str, password: str, code: str = "") -> None:
+        self.logins.append((user, password, code))
+        self.session = True
+
+    def goto(self, url: str) -> None:
+        self.gone.append(url)
+
+    def page_text(self) -> str:
+        index = min(self._reads, len(self.texts) - 1)
+        self._reads += 1
+        return self.texts[index]
+
+    def click(self, selector: str) -> None:
+        self.clicked.append(selector)
+
+    def fill(self, selector: str, value: str) -> None:
+        if self.fill_raises:
+            raise RuntimeError("no such input")
+        self.filled.append((selector, value))
+
+    def fetch_json(self, method, url, body=None):  # type: ignore[no-untyped-def]
+        return 200, {}
+
+    def describe_page(self) -> str:
+        return "(fake page: headings=API Access, buttons=Save)"
+
+    def close(self) -> None:
+        self.closed = True
+
+
+CONTABO_CARD = (
+    "API Access\n"
+    "Client ID: 6ba7b810-9dad-11d1-80b4-00c04fd430c8\n"
+    "Client secret: abc0123456789def0123456789ABCDEF\n"
+    "API User: ops@example.invalid\n"
+)
+
+
+def _contabo_door(
+    browser: _FakeBrowser,
+    panel: FakePanel,
+    values: dict[str, str],
+    env: dict[str, str] | None = None,
+    logs: "list[str] | None" = None,
+) -> ClaimOutcome:
+    flow = make_contabo_flow(
+        env or ENV_VALUES, panel=panel, browser_factory=lambda _log: browser
+    )
+    assert flow.browser is not None
+    return _run_door(flow, values, logs)
+
+
+def _run_door(
+    flow: ProviderFlow, values: dict[str, str], logs: "list[str] | None"
+) -> ClaimOutcome:
+    """Run the door the way the hub worker does: a named refusal lands as a
+    failed outcome, never a trace."""
+    assert flow.browser is not None
+    sink = logs if logs is not None else []
+    try:
+        return flow.browser.run(values, sink.append)
+    except BrowserLaneError as exc:
+        return ClaimOutcome(ok=False, error=str(exc))
+
+
+def test_door_requires_a_login_or_a_session_or_a_link() -> None:
+    browser = _FakeBrowser()  # no session, no credentials
+    outcome = _contabo_door(browser, FakePanel(), {})
+    assert not outcome.ok and "fill the login" in outcome.error
+    assert browser.closed  # the refusal path still packs the browser away
+
+
+def test_contabo_door_reads_the_card_and_writes_the_quartet() -> None:
+    browser = _FakeBrowser(texts=[CONTABO_CARD])
+    panel = FakePanel()
+    logs: list[str] = []
+    outcome = _contabo_door(
+        browser,
+        panel,
+        {"login_user": "ops@example.invalid", "login_password": "panel-pw"},
+        logs=logs,
+    )
+    assert outcome.ok, outcome.error
+    assert browser.logins == [("ops@example.invalid", "panel-pw", "")]
+    assert browser.gone[-1] == API_ACCESS_URL
+    # the password FORM on the card got a fresh wizard-minted API password
+    assert len(browser.filled) == 2 and all(
+        value.startswith("dw-") for _, value in browser.filled
+    )
+    client_id, secret, user, password = panel.token_calls[0]
+    assert client_id == "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    assert secret == "abc0123456789def0123456789ABCDEF"
+    assert user == "ops@example.invalid" and password.startswith("dw-")
+    assert outcome.env_updates == {
+        "CONTABO_API_CLIENT_ID": client_id,
+        "CONTABO_API_CLIENT_SECRET": secret,
+        "CONTABO_API_USERNAME": user,
+        "CONTABO_API_PASSWORD": password,
+    }
+    assert "FRESH API password" in str(outcome.receipts)  # the durable record says so
+    assert any("fresh API password" in line for line in logs)  # and the lane saw it live
+    # receipts are shapes, never the panel password
+    assert "panel-pw" not in str(outcome.receipts)
+
+
+def test_contabo_door_keeps_the_saved_password_when_the_form_is_absent() -> None:
+    browser = _FakeBrowser(texts=[CONTABO_CARD], fill_raises=True)
+    panel = FakePanel()
+    outcome = _contabo_door(
+        browser,
+        panel,
+        {"login_user": "ops@example.invalid", "login_password": "x"},
+        env=ENV_VALUES,
+    )
+    assert outcome.ok, outcome.error
+    assert panel.token_calls[0][3] == PASSWORD  # the env file's current one
+    assert outcome.env_updates["CONTABO_API_PASSWORD"] == PASSWORD
+
+
+def test_contabo_door_refuses_loudly_when_the_token_endpoint_disagrees() -> None:
+    browser = _FakeBrowser(texts=[CONTABO_CARD])
+    outcome = _contabo_door(
+        browser,
+        FakePanel(fail_token="invalid_client"),
+        {"login_user": "ops@example.invalid", "login_password": "x"},
+        env=ENV_VALUES,
+    )
+    assert not outcome.ok
+    assert "invalid_client" in outcome.error and "token endpoint" in outcome.error
+
+
+def test_contabo_door_names_the_card_when_it_yields_no_pair() -> None:
+    browser = _FakeBrowser(texts=["Nothing here yet."])
+    outcome = _contabo_door(
+        browser,
+        FakePanel(),
+        {"login_user": "ops@example.invalid", "login_password": "x"},
+        env=ENV_VALUES,
+    )
+    assert not outcome.ok
+    assert "did not give up its client pair" in outcome.error
+    assert "headings=API Access" in outcome.error  # the page's own words ride along
+
+
+def _door_flow(run: Any) -> ProviderFlow:
+    return ProviderFlow(
+        slug="door",
+        title="Door lane",
+        blurb="b",
+        fields=(),
+        handler=lambda values: ClaimOutcome(ok=False, error="paste lane refused"),
+        browser=BrowserFlow(
+            fields=(FormField("login_user", "Login", "email"),),
+            run=run,
+            button="Log in to Door",
+        ),
+    )
+
+
+def test_hub_door_runs_on_a_worker_thread_and_streams_progress() -> None:
+    release = threading.Event()
+    done = threading.Event()
+
+    def slow_run(values: Mapping[str, str], log: Any) -> ClaimOutcome:
+        log("opening the keys page")
+        assert release.wait(5)
+        return ClaimOutcome(ok=True, receipts=("landed",), env_updates={"K": "V"})
+
+    progress: list[tuple[str, str]] = []
+    hub = ClaimHub(
+        (_door_flow(slow_run),),
+        on_progress=lambda slug, line: progress.append((slug, line)),
+    )
+    status, body = hub.handle("POST", "/door/", "lane=browser", mount="https://x.invalid")
+    assert status == 200 and b"http-equiv=refresh" in body
+    assert hub.statuses()["door"] == "running"
+    # a second click while the door works answers the SAME inflight page —
+    # no second Chromium, no double claim
+    assert b"http-equiv=refresh" in hub.handle("POST", "/door/", "lane=browser")[1]
+    release.set()
+    assert hub.wait("door", timeout=5)
+    assert ("door", "opening the keys page") in progress
+    assert hub.statuses()["door"] == "done"
+    assert b"landed" in hub.handle("GET", "/door/", None)[1]
+    del done
+
+
+def test_hub_door_failure_is_a_named_banner_not_a_trace() -> None:
+    def wall(values: Mapping[str, str], log: Any) -> ClaimOutcome:
+        raise BrowserLaneError("Google bot-gated the replay")
+
+    hub = ClaimHub((_door_flow(wall),))
+    hub.handle("POST", "/door/", "lane=browser")
+
+    def settled() -> bool:
+        return hub.statuses()["door"] != "running"
+
+    deadline = time.time() + 5
+    while time.time() < deadline and not settled():
+        time.sleep(0.02)
+    assert settled()
+    assert hub.statuses()["door"] == "failed"
+    _, body = hub.handle("GET", "/door/", None)
+    assert b"Google bot-gated the replay" in body
+
+
+def test_hub_form_shows_the_door_button_and_its_fields() -> None:
+    hub = ClaimHub((_door_flow(lambda v, log: ClaimOutcome(ok=True)),))
+    _, body = hub.handle("GET", "/door/", None)
+    assert b"name=lane value=browser" in body
+    assert b"name=login_user" in body  # the door's own small login form
+    assert b"Log in, and the wizard fetches the rest" in body
+
+
+def test_nvidia_door_harvests_past_masked_rows_past_the_create_button() -> None:
+    http = _http(200, {"object": "list", "data": []})
+    browser = _FakeBrowser(
+        session=True,
+        texts=[
+            "API Keys\nnvapi-abcDEF...XYZ123 (yesterday)\n",  # masked: cannot match
+            "New API Key Generated\nnvapi-REALkeyabcdefghijklmnopqrstuvwxyz01\n",
+        ],
+    )
+    flow = make_nvidia_flow({}, http=http, browser_factory=lambda _log: browser)
+    outcome = _run_door(flow, {"login_user": "me@example.invalid", "login_password": "p"}, [])
+    assert outcome.ok, outcome.error
+    assert outcome.env_updates["LITELLM_NVIDIA_API_KEY"] == (
+        "nvapi-REALkeyabcdefghijklmnopqrstuvwxyz01"
+    )
+    assert any("Add Key" in sel or "Generate" in sel for sel in browser.clicked)
+    # the harvested key rode the SAME verification the paste lane uses
+    assert http.seen and http.seen[0][1]["authorization"] == (
+        "Bearer nvapi-REALkeyabcdefghijklmnopqrstuvwxyz01"
+    )
+
+
+def test_opencode_door_names_the_page_when_it_yields_no_key() -> None:
+    http = _http(200, {"object": "list", "data": []})
+    browser = _FakeBrowser(session=True, texts=["Settings\nno keys listed\n"])
+    flow = make_opencode_flow({}, http=http, browser_factory=lambda _log: browser)
+    outcome = _run_door(flow, {"login_user": "u@example.invalid", "login_password": "p"}, [])
+    assert not outcome.ok
+    assert "gave up no key" in outcome.error
+    assert "headings=API Access" in outcome.error  # describe_page rode along

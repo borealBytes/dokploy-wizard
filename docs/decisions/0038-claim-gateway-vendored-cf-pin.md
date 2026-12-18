@@ -269,3 +269,20 @@ trusts, no second trust decision. The web installer's `/gateway/` mount must
 forward the **full request path**: the first wiring passed `parsed.path` and
 silently dropped the query, stranding every callback in a code-less form page
 (pinned by the mounted end-to-end test in `test_webui_lanes.py`).
+
+## Addendum (2026-12-18, same day) — the sign-in doors (ADR 0041)
+
+The addendum above ("NVIDIA and OpenCode have no public sign-in/mint API…
+so the paste IS the honest lane") is narrowed the same day by the operator
+drive: **paste remains the honest MANUAL lane — it is no longer the only
+one.** All three non-PKCE providers (Contabo, NVIDIA, OpenCode) grow a
+`lane=browser` sign-in door driven from the Codespace: the human types a
+normal login (plus optional 2FA code or pasted magic link) into our form,
+the wizard replays it at the provider's own pages, and harvests the
+credential from the logged-in session (Contabo READS the client pair off
+the API Access card and sets the API password on the card's own form;
+NVIDIA/OpenCode harvest by regex past masked rows, clicking the page's own
+create button when only masks show). Every harvest is proven at the
+provider's verification endpoint before any write, exactly the paste lane's
+discipline. The measured gaps stand — no mint API exists — the doors read
+sessions instead.

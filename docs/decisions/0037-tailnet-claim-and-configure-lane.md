@@ -334,3 +334,15 @@ open and should first consider GitHub's own device pairing (the tunnel may
 not be needed at all). The OpenRouter, NVIDIA developer portal, and
 OpenCode lanes named during the same design pass are `ProviderFlow`
 registrations against the shipped gateway.
+
+## Addendum (2026-12-18) — the owed headless-Codespaces sign-in, paid by ADR 0041
+
+The `v2 owed` line ("headless Codespaces sign-in — noVNC quick tunnel /
+GitHub-token bridge") is answered from the Codespace side: ADR 0041 moves
+Playwright INTO the Codespace (where the hub actually serves), extracts this
+lane's profile-lock discipline into the shared `browser_profile` module
+(`console_browser` now imports it — the named-refusal contract is unchanged),
+and ships the noVNC kiosk as the documented human hand-off rather than a
+token bridge. A `tailscale-claim` fully silent inside a Codespace still wants
+a GitHub session bridge — that remains owed — but every claim door that ships
+today drives headless there with the operator's login typed into OUR form.
