@@ -42,6 +42,17 @@ from dokploy_wizard import browser_profile
 LogFn = Callable[[str], None]
 _NOOP_LOG: LogFn = lambda _line: None  # noqa: E731
 
+# Cloudflare-family interstitial vocabulary (measured 12-18 at my.contabo.com:
+# title "Just a moment...", heading "Security check"). While these words are
+# on screen the browser is WORKING, not failing — see _await_login_form.
+_BOTCHECK_MARKERS = (
+    "just a moment",
+    "security check",
+    "checking your browser",
+    "verifying you are human",
+    "attention required",
+)
+
 
 class BrowserLaneError(RuntimeError):
     """A named refusal: the form shows it, the log never sees a secret."""
@@ -114,7 +125,17 @@ class ReplayBrowser:
         profile.chmod(0o700)
         browser_profile.refuse_a_held_profile(profile, error_cls=BrowserLaneError)
         self._playwright = sync_playwright().start()
-        kwargs: dict[str, Any] = {"user_data_dir": str(profile), "headless": headless}
+        kwargs: dict[str, Any] = {
+            "user_data_dir": str(profile),
+            "headless": headless,
+            # measured 12-18 first drive: the headless-shell flavor of the
+            # browser gets sat-challenged by Contabo's Cloudflare gate; the
+            # native-headless full build plus the classic automation flag is
+            # the lane that passes managed challenges (Playwright channel
+            # "chromium" = --headless=new on the same installed binary)
+            "channel": "chromium",
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
         try:
             self._context = self._playwright.chromium.launch_persistent_context(**kwargs)
         except Exception as exc:
@@ -168,13 +189,7 @@ class ReplayBrowser:
     def login(self, user: str, password: str, code: str = "") -> None:
         s = self._script
         self.goto(s.login_url)
-        try:
-            self._page.wait_for_selector(s.user_selector, timeout=s.timeout_ms)
-        except Exception as exc:
-            raise BrowserLaneError(
-                f"the provider's sign-in page never showed a username field — it said: "
-                f"{self.describe_page()}"
-            ) from exc
+        self._await_login_form(s)
         self._page.fill(s.user_selector, user)
         self._page.fill(s.pass_selector, password)
         self._page.click(s.submit_selector)
@@ -198,6 +213,29 @@ class ReplayBrowser:
         if not self.logged_in():
             raise BrowserLaneError(
                 f"login did not land a session — the provider page says: {self.describe_page()}"
+            )
+
+    def _await_login_form(self, s: SessionScript) -> None:
+        """Wait for the username field — with one patience rule learned from
+        the first Contabo drive: a bot-check interstitial is NOT a refusal,
+        it is a page that usually resolves itself. While the challenge's own
+        words are on screen, keep waiting (each extension small, hard cap at
+        ~2x the timeout); only then name the wall with the page's words."""
+        start = time.monotonic()
+        while True:
+            try:
+                self._page.wait_for_selector(s.user_selector, timeout=2000)
+                return
+            except Exception:  # noqa: BLE001 — the describe decides the branch
+                pass
+            elapsed = time.monotonic() - start
+            desc = self.describe_page().lower()
+            challenged = any(marker in desc for marker in _BOTCHECK_MARKERS)
+            if challenged and elapsed < s.timeout_ms / 1000 + 45:
+                continue
+            raise BrowserLaneError(
+                f"the provider's sign-in page never showed a username field — it said: "
+                f"{self.describe_page()}"
             )
 
     def goto(self, url: str) -> None:

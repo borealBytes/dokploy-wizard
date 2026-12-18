@@ -1304,3 +1304,10 @@ def test_the_deps_install_asks_for_sudo_off_root(monkeypatch: pytest.MonkeyPatch
     assert seen["cmd"][2:] == [
         sys.executable, "-m", "playwright", "install-deps", "chromium"
     ]
+
+
+def test_the_botcheck_vocabulary_is_the_measured_one() -> None:
+    # pinned from the 12-18 second drive at my.contabo.com: title "Just a
+    # moment...", heading "Security check" — the wait extends on these words
+    assert "just a moment" in browser_module._BOTCHECK_MARKERS
+    assert "security check" in browser_module._BOTCHECK_MARKERS

@@ -149,3 +149,29 @@ anywhere else — a launch failure naming shared libraries runs
 `playwright install-deps` (via `sudo -n` off-root, with the exact remedy in
 the refusal when even that fails) and retries once. The refusal carries the
 driver's single decisive line, never the call log.
+
+## Addendum (2026-12-18, second drive) — the CF interstitial is a page, not a refusal
+
+With the libs pre-installed the door launched and reached Contabo's real
+edge — and hit the Cloudflare **managed challenge** at
+`my.contabo.com/account/login`: title `Just a moment...`, heading
+`Security check`, no Keycloak form inside the 20 s selector budget (the
+failure text captured exactly those words, per design). Two measured
+corrections:
+
+- launch moves to the **native-headless full chromium build** (Playwright
+  channel `"chromium"` — `--headless=new` on the same installed binary, not
+  the headless-shell flavor) plus
+  `--disable-blink-features=AutomationControlled`; the shell build is the
+  fingerprint CF gates hardest;
+- the login wait learned bot-check patience: while the interstitial's own
+  vocabulary is on screen (the `_BOTCHECK_MARKERS` list), the wait extends
+  up to timeout+45 s — a challenge that resolves is not a wall; only a
+  challenge that never lifts (or a captcha needing a click) refuses by name.
+  The `cf_clearance` cookie lands in the persistent profile, so every later
+  door pass skips the gate.
+
+If a managed challenge starts demanding its interactive box for this
+datacenter IP, the next rung is already the ADR's: named refusal pointing at
+the kiosk noVNC hand-off — and the Contabo panel login exists by email-link
+too, which the door's paste field covers.
