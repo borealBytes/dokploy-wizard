@@ -49,12 +49,13 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert isinstance(ports, dict)
     lane = ports["8765"]
     assert isinstance(lane, dict)
-    # the security story: GitHub login is the gate (private port). The
-    # door- opener is a real browser tab (openBrowser): in the web editor
-    # the Simple Browser preview IS a popup (measured 12-18: LibreWolf ate
-    # it; allowing it gave another ?ew=true editor window, not the app)
+    # the security story: GitHub login is the gate (private port). The door
+    # is NOT an auto-forward: in the web editor every autoForward kind is a
+    # window.open, and the operator measured a ?ew=true window storm across
+    # re-attaches (12-18). "silent" forwards quietly; the attach script's
+    # linkified terminal link is the one-click door.
     assert lane["visibility"] == "private"
-    assert lane["onAutoForward"] == "openBrowser"
+    assert lane["onAutoForward"] == "silent"
     post_start = str(cfg["postStartCommand"])
     # setsid: nohup alone dies with the lifecycle runner's process group
     # (measured 12-18 — GitHub's proxy answered 502 with the boot banner fine)
@@ -65,6 +66,10 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert "--bind 0.0.0.0" in post_start
     # the boot self-probe writes its verdict into the creation log
     assert "installer probe:" in post_start
+    # ADR 0040 addendum (2026-12-18): the probe WAITS, it does not flat-sleep
+    # — a first boot self-provisions OpenCode before binding the port, and
+    # "sleep 3; curl" printed a false 000 on exactly the healthy boots
+    assert "for n in" in post_start and "sleep 3" not in post_start
     # the click-lane: Codespaces linkifies terminal localhost URLs, and a
     # click is a user gesture no popup blocker can eat
     assert "http://localhost:8765/" in post_start
@@ -98,21 +103,30 @@ def test_kiosk_config_adds_the_desktop_lane() -> None:
     attrs_8765 = ports["8765"]
     attrs_6080 = ports["6080"]
     assert isinstance(attrs_8765, dict) and isinstance(attrs_6080, dict)
-    assert attrs_8765["onAutoForward"] == "openBrowser"
+    # the app is already on the kiosk screen; no tab storm from 8765 either.
+    # noVNC keeps openBrowser — it IS the desktop's only door, and one tab
+    # per attach is the price of a remote desktop.
+    assert attrs_8765["onAutoForward"] == "silent"
     assert attrs_6080["onAutoForward"] == "openBrowser"
     post_start = str(cfg["postStartCommand"])
     assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
     assert post_start.count("setsid nohup") == 2  # both daemons detach
+    # chromium waits for the installer port (up to 120 s) instead of the old
+    # flat sleep 6 — the boot may be mid-OpenCode-install first (ADR 0040
+    # addendum, 2026-12-18), and an eager kiosk paints connection-refused
+    assert "for n in" in post_start and "sleep 6" not in post_start
 
 
 def test_attach_script_builds_the_clean_room_on_every_start() -> None:
     script = _attach_script()
     for command in (
         "workbench.action.closeSidebar",
-        "workbench.action.closePanel",
         "workbench.action.closeAuxiliaryBar",
     ):
         assert command in script, command
+    # the panel STAYS open: with auto-forward silent it carries the only
+    # door, and a closePanel there would hide the handle behind the door
+    assert "closePanel" not in script
     # the click-lane link, and NO simpleBrowser lane (the web editor makes
     # it a popup the blocker eats — measured 12-18 on the operator's box)
     assert "localhost:8765" in script

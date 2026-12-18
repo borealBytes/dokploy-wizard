@@ -74,20 +74,33 @@ URL (`https://<codespace>-8765.github.dev` — codespace ports ride the plain
 `github.dev` parent; older boxes use `app.github.dev`), so there is no PIN email
 and no #1752 bounce. `updateContentCommand` installs uv and syncs the
 branch's own lockfile; `postStartCommand` serves `web --port 8765 --bind
-0.0.0.0`; `onAutoForward: "openBrowser"` opens the installer's own tab in
-your browser (in the web editor the Simple Browser preview is a popup the
-blocker eats — measured), and `postAttachCommand` (`tools/codespace-attach.sh`)
-re-applies the clean room on **every** attach — sidebar, terminal panel,
-and chat hidden, one rail click to bring any of them back — then prints
-`http://localhost:8765/` as a click-lane link (a click is a user gesture;
-no popup blocker survives it). The sibling
+0.0.0.0` (`setsid`-detached — a plain `nohup &` gets process-group-killed
+when the lifecycle command returns, and the port answers 502); the port is
+`onAutoForward: "silent"` because in the web editor EVERY auto-forward kind
+is a `window.open` and re-attaches storm the desktop with `?ew=true`
+windows (measured 12-18). The door is `postAttachCommand`
+(`tools/codespace-attach.sh`): sidebar and chat fold away, the terminal
+panel stays open on purpose, and it prints `http://localhost:8765/`
+linkified — one click, one wizard tab, a gesture no popup blocker touches.
+The sibling
 `.devcontainer/kiosk/` config (pick it at create) adds desktop-lite +
 `chromium --kiosk` for the hard-lock crowd; its noVNC port rides the same
 GitHub port auth ("noVNC with no password" — the platform's gate is the
 password). Raise the idle timeout before a cold install (the 10–20 min
 image pulls dominate), and expect a pause mid-run to answer
 "interrupted — rerun converges": lane logs persist, and modify is
-convergence-first (ADR 0007).
+convergence-first (ADR 0007). The boot also **self-provisions OpenCode**:
+when the web verb detects it runs inside the codespace, it installs the
+pinned OpenCode CLI into `~/.opencode/bin` when no binary answers (same
+pin as the Coder workspace template,
+`templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf`; the
+installer assignments ride the bash end of the pipe or the pin no-ops) and
+links it into `~/.local/bin` (the codespace terminal's PATH), then merges
+the captured OpenCode Zen key into opencode's own auth store
+(`$XDG_DATA_HOME/opencode/auth.json`, the `opencode-go` provider entry,
+0600 atomic). Idempotent and never fatal — an existing entry or an
+unparseable store is left alone, a missing key is a quiet skip, and any
+failure is one boot-log line (ADR 0040 addendum, 2026-12-18).
 
 A Codespace is disposable, so the durable artifact is the **portable
 bundle** (also in the TUI, also on the plain web page): **Download bundle**

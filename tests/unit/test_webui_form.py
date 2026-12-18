@@ -314,3 +314,27 @@ def test_profile_actions_do_not_second_guess_the_mode() -> None:
     assert plan.mode == "snapshot"
     # the profiles select itself writes no plan attribute
     assert not hasattr(plan, "profile")
+
+
+def test_native_submit_wins_over_the_hidden_collect_default() -> None:
+    """The codespace-drive regression (ADR 0039 12-18 addendum).
+
+    A real browser posts BOTH the trailing hidden ``action=collect`` and the
+    clicked button's value (the submitter entry rides last, per the HTML
+    form-default spec); a first-wins read made every native Save/Run click a
+    silent collect. The box-measured tell: POST answered 303, the page
+    re-rendered, and no file ever appeared in the export bundle.
+    """
+    plan = InstallPlan()
+    action = apply_form(plan, _page(action=["collect", "save"], root_domain="example.com"))
+    assert action == "save"
+
+    # any named verb beats the hidden default, not just save/run
+    plan2 = InstallPlan()
+    action2 = apply_form(plan2, _page(action=["collect", "add-collaborator"]))
+    assert action2 == "add-collaborator"
+
+    # single-value posts (unit-test shape, draft-replay shape) keep working
+    plan3 = InstallPlan()
+    assert apply_form(plan3, _page(action="run")) == "run"
+    assert apply_form(plan3, _page()) == "collect"

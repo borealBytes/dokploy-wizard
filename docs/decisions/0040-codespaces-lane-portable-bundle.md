@@ -306,3 +306,93 @@ terminal, so a healthy boot says 200 in the one place the user looks). Same
 detach on the kiosk's Chromium lane. ADR 0039's published-installer daemon
 never bit this way because it was launched from a terminal, not a lifecycle
 runner — the trap is Codespaces-shaped, not wizard-shaped.
+
+### Fourth drive (12-18, the operator watching): the auto-forward storm
+
+`onAutoForward: "openBrowser"` did deliver the wizard — the drive's app tab
+went pf-signin → postback → live page with zero clicks after login. But in
+the WEB EDITOR it is a `window.open`, and the web editor re-fires the port
+forward on every attach surface (trust dialog, re-window, reload): the
+operator watched six tabs bloom, several of them `?ew=true` EDITOR windows,
+the same shape the third drive blamed on the popup blocker. The lesson
+generalizes past this lane: in vscode-over-web there is NO gentle auto-open
+— every auto-forward kind is window.open, and blockers or users will
+weaponize it across re-attaches. The lane now lands where the third drive's
+click-lane already pointed: the port is `onAutoForward: "silent"` (forwards
+quietly, Ports panel still knows it), and the attach script keeps the
+terminal panel OPEN on purpose — sidebar and chat fold, the linkified
+`http://localhost:8765/` banner is the one door, one click, one tab, no
+storm. Kiosk follows for 8765 (the app already fills its screen); noVNC
+keeps `openBrowser` because a remote desktop's door is allowed to be a tab.
+The same drive's browser also surfaced ADR 0039's first-wins action bug —
+the Save the operator clicked was a silent collect until that fix.
+
+## Addendum — 2026-12-18: the codespace self-provisions OpenCode (CLI + Zen key)
+
+The ask: an OpenCode Zen key claimed through the installer page should be
+*in* opencode when the codespace's terminal opens, with no
+`opencode auth login` ceremony in between. What landed is the sibling of
+the GitHub email prefill in the web boot (same file, same rules: guarded,
+never fatal, `say()` lines instead of failures):
+
+- **One guard first.** The step runs only when the boot environment names
+  `CODESPACE_NAME` and a `HOME` to hang paths on; everywhere else it is one
+  early return, zero side effects (which is also why the pre-existing
+  codespace-shaped webui tests needed no new seams: their mappings name no
+  home).
+- **Install.** `command -v` (Python's `shutil.which`) plus the two known
+  binary homes (`~/.opencode/bin/opencode`, `~/.local/bin/opencode`) are
+  checked before anything runs; when no binary answers, the official
+  installer runs **once**: `curl -fsSL https://opencode.ai/v2/install |
+  OPENCODE_INSTALL_DIR=~/.opencode/bin VERSION=<pin> bash` — hard 180 s
+  timeout, output streamed to the boot log (never captured). The pin is
+  *the coder workspace template's* pin
+  (`templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf`,
+  `local.opencode_version` = 2.2.5); a test asserts the two stay equal, so
+  a bump moves both ends or it moves none. The template's f17b lesson is
+  copied verbatim: the assignments ride the **bash** end of the pipe or the
+  pin silently no-ops. `~/.opencode/bin` is the installer's own default; a
+  plain `ln -sf` (no sudo — the lifecycle user owns both ends) bridges it
+  to `~/.local/bin`, which the codespace terminal's PATH carries. A failing
+  link is one line, not a failure.
+- **Configure.** The key is read env-file-first —
+  `LITELLM_OPENCODE_GO_API_KEY` (the claim lane writes the file, not the
+  process env), fallback `OPENCODE_GO_API_KEY` (the workspace-side name),
+  then the process environment; tolerant like `build_plan`, a missing or
+  unparseable file simply means "no answer", and no key at all is a quiet
+  skip. The store written is opencode's own file:
+  `$XDG_DATA_HOME/opencode/auth.json` (default `~/.local/share/opencode/`
+  `auth.json`, 0600) — **shape verified against a real on-disk store,
+  2026-12-18** — a JSON object keyed by provider id, the Zen entry
+  `{"opencode-go": {"type": "api", "key": "oc_sk_…"}}`. The naive
+  `"opencode"` is the legacy id (our own `_canonical_ai_default_provider`
+  has always aliased `opencode → opencode-go`), so a presence under either
+  id counts as "the operator already chose one": it wins, one `say()` names
+  the winner, no rewrite. A file that is not a parseable JSON object is
+  left byte-for-byte alone, named. Otherwise the entry merges with every
+  other provider preserved and the file lands atomically (tmp +
+  `os.replace`) at 0600.
+- **Seams.** The subprocess runner and the PATH lookup are injected
+  (`run_web_installer`'s `opencode_run`, `_provision_codespace_opencode`'s
+  `run`/`which`, resolved at call time), so no unit test touches the
+  network.
+
+Two small rides along. The devcontainer probe learned to wait: postStart
+polled after a flat `sleep 3`, and any slow import on first boot answers
+`installer probe: 000` — the ADR's own "a healthy boot says 200 in the one
+place the user looks" would have lied on exactly the boots that worked. It now retries up to 120 s and prints whatever verdict it reaches;
+the kiosk's Chromium launches the same way instead of its flat `sleep 6`
+(an eager kiosk paints connection-refused over the whole desktop).
+`test_devcontainer.py` pins both wait-loops against a regression to flat
+sleeps.
+
+**Verification:** `tests/unit/test_codespace_opencode.py` — the guard
+no-ops (not-a-codespace, no-home), the install skips (PATH and pinned-home
+shapes), the pin on the bash end with the 180 s ceiling, template-pin
+lockstep, the 0600 create (XDG override included), the never-clobber under
+both provider ids, the merge that preserves other providers, corrupt and
+non-object stores left alone, the quiet no-key skip, the invalid env file,
+installer failures (exit and raise) that still seed the key, the symlink
+lane and its one-line failure, and the wiring: the step runs inside
+`run_web_installer` behind the server bind (a page that answers beats a
+page that 502s behind a 180 s install ceiling), through the seams.

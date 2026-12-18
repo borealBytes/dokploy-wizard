@@ -155,14 +155,26 @@ The claim pop-over dialog is ~90% of the viewport. `--host` named mode is the
 durable lane when that matters.
 
 The Codespaces lane (ADR 0040) skips the gate entirely: `.devcontainer/devcontainer.json`
-syncs the branch and serves `web --port 8765 --bind 0.0.0.0`, the **private**
-forwarded port authenticates as the operator's GitHub login, and
-`onAutoForward: "openBrowser"` (a real port tab — the web editor's Simple
-Browser preview is a popup the blocker eats, measured) + the
+syncs the branch and serves `web --port 8765 --bind 0.0.0.0` (postStart's
+daemon is `setsid`-detached — `nohup` alone eats the lifecycle runner's
+process-group kill and the port answers 502), the **private**
+forwarded port authenticates as the operator's GitHub login, and the port
+is `onAutoForward: "silent"` (in the web editor every auto-forward kind is
+a `window.open`; the operator measured a `?ew=true` window storm across
+re-attaches) + the
 `postAttachCommand` clean-room script
-(`tools/codespace-attach.sh`: sidebar/panel/chat hidden on every attach, one
-rail click to restore, plus a click-lane linkified `http://localhost:8765/`)
+(`tools/codespace-attach.sh`: sidebar/chat hidden on every attach, terminal
+panel kept open on purpose, printing the click-lane linkified
+`http://localhost:8765/` — one click opens exactly one wizard tab)
 make the installer the whole first impression.
+The codespace also self-provisions OpenCode on boot (CLI + the saved Zen
+key, ADR 0040 addendum 2026-12-18): the pinned installer runs once when no
+binary answers (same pin as the Coder workspace template,
+`templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf` — assignments
+on the bash end of the pipe), links into `~/.local/bin`, and
+`LITELLM_OPENCODE_GO_API_KEY` is merged into opencode's own `auth.json`
+(`opencode-go` entry, 0600 atomic, an existing entry is never clobbered) —
+codespace-guarded, idempotent, never fatal.
 `.devcontainer/kiosk/` is the sibling hard-lock config (desktop-lite +
 `chromium --kiosk`; noVNC rides the same GitHub port auth). The Host gate
 learned `--allow-host` and the `{CODESPACE_NAME}-{port}.github.dev` pattern

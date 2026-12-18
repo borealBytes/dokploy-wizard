@@ -12,6 +12,10 @@ preview URL (``https://{codespace}-{port}.app.github.dev``) a first-class
 entry — GitHub login is the gate there, so no PIN and no tunnel. When the
 codespace's own ``GITHUB_TOKEN`` can name an email, the PIN/alert recipient
 prefills from it (best effort: a repo-scoped token says nothing, quietly).
+And when the boot runs inside the codespace, it self-provisions OpenCode
+(ADR 0040 addendum, 2026-12-18): the pinned CLI when no binary answers, and
+the captured Zen key merged into opencode's own auth store — best effort
+again, lines in the boot log instead of failures.
 
 The page mutates only the in-process plan; the env file lands on Save, and
 verbs run here, on the operator's machine, exactly where ``dokploy-wizard tui``
@@ -23,7 +27,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import signal
+import subprocess
+import tempfile
 import threading
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -35,9 +42,11 @@ from dokploy_wizard.claim_gateway.cfpin import (
     probe_gate,
     publish,
 )
+from dokploy_wizard.claim_gateway.providers import ENV_OPENCODE_KEY
 from dokploy_wizard.claim_gateway.service import resolve_emails
 from dokploy_wizard.claim_gateway.vendored import tooling_notes, verify_vendor_manifest
 from dokploy_wizard.state.env import parse_env_file
+from dokploy_wizard.state.models import StateValidationError
 from dokploy_wizard.tui.plan import InstallPlan
 from dokploy_wizard.webui.server import WebInstallerServer
 
@@ -121,6 +130,205 @@ def _prefill_email_from_github(
     say(f"prefilled the PIN/alert mailbox from GitHub: {email}")
 
 
+# -- ADR 0040 addendum (2026-12-18): the codespace self-provisions OpenCode ------
+#
+# The Coder workspace template ships the same pinned OpenCode
+# (templates/coder/default-ubuntu-vscode-hermes-desktop/main.tf,
+# `local.opencode_version`); this constant and the installer shape below move
+# in lockstep with it — bump both ends deliberately. The template's f17b
+# lesson applies verbatim here: the VERSION/OPENCODE_INSTALL_DIR assignments
+# MUST ride the bash end of the pipe or the pin silently no-ops. A test
+# asserts the two pins stay equal.
+
+OPENCODE_VERSION = "2.2.5"
+
+# hard ceiling on the installer subprocess (the v2 payload is a few tens of
+# MB; past this the boot declares failure and moves on)
+_OPENCODE_INSTALLER_TIMEOUT = 180
+_OPENCODE_LINK_TIMEOUT = 30
+# the Zen provider id verified in a real auth store (2026-12-18):
+# {"opencode-go": {"type": "api", "key": "…"}} — the naive "opencode" id is
+# the legacy spelling (our own _canonical_ai_default_provider already
+# aliases it); presence under either id counts as "the operator chose one".
+_OPENCODE_AUTH_PROVIDER = "opencode-go"
+_OPENCODE_AUTH_LEGACY = "opencode"
+
+# test seam: (argv, timeout) -> process result; production streams (never
+# captures) output so the installer's progress rides the boot log
+RunCommand = Callable[[Sequence[str], int], "subprocess.CompletedProcess[str]"]
+
+
+def _run_argv(argv: Sequence[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    """Default subprocess seam: no capture, no raise-on-nonzero, hard timeout."""
+    return subprocess.run(list(argv), check=False, text=True, timeout=timeout)  # noqa: S603
+
+
+def _is_executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _opencode_auth_path(home: Path, env: Mapping[str, str]) -> Path:
+    """Where opencode keeps its credential store: ``$XDG_DATA_HOME/opencode/
+    auth.json``, defaulting to ``~/.local/share/opencode/auth.json``
+    (location and 0600 mode verified against a real store, 2026-12-18)."""
+    data_home = env.get("XDG_DATA_HOME", "").strip()
+    base = Path(data_home) if data_home else home / ".local" / "share"
+    return base / "opencode" / "auth.json"
+
+
+def _codespace_opencode_key(env_file: Path | None, env: Mapping[str, str]) -> str:
+    """The wizard-captured Zen key: the env file first (the claim lane writes
+    the file, not the process env), the environment mapping second; the
+    workspace-side name rides as the fallback in both. Tolerant like
+    ``build_plan``: a missing or unparseable file simply means "no answer"."""
+    values: Mapping[str, str] = {}
+    if env_file is not None and env_file.exists():
+        try:
+            values = parse_env_file(env_file).values
+        except (StateValidationError, OSError):
+            values = {}
+    for source in (values, env):
+        for name in (ENV_OPENCODE_KEY, "OPENCODE_GO_API_KEY"):
+            key = source.get(name, "").strip()
+            if key:
+                return key
+    return ""
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _seed_opencode_auth(
+    home: Path,
+    env: Mapping[str, str],
+    env_file: Path | None,
+    say: Callable[[str], None],
+) -> None:
+    """Merge the Zen key into opencode's own auth store, the exact shape
+    ``opencode auth login`` writes. Never clobbers an entry the operator
+    already made, never touches a store it cannot parse."""
+    key = _codespace_opencode_key(env_file, env)
+    if not key:
+        return  # no captured key: quiet skip — there is nothing to seed
+    path = _opencode_auth_path(home, env)
+    store: dict[str, object] = {}
+    if path.exists():
+        try:
+            loaded: object = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            say(f"opencode: {path} is not valid JSON — leaving the operator's store untouched")
+            return
+        if not isinstance(loaded, dict):
+            say(f"opencode: {path} is not a JSON object — leaving it untouched")
+            return
+        store = loaded
+        held = next(
+            (name for name in (_OPENCODE_AUTH_PROVIDER, _OPENCODE_AUTH_LEGACY) if name in store),
+            None,
+        )
+        if held is not None:
+            say(f"opencode: the auth store already carries a {held!r} entry — it wins (no rewrite)")
+            return
+    store[_OPENCODE_AUTH_PROVIDER] = {"type": "api", "key": key}
+    try:
+        _atomic_write_json(path, store)
+    except OSError as error:
+        say(
+            f"opencode: could not write {path} ({error.strerror or error}) "
+            "— no saved key this boot"
+        )
+        return
+    say(f"opencode: saved the Zen key to {path} (provider {_OPENCODE_AUTH_PROVIDER!r})")
+
+
+def _install_codespace_opencode(
+    home: Path,
+    say: Callable[[str], None],
+    *,
+    run: RunCommand,
+) -> None:
+    install_dir = home / ".opencode" / "bin"
+    # the assignments ride the BASH end of the pipe — on the curl end they
+    # configure curl and the pin no-ops (template f17b, measured there);
+    # ~/.opencode/bin is the installer's own default, named for determinism
+    pipeline = (
+        "curl -fsSL https://opencode.ai/v2/install"
+        f" | OPENCODE_INSTALL_DIR={install_dir} VERSION={OPENCODE_VERSION} bash"
+    )
+    try:
+        result = run(["bash", "-c", pipeline], _OPENCODE_INSTALLER_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as error:
+        say(f"opencode: the installer could not run ({error}) — continuing without the CLI")
+        return
+    if result.returncode != 0:
+        say(
+            f"opencode: the installer exited {result.returncode} — continuing without the "
+            "CLI (the auth-store step still runs)"
+        )
+        return
+    say(f"opencode: installed the CLI (pin {OPENCODE_VERSION}) into {install_dir}")
+    binary = install_dir / "opencode"
+    if not _is_executable(binary):
+        say(f"opencode: the installer exited clean but no binary answered at {binary}")
+        return
+    # the codespace terminal has ~/.local/bin on PATH; bridge it with a plain
+    # ln (the lifecycle user owns both ends — no sudo anywhere in this lane)
+    link_dir = home / ".local" / "bin"
+    with contextlib.suppress(OSError):
+        link_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        linked = (
+            run(["ln", "-sf", str(binary), str(link_dir / "opencode")], _OPENCODE_LINK_TIMEOUT)
+            .returncode == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        linked = False
+    if linked:
+        say(f"opencode: linked into {link_dir} (on the codespace terminal PATH)")
+    else:
+        say(f"opencode: could not link into {link_dir} — call {binary} directly")
+
+
+def _provision_codespace_opencode(
+    env: Mapping[str, str],
+    env_file: Path | None,
+    say: Callable[[str], None],
+    *,
+    run: RunCommand | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> None:
+    """Self-provision OpenCode when the web verb boots inside a codespace
+    (ADR 0040 addendum, 2026-12-18): install the pinned CLI when no binary
+    answers, then seed the wizard-captured Zen key into opencode's own auth
+    store. Idempotent and never fatal — every failure prints a line and the
+    installer page boots regardless. The seams resolve at CALL time (not as
+    default args bound at def time), so test monkeypatches reach them."""
+    runner = _run_argv if run is None else run
+    lookup = shutil.which if which is None else which
+    home_name = env.get("HOME", "") if env.get("CODESPACE_NAME") else ""
+    if not home_name:
+        return  # the single guard: not a codespace (a mapping without HOME cannot name one)
+    home = Path(home_name)
+    pinned = (home / ".opencode" / "bin" / "opencode", home / ".local" / "bin" / "opencode")
+    if lookup("opencode") is not None or any(_is_executable(candidate) for candidate in pinned):
+        say("opencode: a CLI already answers — skipping the install step")
+    else:
+        _install_codespace_opencode(home, say, run=runner)
+    _seed_opencode_auth(home, env, env_file, say)
+
+
 def run_web_installer(
     *,
     env_file: Path | None,
@@ -132,6 +340,7 @@ def run_web_installer(
     allow_hosts: Sequence[str] = (),
     environment: Mapping[str, str] | None = None,  # test seam for CODESPACE_* env
     github_fetch: Callable[[str], list[Mapping[str, object]]] = github_account_emails,
+    opencode_run: RunCommand = _run_argv,  # test seam for the codespace OpenCode subprocesses
     publish_fn: Callable[..., PublishedTunnel] = publish,
     probe_fn: Callable[[str], bool | None] = probe_gate,
     say: Callable[[str], None] = _flush_print,
@@ -169,6 +378,10 @@ def run_web_installer(
             say(f"preflight note: {note}")
 
     port = server.start()
+    # AFTER the bind: the page must answer even while a cold-boot OpenCode
+    # install chews its 180 s budget (a codespace that 502s for three minutes
+    # looks broken; booting fast and saying "install failed" looks honest)
+    _provision_codespace_opencode(env, env_file, say, run=opencode_run)
     tunnel: PublishedTunnel | None = None
     stop_wait = threading.Event()
     prior = signal.getsignal(signal.SIGTERM)

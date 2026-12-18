@@ -24,15 +24,21 @@
   "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev",
   // --no-sandbox: the container gives Chromium no user namespace to speak of
   // setsid for both daemons — the lifecycle runner kills unattached children
-  // (measured 12-18; see the ADR's in-container verification note)
-  "postStartCommand": "setsid nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & sleep 6; setsid nohup env DISPLAY=:1 chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 < /dev/null &",
+  // (measured 12-18; see the ADR's in-container verification note). Chromium
+  // WAITS for the port (up to 120 s) instead of a flat sleep: the installer
+  // may be mid-OpenCode-install before it binds (ADR 0040 addendum), and an
+  // eager kiosk paints a connection-refused wall over the whole desktop
+  "postStartCommand": "setsid nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do sleep 5; curl -s -o /dev/null http://127.0.0.1:8765/ && break; done; setsid nohup env DISPLAY=:1 chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 < /dev/null &",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765, 6080],
   "portsAttributes": {
     "8765": {
+      // silent here too: the kiosk desktop already shows the app on its
+      // own screen; an auto-opened browser tab on every attach is storm
+      // fuel (measured 12-18 in the web editor).
       "label": "dokploy-wizard installer",
       "visibility": "private",
-      "onAutoForward": "openBrowser"
+      "onAutoForward": "silent"
     },
     "6080": {
       "label": "noVNC kiosk desktop",

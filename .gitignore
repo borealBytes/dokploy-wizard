@@ -41,3 +41,6 @@ dist/
 # config stay local; only redacted finals under screenshots/<area>/ commit.
 screenshots/raw/
 screenshots/redact.env
+
+# playwright-cli drive artifacts (snapshots/console logs)
+.playwright-cli/

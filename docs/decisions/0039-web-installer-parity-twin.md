@@ -257,3 +257,21 @@ The TUI is unaffected (no edge in the lane). When a durable published link is
 the requirement, `--host` named mode remains the answer: the account's Access
 session outlives a form fill there, and none of this machinery is load-bearing
 on loopback.
+
+### Addendum (2026-12-18): the first real browser found the first-wins bug
+
+Both front-ends had only ever been driven by test harnesses that post one
+`action` field per request. A real browser does not: the form carries a
+trailing hidden `action=collect` (the Validate-&-refresh default), and a
+native submit posts BOTH that hidden value and the clicked button's value —
+with the submitter's entry appended last, per the form-default construction
+order in the HTML spec. `apply_form` read `values[0]`, so every real-browser
+Save/Run/row-button click resolved to `collect`: 303 back, page re-rendered,
+plan quietly rewritten, and nothing ever written to disk. The measured tell
+on the codespace drive: POST answered 303, no flash rendered, and the export
+bundle stayed at the two-entry baseline forever. `apply_form` now reads the
+LAST `action` entry (the submitter wins, spec-guaranteed position); a
+single-value post behaves exactly as before, so the draft-replay lane and
+every existing test stand. Regression pinned in
+`tests/unit/test_webui_form.py`. The unit tests could not catch this because
+they encoded their own form discipline — the browser was the missing test.

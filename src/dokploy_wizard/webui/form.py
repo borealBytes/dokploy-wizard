@@ -62,7 +62,15 @@ def _keep_if_blank(plan: InstallPlan, attr: str, typed: str) -> None:
 
 def apply_form(plan: InstallPlan, form: Form) -> str:
     """Write the whole page into ``plan`` and report the posted action."""
-    action = _value(form, "action", "collect")
+    # LAST wins on ``action``, not first: a real browser submit posts the
+    # trailing hidden ``action=collect`` (page-refresh default) AND the
+    # clicked button's value, and the HTML spec appends the submitter's
+    # entry AFTER all document-order fields. First-wins made every native
+    # Save/Run click resolve to ``collect`` — the silent no-op a real
+    # browser hit on the codespace drive (unit tests posted one action,
+    # so they could not see it). Boxed the same way for any caller.
+    values = form.get("action")
+    action = (values[-1] if values else "collect").strip() or "collect"
     _collect_simple(plan, form)
     _collect_mode(plan, form, action)
     _collect_network(plan, form)
