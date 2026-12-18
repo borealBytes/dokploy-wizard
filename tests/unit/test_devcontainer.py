@@ -32,103 +32,108 @@ def _attach_script() -> str:
     return (ROOT / "tools" / "codespace-attach.sh").read_text(encoding="utf-8")
 
 
-def test_default_config_boots_the_installer_into_a_private_preview() -> None:
+def test_default_config_is_the_kiosk_with_the_passwordless_desktop() -> None:
+    """12-18 inversion: the KIOSK is the default lane (ADR 0040 addendum) —
+    Contabo's bot-check needs a display a human can look at, and the fast
+    headless twin is parked. The default config therefore owes BOTH stories:
+    the installer daemon AND the desktop that shows it."""
     cfg = _load(ROOT / ".devcontainer" / "devcontainer.json")
     assert cfg["image"] == IMAGE
     # the image ships Python 3.12 + pip + this user, and no codespace user —
     # a remoteUser naming a missing user is the recovery-mode bug itself
     assert cfg["remoteUser"] == "vscode"
-    # gh codespace ssh/logs (and the operator's laptop SSH lane) need an
-    # in-container sshd; the slim python image ships none (measured 12-18 —
-    # gh answered "failed to start SSH server" and recommended this feature)
     features = cfg["features"]
     assert isinstance(features, dict)
-    assert any("sshd" in name for name in features)
-    assert cfg["forwardPorts"] == [8765]
-    ports = cfg["portsAttributes"]
-    assert isinstance(ports, dict)
-    lane = ports["8765"]
-    assert isinstance(lane, dict)
-    # the security story: GitHub login is the gate (private port). The door
-    # IS an auto-forward, and exactly one port carries it: the web editor
-    # opens the forwarded URL as one browser tab per attach (12-18 final —
-    # the earlier storm was multi-port opens plus clicked localhost links,
-    # which a browser editor answers with ?ew=true editor windows).
-    assert lane["visibility"] == "private"
-    assert lane["onAutoForward"] == "openBrowser"
-    post_start = str(cfg["postStartCommand"])
-    # setsid: nohup alone dies with the lifecycle runner's process group
-    # (measured 12-18 — GitHub's proxy answered 502 with the boot banner fine)
-    assert "setsid nohup" in post_start
-    # serve the synced venv directly: no uv re-resolution at container start
-    assert ".venv/bin/python -m dokploy_wizard web" in post_start
-    assert "--port 8765" in post_start
-    assert "--bind 0.0.0.0" in post_start
-    # the boot self-probe writes its verdict into the creation log
-    assert "installer probe:" in post_start
-    # and the boot banner echoes the FORWARDED app URL, not a localhost a
-    # browser editor cannot open
-    assert "GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN" in post_start
-    # ADR 0040 addendum (2026-12-18): the probe WAITS, it does not flat-sleep
-    # — a first boot self-provisions OpenCode before binding the port, and
-    # "sleep 3; curl" printed a false 000 on exactly the healthy boots
-    assert "for n in" in post_start and "sleep 3" not in post_start
-    # the click-lane: the boot banner echoes the FORWARDED app URL — a
-    # browser editor has no localhost, and a forwarded URL click opens the
-    # app itself (measured 12-18; the old localhost echo opened an ?ew editor
-    # window instead)
-    assert "https://${CODESPACE_NAME}-8765." in post_start
-    update = cfg["updateContentCommand"]
-    # one boring string: compound maps are spec-legal but earn nothing, and
-    # the Codespaces validator's moods are not worth testing
-    assert isinstance(update, str)
-    assert "python3 -m pip install --user" in update  # root-site is read-only for vscode
-    assert "python3 -m uv sync --extra dev" in update  # module form: no ~/.local/bin PATH bet
-    # ADR 0041: the claim sign-in doors DRIVE from the Codespace (that's where
-    # the web installer and its hub run), so playwright joins the box deps;
-    # the chromium binary itself self-installs on first door use, and the
-    # system libs come from the build (measured 12-18 first drive: the slim
-    # base launches nothing without libatk — the door self-repairs, but the
-    # build lane should not make the human wait for an apt pass)
-    assert "--extra claim" in update
-    assert "install-deps chromium" in update
-    assert "sudo -n" in update  # passwordless in codespaces images; self-repair covers the rest
-    assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
-
-
-def test_kiosk_config_adds_the_desktop_lane() -> None:
-    cfg = _load(ROOT / ".devcontainer" / "kiosk" / "devcontainer.json")
-    assert cfg["image"] == IMAGE
-    assert cfg["remoteUser"] == "vscode"
-    features = cfg["features"]
-    assert isinstance(features, dict)
-    # same sshd lane as the default config (gh codespace ssh needs it)
+    # gh codespace ssh/logs need an in-container sshd (measured 12-18)
     assert any("sshd" in name for name in features)
     desktop = next(opts for name, opts in features.items() if "desktop-lite" in name)
     assert isinstance(desktop, dict)
-    # desktop-lite ships no browser (feature README) — postCreate apt-installs
-    # one, and the noVNC password must be waived explicitly or the ADR's
-    # "GitHub login is the password" claim is a lie (feature default: vscode)
+    assert str(desktop.get("webPort")) == "6080"
+    # the operator rule (12-18): noVNC is PASSWORDLESS because it is not the
+    # gate — GitHub's private-port login is, and you must already be signed
+    # in to this codespace to reach the tab at all. The feature's default
+    # password (vscode) must be explicitly waived or the claim is a lie.
     assert desktop.get("password") == "noPassword"
+    # desktop-lite ships no browser (feature README) — postCreate installs
+    # the kiosk browser; the doors use Playwright's own, libs pre-installed
     assert "chromium" in str(cfg["postCreateCommand"])
     assert cfg["forwardPorts"] == [8765, 6080]
     ports = cfg["portsAttributes"]
     assert isinstance(ports, dict)
-    attrs_8765 = ports["8765"]
-    attrs_6080 = ports["6080"]
-    assert isinstance(attrs_8765, dict) and isinstance(attrs_6080, dict)
-    # the app is already on the kiosk screen; no tab storm from 8765 either.
-    # noVNC keeps openBrowser — it IS the desktop's only door, and one tab
-    # per attach is the price of a remote desktop.
-    assert attrs_8765["onAutoForward"] == "silent"
-    assert attrs_6080["onAutoForward"] == "openBrowser"
+    lane = ports["8765"]
+    assert isinstance(lane, dict)
+    assert lane["visibility"] == "private"
+    # the app is already fullscreen on the kiosk screen — 8765 stays silent;
+    # noVNC is the ONE auto-opened tab (one tab per attach, the price of a
+    # remote desktop, and the Contabo checkbox's hand-off point)
+    assert lane["onAutoForward"] == "silent"
+    novnc = ports["6080"]
+    assert isinstance(novnc, dict) and novnc["visibility"] == "private"
+    assert novnc["onAutoForward"] == "openBrowser"
     post_start = str(cfg["postStartCommand"])
+    # setsid for BOTH daemons: nohup alone dies with the lifecycle runner's
+    # process group (measured 12-18 — GitHub's proxy answered 502)
+    assert post_start.count("setsid nohup") == 2
+    # serve the synced venv directly: no uv re-resolution at container start
+    assert ".venv/bin/python -m dokploy_wizard web" in post_start
+    assert "--port 8765" in post_start
+    assert "--bind 0.0.0.0" in post_start
+    # the display export is load-bearing for the doors: headless-vs-headed
+    # is decided by the WEB SERVER's environment (browser_profile.
+    # has_display), and the lifecycle shell carries no DISPLAY — without
+    # this the kiosk would drive its browsers invisibly
+    assert "setsid nohup env DISPLAY=:1 .venv/bin/python" in post_start
+    # the kiosk browser is the FULLSCREEN main page (the operator ask,
+    # 12-18): chromium --kiosk at the installer, on the virtual display
     assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
-    assert post_start.count("setsid nohup") == 2  # both daemons detach
-    # chromium waits for the installer port (up to 120 s) instead of the old
-    # flat sleep 6 — the boot may be mid-OpenCode-install first (ADR 0040
-    # addendum, 2026-12-18), and an eager kiosk paints connection-refused
-    assert "for n in" in post_start and "sleep 6" not in post_start
+    # the boot self-probe writes its verdict into the creation log; it WAITS
+    # (OpenCode self-provisioning may bind the port late — ADR 0040 addendum)
+    assert "installer probe:" in post_start
+    assert "for n in" in post_start and "sleep 3" not in post_start and "sleep 6" not in post_start
+    # the banner echoes BOTH forwarded URLs — a browser editor has no
+    # localhost, and the noVNC line is the desktop's second door
+    assert "https://${CODESPACE_NAME}-8765." in post_start
+    assert "https://${CODESPACE_NAME}-6080." in post_start
+    update = cfg["updateContentCommand"]
+    assert isinstance(update, str)
+    assert "python3 -m pip install --user" in update  # root-site is read-only for vscode
+    assert "python3 -m uv sync --extra dev" in update  # module form: no ~/.local/bin PATH bet
+    # ADR 0041: the sign-in doors DRIVE from this box — playwright joins the
+    # deps, the system libs come from the build (measured: the slim base
+    # launches nothing without libatk; the door self-repair is the fallback)
+    assert "--extra claim" in update
+    assert "install-deps chromium" in update
+    assert "sudo -n" in update
+    assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
+
+
+def test_the_fast_headless_lane_is_parked_where_nothing_discovers_it() -> None:
+    """The shelving must be REAL: Codespaces discovers .devcontainer/
+    devcontainer.json and FIRST-LEVEL .devcontainer/<id>/devcontainer.json —
+    so the parked twin lives two levels deep, where no picker lists it and
+    no create builds it without an explicit --devcontainer-path."""
+    parked = ROOT / ".devcontainer" / "parked" / "headless" / "devcontainer.json"
+    cfg = _load(parked)
+    # two levels below .devcontainer: below one-level discovery
+    rel = parked.relative_to(ROOT / ".devcontainer")
+    assert rel.parts == ("parked", "headless", "devcontainer.json")
+    # and the old kiosk SIBLING is gone — otherwise its one-level folder
+    # would reappear in the picker as a second (identical) default
+    assert not (ROOT / ".devcontainer" / "kiosk").exists()
+    assert cfg["image"] == IMAGE
+    assert cfg["remoteUser"] == "vscode"
+    update = str(cfg["updateContentCommand"])
+    assert "--extra claim" in update and "install-deps chromium" in update
+    # the fast lane's whole point, kept intact for the day it revives: the
+    # app itself is the auto-opened tab, no desktop in between
+    ports = cfg["portsAttributes"]
+    assert isinstance(ports, dict)
+    lane = ports["8765"]
+    assert isinstance(lane, dict) and lane["onAutoForward"] == "openBrowser"
+    assert cfg["forwardPorts"] == [8765]
+    # the header owes the WHY and the revival recipe (parked ≠ deleted)
+    header = parked.read_text(encoding="utf-8")[:1500]
+    assert "PARKED" in header and "devcontainer.json" in header
 
 
 def test_attach_script_is_pure_text_the_command_lane_was_the_window_storm() -> None:

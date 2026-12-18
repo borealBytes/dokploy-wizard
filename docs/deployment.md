@@ -89,11 +89,17 @@ clean-room calls were themselves the window spawners: each workbench
 command must route into a client window, and an unready workbench answers
 by spawning one (correction 3, 12-18). The quiet desktop is instead
 declarative (`customizations.vscode.settings`).
-The sibling
-`.devcontainer/kiosk/` config (pick it at create) adds desktop-lite +
-`chromium --kiosk` for the hard-lock crowd; its noVNC port rides the same
-GitHub port auth ("noVNC with no password" — the platform's gate is the
-password). Raise the idle timeout before a cold install (the 10–20 min
+The default config itself is
+the **kiosk** since 12-18 (ADR 0040 inversion addendum — the sign-in doors
+need a display a human can look at): desktop-lite + `chromium --kiosk`
+fullscreen at the installer, and the auto-opened tab is noVNC on 6080,
+**passwordless** because GitHub's private-port login already gates the whole
+lane — you cannot reach the desktop without being signed in to this codespace.
+The installer's browser doors therefore run visibly (the daemon carries
+`DISPLAY=:1`): that desktop is where a provider bot-check gets its one human
+click. The fast headless twin (no desktop, app tab auto-opened instead) is
+parked at `.devcontainer/parked/headless/` — below config discovery, one
+file-move from reviving. Raise the idle timeout before a cold install (the 10–20 min
 image pulls dominate), and expect a pause mid-run to answer
 "interrupted — rerun converges": lane logs persist, and modify is
 convergence-first (ADR 0007). The boot also **self-provisions OpenCode**:

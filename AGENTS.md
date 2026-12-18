@@ -207,8 +207,16 @@ present, with or without the Go key). The shared LiteLLM pair is NEVER
 seeded (say()s so when it exists alone); the new pair joins the box-bundle
 scrub and redaction. 0600 atomic, an existing entry is never clobbered —
 codespace-guarded, idempotent, never fatal.
-`.devcontainer/kiosk/` is the sibling hard-lock config (desktop-lite +
-`chromium --kiosk`; noVNC rides the same GitHub port auth). The Host gate
+The default `.devcontainer/devcontainer.json` **is the kiosk** since the
+12-18 inversion (ADR 0040 addendum): desktop-lite + `chromium --kiosk` at
+the installer, and noVNC on 6080 is the single auto-opened tab — passwordless
+by decision, because GitHub's private-port login is the real gate and a second
+password guards nothing. The web daemon runs `env DISPLAY=:1`, so the ADR 0041
+sign-in doors drive a VISIBLE Chromium on that desktop — this is rung 4: a
+Contabo bot-check gets one human click, and `cf_clearance` then rides the box
+profile. The fast headless twin (auto-open the app tab directly, no desktop)
+is parked at `.devcontainer/parked/headless/` — two levels deep, below
+Codespaces' one-level config discovery, so it builds nothing until moved back. The Host gate
 learned `--allow-host` and the `{CODESPACE_NAME}-{port}.github.dev` pattern
 (12-17 measured: codespace ports ride the plain `github.dev` parent; the
 older `app.github.dev` shapes stay allowed for older boxes); the PIN mailbox

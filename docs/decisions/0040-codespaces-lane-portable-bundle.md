@@ -460,3 +460,34 @@ echo (banners cannot open windows); the quiet desktop is declarative
 the pin bans `code --command` on executable lines of the attach script. The
 single-port `openBrowser` lane from correction 2 stands — the auto-opened
 wizard tab itself was never the problem, and never re-fires per command.
+
+## Addendum (2026-12-18) — the kiosk is the default; the headless lane is parked
+
+The ADR-0041 drives decided it by measurement: Contabo's Cloudflare edge
+answers the Codespace's datacenter egress with an interactive bot-check that
+no headless patience lifted (65 s of "Just a moment…"), and ADR 0041's rung 4
+is precisely the lane that survives that: a display with a human looking at
+it. So the two devcontainer configs SWAPPED PLACES —
+
+- `.devcontainer/devcontainer.json` is now the kiosk (desktop-lite +
+  `chromium --kiosk` fullscreen at the installer; noVNC 6080 the single
+  auto-opened tab), carrying everything the headless default had earned:
+  `--extra claim`, the `install-deps` pre-install, the setsid-detached
+  daemons, the waiting probe, and the forwarded-URL banner lines;
+- the web daemon launches under `env DISPLAY=:1` — load-bearing: the doors
+  pick headless from the SERVER's environment, so without the export the
+  kiosk would drive its browsers invisibly and rung 4 would show nothing;
+- **noVNC is passwordless by decision** (the feature default `vscode` is
+  explicitly waived): the handshake is localhost-only inside the box and the
+  only door a visitor passes is GitHub's own private-port login — you cannot
+  reach the desktop without already being signed in to the codespace, so a
+  second password would guard nothing and cost a type per tab;
+- the fast headless twin is parked at `.devcontainer/parked/headless/` —
+  TWO levels below `.devcontainer/`, beneath Codespaces' one-level config
+  discovery, so no picker lists it and no create builds it; reviving it is
+  a file move (its header carries the recipe and the reason: it comes back
+  the day the gate is proven silent or Contabo relaxes cloud-IP rules).
+
+The parked lane stays tested (its own test pins the image, the claim deps,
+the openBrowser promise, and the parked-path shape), so the shelving cannot
+rot silently.

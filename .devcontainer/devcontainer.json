@@ -1,7 +1,14 @@
 {
-  // ADR 0040 — the Codespaces lane. Fork → Codespaces → the web installer is
-  // already up in a preview tab, on this branch's code, with nothing to type
-  // and no PIN: the port is private, so GitHub's own login is the gate.
+  // ADR 0040 — the Codespaces lane, and since the 12-18 inversion the KIOSK
+  // IS the default: this file is what codespace create builds with no
+  // --devcontainer-path. The inversion was forced by measurement, not taste
+  // (ADR 0041 drives): Contabo's Cloudflare edge gates the Codespace's
+  // datacenter IP with an interactive challenge, so the door needs a
+  // display a human can look at — desktop-lite + noVNC is rung 4 of that
+  // ladder, already the repo's sibling config, now the trunk. The fast
+  // headless twin is shelved at .devcontainer/parked/headless/ (two levels
+  // deep, below Codespaces' one-level config discovery, so it builds
+  // nothing until moved back).
   //
   // Image and user, measured on the first drive (2026-12-17): the base
   // ubuntu-24.04 image ships NO python3 and NO `codespace` user — a
@@ -11,36 +18,65 @@
   // that is the remoteUser, and the lifecycle bootstraps uv from pip.
   // updateContentCommand (not postCreate) reruns on every container
   // rebuild from this branch's own lockfile.
-  "name": "dokploy-wizard (installer)",
+  "name": "dokploy-wizard (kiosk)",
   "image": "mcr.microsoft.com/devcontainers/python:3.12",
   "remoteUser": "vscode",
-  // gh codespace ssh / logs need an in-container sshd (measured: the slim
-  // python image has none; the error text itself recommends this feature).
-  // It also gives the operator's laptop the documented key-based SSH lane.
+  // sshd: gh codespace ssh / logs need an in-container sshd (measured: the
+  // slim python image has none; the error text recommends this feature).
+  // desktop-lite brings Xvfb + TigerVNC + noVNC (port 6080). The VNC
+  // password is WAIVED on purpose: the handshake is localhost-only inside
+  // the box, and the only door a visitor actually passes is GitHub's own
+  // port auth (private visibility) — you cannot reach noVNC at all without
+  // being logged into this codespace's GitHub. A second password would
+  // guard nothing and cost a type every tab.
   "features": {
-    "ghcr.io/devcontainers/features/sshd:1": {}
+    "ghcr.io/devcontainers/features/sshd:1": {},
+    "ghcr.io/devcontainers/features/desktop-lite:1": {
+      "webPort": "6080",
+      "password": "noPassword"
+    }
   },
+  // desktop-lite ships NO browser (measured): Debian's chromium is the
+  // KIOSK desktop browser; the doors drive Playwright's own build, whose
+  // system libs the update step pre-installs below.
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends chromium",
+  // --extra claim: the sign-in doors (ADR 0041) DRIVE from here — this box
+  // hosts the hub; the operator's laptop has no product role. install-deps
+  // because the slim base has none of chromium's shared libraries (measured
+  // 12-18 first drive: exit-127 naming libatk); a failed apt pass is a
+  // warning, the door self-repair covers it.
   "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev --extra claim && (sudo -n .venv/bin/python -m playwright install-deps chromium || echo 'install-deps skipped; doors self-repair on first use')",
-  // setsid, not just nohup: the lifecycle runner kills the command's process
-  // GROUP when postStart returns (measured 12-18 — the port answered 502 at
-  // the GitHub proxy while the creation banner had run fine), and nohup only
-  // ignores HUP. The probe line lands in the creation log: a healthy boot
-  // shows "installer probe: 200" right in the terminal that opens. It WAITS
-  // (up to 120 s) instead of sleeping flat: a first boot self-provisions
-  // OpenCode (ADR 0040 addendum) BEFORE binding the port, and a flat sleep
-  // would print "installer probe: 000" on exactly the boots that worked.
-  "postStartCommand": "setsid nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & code=000; for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do sleep 5; code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ || true); [ \"$code\" != 000 ] && break; done; echo \"installer probe: $code\"; echo \"installer: https://${CODESPACE_NAME}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/\"",
+  // setsid for both daemons, not just nohup: the lifecycle runner kills the
+  // command's process GROUP when postStart returns (measured 12-18 — the
+  // port answered 502 while the banner had run fine). DISPLAY=:1 on the
+  // WEB server is load-bearing for the kiosk: the doors pick headless via
+  // the server's own environment (browser_profile.has_display), and the
+  // lifecycle shell carries no DISPLAY — without the export, the kiosk
+  // would drive its browsers invisibly and rung 4 would have nothing to
+  // show. The probe line lands in the creation log ("installer probe:
+  // 200"); it WAITS (up to 120 s) instead of sleeping flat: a first boot
+  // self-provisions OpenCode (ADR 0040 addendum) BEFORE binding the port,
+  // and an eager kiosk paint would freeze a connection-refused wall over
+  // the whole desktop.
+  "postStartCommand": "setsid nohup env DISPLAY=:1 .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & code=000; for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do sleep 5; code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ || true); [ \"$code\" != 000 ] && break; done; echo \"installer probe: $code\"; echo \"installer: https://${CODESPACE_NAME}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/\"; echo \"desktop: https://${CODESPACE_NAME}-6080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/ (noVNC, no password)\"; setsid nohup env DISPLAY=:1 chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 < /dev/null &",
   "postAttachCommand": "bash tools/codespace-attach.sh",
-  "forwardPorts": [8765],
+  "forwardPorts": [8765, 6080],
   "portsAttributes": {
     "8765": {
-      // openBrowser, and EXACTLY one port carries it: in the web editor the
-      // forwarded URL opens as one browser tab per attach (measured 12-18 —
-      // the tab IS the wizard, GitHub login is the key). The earlier storm
-      // was multi-port auto-open plus clicked localhost links, which a
-      // browser editor answers with ?ew=true editor windows — the banner
-      // link now prints the app URL, so both doors are one clean tab.
+      // silent here: the kiosk desktop already shows the app fullscreen on
+      // its own screen, so an auto-opened editor tab would only duplicate
+      // it on every attach. Reach the app through noVNC (the next entry)
+      // or open this label manually when you want the raw page.
       "label": "dokploy-wizard installer",
+      "visibility": "private",
+      "onAutoForward": "silent"
+    },
+    "6080": {
+      // the ONE auto-opened tab is the desktop: GitHub login is the gate,
+      // the VNC handshake needs no password (see the features comment).
+      // This is where a Contabo bot-check gets its one human click, and
+      // where every later door run can be watched typing.
+      "label": "noVNC kiosk desktop",
       "visibility": "private",
       "onAutoForward": "openBrowser"
     }
@@ -48,12 +84,11 @@
   "customizations": {
     "vscode": {
       "settings": {
-        // the clean-room default, declarative: settings hide the noise on
-        // every window from the first paint. The attach script does NOT
-        // rearrange the workbench — a `code --command` on the web client
-        // spawns an extra ?ew=true window whenever the target window is not
-        // ready, and the command is lost anyway (correction 3, 12-18). The
-        // script prints the banner; the settings do the styling.
+        // the clean-room default, declarative (correction 3, 12-18: the
+        // attach script does NOT rearrange the workbench — a `code
+        // --command` on the web client spawns an extra ?ew=true window
+        // whenever the target window is not ready). The script prints the
+        // banner; the settings do the styling.
         "workbench.startupEditor": "none",
         "explorer.autoReveal": false,
         "window.commandCenter": false,
