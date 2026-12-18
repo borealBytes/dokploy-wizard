@@ -1215,6 +1215,18 @@ def test_hub_form_shows_the_door_button_and_its_fields() -> None:
     assert b"name=lane value=browser" in body
     assert b"name=login_user" in body  # the door's own small login form
     assert b"Log in, and the wizard fetches the rest" in body
+    # the live-page catch: a browser-only flow must STILL carry its manual
+    # door as a clickable button — the fields above the <hr> had none
+    assert b"name=lane value=manual" in body
+
+
+def test_hub_manual_button_reaches_the_paste_handler() -> None:
+    hub = ClaimHub((_door_flow(lambda v, log: ClaimOutcome(ok=True)),))
+    _, body = hub.handle("POST", "/door/", "lane=manual&login_user=u@example.invalid")
+    # the stub handler answers its own refusal — proof the manual button IS
+    # the paste door (any lane the router doesn't claim reaches the handler)
+    assert b"paste lane refused" in body
+    assert hub.statuses()["door"] == "failed"
 
 
 def test_nvidia_door_harvests_past_masked_rows_past_the_create_button() -> None:

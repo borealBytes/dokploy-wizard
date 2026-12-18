@@ -206,6 +206,11 @@ def _form_page(flow: ProviderFlow, error: str = "") -> bytes:
         buttons.append(("verify", "Verify a pasted key"))
     if flow.browser is not None:
         buttons.append(("browser", html.escape(flow.browser.button)))
+        if flow.pkce is None:
+            # the paste door must stay clickable: a browser-only flow would
+            # otherwise leave the manual fields with no button to run them
+            # (the pre-door Continue silently WAS the handler — 12-18 pin)
+            buttons.append(("manual", "Verify the pasted values"))
     if buttons:
         submit = (
             "<p>"
