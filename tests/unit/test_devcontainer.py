@@ -56,10 +56,15 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert lane["visibility"] == "private"
     assert lane["onAutoForward"] == "openBrowser"
     post_start = str(cfg["postStartCommand"])
+    # setsid: nohup alone dies with the lifecycle runner's process group
+    # (measured 12-18 — GitHub's proxy answered 502 with the boot banner fine)
+    assert "setsid nohup" in post_start
     # serve the synced venv directly: no uv re-resolution at container start
     assert ".venv/bin/python -m dokploy_wizard web" in post_start
     assert "--port 8765" in post_start
     assert "--bind 0.0.0.0" in post_start
+    # the boot self-probe writes its verdict into the creation log
+    assert "installer probe:" in post_start
     # the click-lane: Codespaces linkifies terminal localhost URLs, and a
     # click is a user gesture no popup blocker can eat
     assert "http://localhost:8765/" in post_start
@@ -97,6 +102,7 @@ def test_kiosk_config_adds_the_desktop_lane() -> None:
     assert attrs_6080["onAutoForward"] == "openBrowser"
     post_start = str(cfg["postStartCommand"])
     assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
+    assert post_start.count("setsid nohup") == 2  # both daemons detach
 
 
 def test_attach_script_builds_the_clean_room_on_every_start() -> None:

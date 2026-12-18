@@ -285,3 +285,24 @@ with "failed to start SSH server" — the slim python image carries no sshd,
 so both configs now install the `sshd:1` feature (the CLI's own error text
 recommends exactly this). Without it the documented key-based SSH lane from
 deployment.md silently lies for codespaces.
+
+### In-container verification (12-18): nohup is not a detach
+
+The sshd feature turned the blind drive into a measured one. A codespace
+built from the flattened config reached `Available` with no recovery banner
+— and the port answered **502 at GitHub's proxy** (the `X-Github-Token:`
+header lane passes the gate outright on `{name}-{port}.app.github.dev`, so
+no browser session is needed to verify the door: 502 means *reached the
+proxy, nothing listening*). The boot banner had run (postAttach proved the
+container), so `postStartCommand` had started the server and something
+killed it when the command returned: the lifecycle runner reaps the
+command's process group, and `nohup` only ignores HUP. The fix is the
+standard detachment — `setsid nohup … < /dev/null &` moves the daemon into
+its own session, out of the group's reach — reproduced in docker as uid
+1000: run postStart inside its own process group, kill the group after the
+command returns, and the installer still answers the port. The command now
+also self-probes (`installer probe: %{http_code}` lands in the creation
+terminal, so a healthy boot says 200 in the one place the user looks). Same
+detach on the kiosk's Chromium lane. ADR 0039's published-installer daemon
+never bit this way because it was launched from a terminal, not a lifecycle
+runner — the trap is Codespaces-shaped, not wizard-shaped.

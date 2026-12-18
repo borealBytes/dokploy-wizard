@@ -21,7 +21,12 @@
     "ghcr.io/devcontainers/features/sshd:1": {}
   },
   "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev",
-  "postStartCommand": "nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 & echo 'installer: http://localhost:8765/'",
+  // setsid, not just nohup: the lifecycle runner kills the command's process
+  // GROUP when postStart returns (measured 12-18 — the port answered 502 at
+  // the GitHub proxy while the creation banner had run fine), and nohup only
+  // ignores HUP. The probe line lands in the creation log: a healthy boot
+  // shows "installer probe: 200" right in the terminal that opens.
+  "postStartCommand": "setsid nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & sleep 3; curl -s -o /dev/null -w 'installer probe: %{http_code}\\n' http://127.0.0.1:8765/ || true; echo 'installer: http://localhost:8765/'",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765],
   "portsAttributes": {

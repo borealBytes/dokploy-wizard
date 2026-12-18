@@ -23,7 +23,9 @@
   "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends chromium",
   "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev",
   // --no-sandbox: the container gives Chromium no user namespace to speak of
-  "postStartCommand": "nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 & sleep 6; DISPLAY=:1 nohup chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 &",
+  // setsid for both daemons — the lifecycle runner kills unattached children
+  // (measured 12-18; see the ADR's in-container verification note)
+  "postStartCommand": "setsid nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & sleep 6; setsid nohup env DISPLAY=:1 chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 < /dev/null &",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765, 6080],
   "portsAttributes": {
