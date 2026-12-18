@@ -128,3 +128,24 @@ and both fetch lanes (submit + retry) route through it (JS pin).
   worker-thread lane (running → done/failed, in-flight page, no second
   Chromium, progress stream), and the mounted end-to-end door on the
   installer origin (write-back + lane log).
+
+## Addendum (2026-12-18, first live drive) — the slim base needs system libs; both lanes now covered
+
+The rebuilt Codespace drove the Contabo door end to end over the token lane.
+The protocol worked first try: `lane=browser` → 200 in-flight refresh page,
+worker thread owned the drive, progress lines (`no chromium yet — installing…`
+→ `chromium installed…`) streamed to the gateway lane log, and a failed
+launch settled into a named-refusal banner on the form. What the banner
+proved: `playwright install chromium` downloads the binary but cannot fix a
+**Debian-slim base missing chromium's shared libraries** — launch died
+`exitCode=127` naming `libatk-1.0.so.0` (the drive's own one-lib verdict was
+drowning in a 4 kB argv dump, which also taught the trimming rule below).
+
+Both lanes are now covered: the devcontainer's `updateContentCommand`
+pre-installs the libs at build (`sudo -n .venv/bin/python -m playwright
+install-deps chromium`, passwordless sudo is the Codespaces norm, and a
+failed apt pass is a warning not a build break), and the door self-repairs
+anywhere else — a launch failure naming shared libraries runs
+`playwright install-deps` (via `sudo -n` off-root, with the exact remedy in
+the refusal when even that fails) and retries once. The refusal carries the
+driver's single decisive line, never the call log.

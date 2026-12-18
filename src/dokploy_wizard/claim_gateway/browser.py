@@ -27,6 +27,7 @@ one-line-fix rule).
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -117,13 +118,43 @@ class ReplayBrowser:
         try:
             self._context = self._playwright.chromium.launch_persistent_context(**kwargs)
         except Exception as exc:
-            if not _wants_browser_install(exc):
-                raise BrowserLaneError(f"chromium would not start: {exc}") from exc
-            # first door on a fresh codespace: pay the download once, visibly
-            self._log("no chromium yet — installing the pinned browser (one-time, ~1 min)…")
-            _install_chromium(self._log)
-            self._context = self._playwright.chromium.launch_persistent_context(**kwargs)
+            self._playwright.stop()
+            self._context = self._launch_after_repair(kwargs, exc)
         self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
+
+    def _launch_after_repair(self, kwargs: dict[str, Any], first: Exception) -> Any:
+        """The two one-time repairs a fresh Codespace needs, then a named refusal.
+
+        Measured 12-18 first drive: the binary self-install fixed itself but
+        python:3.12 (Debian slim) has no chromium shared libs — launch died
+        exitCode=127 naming libatk. So: no binary → install; no libs →
+        install-deps (sudo -n where we are not root); either repair retries
+        the launch ONCE, and a still-failing launch refuses with the driver's
+        single decisive line, never the whole call log.
+        """
+        if not (_wants_browser_install(first) or _wants_deps(first)):
+            raise BrowserLaneError(f"chromium would not start: {_driver_error(first)}") from first
+        self._log("no chromium yet — installing the pinned browser (one-time, ~1 min)…")
+        _install_chromium(self._log)
+        try:
+            return self._retry_launch(kwargs)
+        except Exception as exc:
+            if not _wants_deps(exc):
+                raise BrowserLaneError(f"chromium would not start: {_driver_error(exc)}") from exc
+        self._log("chromium needs system libraries — installing them (one-time)…")
+        _install_deps(self._log)
+        try:
+            context = self._retry_launch(kwargs)
+        except Exception as exc:
+            raise BrowserLaneError(f"chromium would not start: {_driver_error(exc)}") from exc
+        self._log("system libraries in place — chromium will remember this login")
+        return context
+
+    def _retry_launch(self, kwargs: dict[str, Any]) -> Any:
+        from playwright.sync_api import sync_playwright
+
+        self._playwright = sync_playwright().start()
+        return self._playwright.chromium.launch_persistent_context(**kwargs)
 
     # -- ReplayBrowserApi ---------------------------------------------------------
 
@@ -248,6 +279,22 @@ def _wants_browser_install(exc: Exception) -> bool:
     return "Executable doesn't exist" in text or "playwright install" in text
 
 
+def _wants_deps(exc: Exception) -> bool:
+    text = str(exc)
+    return "shared libraries" in text or "cannot open shared object" in text
+
+
+def _driver_error(exc: Exception) -> str:
+    """The driver's call log is pages; the refusal needs the ONE line that
+    names the cause (measured 12-18: the banner drowned a one-lib verdict in
+    a 4 kB argv dump)."""
+    for line in str(exc).splitlines():
+        stripped = line.strip()
+        if "error while loading shared libraries" in stripped or "[err]" in stripped:
+            return stripped.split("[err] ", 1)[-1][:300]
+    return str(exc).splitlines()[0][:300] if str(exc) else repr(exc)
+
+
 def _install_chromium(log: LogFn) -> None:
     proc = subprocess.run(  # noqa: S603 — this interpreter's own playwright module
         [sys.executable, "-m", "playwright", "install", "chromium"],
@@ -260,6 +307,24 @@ def _install_chromium(log: LogFn) -> None:
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or ["no output"]
         raise BrowserLaneError(f"the chromium self-install failed: {tail[0][:200]}")
     log("chromium installed — the profile will remember this login")
+
+
+def _install_deps(log: LogFn) -> None:
+    """apt-level chromium deps; needs root, and the Codespaces user has
+    passwordless sudo — everywhere else the refusal says what to run."""
+    cmd = [sys.executable, "-m", "playwright", "install-deps", "chromium"]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n", *cmd]
+    proc = subprocess.run(  # noqa: S603 — pinned above, this interpreter's module
+        cmd, capture_output=True, text=True, check=False, timeout=900
+    )
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or ["no output"]
+        raise BrowserLaneError(
+            f"the chromium system-deps install failed: {tail[0][:200]} "
+            "(remedy: run `playwright install-deps chromium` as root)"
+        )
+    log("system libraries installed")
 
 
 def make_factory(

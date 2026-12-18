@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -21,8 +24,13 @@ from typing import Any, cast
 
 import pytest
 
+from dokploy_wizard.claim_gateway import browser as browser_module
 from dokploy_wizard.claim_gateway import cfpin
-from dokploy_wizard.claim_gateway.browser import BrowserLaneError
+from dokploy_wizard.claim_gateway.browser import (
+    BrowserLaneError,
+    _driver_error,
+    _wants_deps,
+)
 from dokploy_wizard.claim_gateway.cfpin import CfPinError
 from dokploy_wizard.claim_gateway.contabo import API_ACCESS_URL, make_contabo_flow
 from dokploy_wizard.claim_gateway.hub import (
@@ -166,7 +174,7 @@ def test_publish_quick_mode_parses_banner_url() -> None:
             "==================================================================\n",
         ]
     )
-    seen: dict[str, object] = {}
+    seen: dict[str, Any] = {}
 
     def capturing_popen(cmd: list[str], **kwargs: object) -> Any:
         seen.update(kwargs)
@@ -1259,3 +1267,40 @@ def test_opencode_door_names_the_page_when_it_yields_no_key() -> None:
     assert not outcome.ok
     assert "gave up no key" in outcome.error
     assert "headings=API Access" in outcome.error  # describe_page rode along
+
+
+def test_the_driver_dump_is_trimmed_to_the_line_that_names_the_cause() -> None:
+    # measured 12-18 first drive: a 4 kB argv dump hid the one-lib verdict
+    dump = (
+        "TargetClosedError: BrowserType.launch_persistent_context: ... closed\n"
+        "Browser logs:\n<launching> /home/vscode/.cache/.../chrome-headless-shell ...\n"
+        "  - [pid=536][err] .../chrome-headless-shell: error while loading shared "
+        "libraries: libatk-1.0.so.0: cannot open shared object file: No such file "
+        "or directory\n  - [pid=536] <kill>\n"
+    )
+    err = RuntimeError(dump)
+    assert _wants_deps(err)
+    message = _driver_error(err)
+    assert "libatk-1.0.so.0" in message
+    assert "<launching>" not in message and len(message) < 320
+
+
+def test_the_deps_install_asks_for_sudo_off_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    class _P:
+        returncode, stdout, stderr = 0, "", ""
+
+    def fake_run(cmd: "list[str]", **kwargs: object) -> _P:
+        seen["cmd"] = cmd
+        seen["timeout"] = kwargs["timeout"]
+        return _P()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    logs: list[str] = []
+    browser_module._install_deps(logs.append)
+    assert seen["cmd"][:2] == ["sudo", "-n"]
+    assert seen["cmd"][2:] == [
+        sys.executable, "-m", "playwright", "install-deps", "chromium"
+    ]

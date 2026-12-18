@@ -109,8 +109,10 @@ Every claim lane is now **two doors** (ADR 0041): a paste/manual door, and
 a **sign-in door** that asks only for a normal login. The human types the
 provider's email+password (plus an optional 2FA code, or a link pasted from
 a login email) into the form; the wizard replays it at the provider's own
-pages **on the Codespace** (Playwright is `--extra claim` there, Chromium
-self-installs on first door use with progress lines), harvests the
+pages **on the Codespace** (Playwright is `--extra claim` there; the build
+pre-installs chromium's system libs, the binary self-installs on first door use
+with progress lines, and a libs-missing launch self-repairs via
+`playwright install-deps`), harvests the
 credential from the logged-in session — Contabo READS the client pair off
 the API Access card and sets the API password on the card's own form,
 NVIDIA/OpenCode harvest past masked rows clicking the page's own create

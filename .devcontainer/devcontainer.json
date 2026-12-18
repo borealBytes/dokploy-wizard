@@ -20,7 +20,7 @@
   "features": {
     "ghcr.io/devcontainers/features/sshd:1": {}
   },
-  "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev --extra claim",
+  "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev --extra claim && (sudo -n .venv/bin/python -m playwright install-deps chromium || echo 'install-deps skipped; doors self-repair on first use')",
   // setsid, not just nohup: the lifecycle runner kills the command's process
   // GROUP when postStart returns (measured 12-18 — the port answered 502 at
   // the GitHub proxy while the creation banner had run fine), and nohup only
