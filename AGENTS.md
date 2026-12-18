@@ -157,9 +157,12 @@ durable lane when that matters.
 The Codespaces lane (ADR 0040) skips the gate entirely: `.devcontainer/devcontainer.json`
 syncs the branch and serves `web --port 8765 --bind 0.0.0.0`, the **private**
 forwarded port authenticates as the operator's GitHub login, and
-`onAutoForward: "openPreview"` + the `postAttachCommand` clean-room script
+`onAutoForward: "openBrowser"` (a real port tab — the web editor's Simple
+Browser preview is a popup the blocker eats, measured) + the
+`postAttachCommand` clean-room script
 (`tools/codespace-attach.sh`: sidebar/panel/chat hidden on every attach, one
-rail click to restore) make the installer tab the whole first impression.
+rail click to restore, plus a click-lane linkified `http://localhost:8765/`)
+make the installer the whole first impression.
 `.devcontainer/kiosk/` is the sibling hard-lock config (desktop-lite +
 `chromium --kiosk`; noVNC rides the same GitHub port auth). The Host gate
 learned `--allow-host` and the `{CODESPACE_NAME}-{port}.github.dev` pattern

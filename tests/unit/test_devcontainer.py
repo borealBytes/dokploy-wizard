@@ -43,15 +43,20 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert isinstance(ports, dict)
     lane = ports["8765"]
     assert isinstance(lane, dict)
-    # the security story: GitHub login is the gate (private port), and the
-    # installer tab opens itself — no PIN, no tunnel, no #1752 bounce
+    # the security story: GitHub login is the gate (private port). The
+    # door- opener is a real browser tab (openBrowser): in the web editor
+    # the Simple Browser preview IS a popup (measured 12-18: LibreWolf ate
+    # it; allowing it gave another ?ew=true editor window, not the app)
     assert lane["visibility"] == "private"
-    assert lane["onAutoForward"] == "openPreview"
+    assert lane["onAutoForward"] == "openBrowser"
     post_start = str(cfg["postStartCommand"])
     # serve the synced venv directly: no uv re-resolution at container start
     assert ".venv/bin/python -m dokploy_wizard web" in post_start
     assert "--port 8765" in post_start
     assert "--bind 0.0.0.0" in post_start
+    # the click-lane: Codespaces linkifies terminal localhost URLs, and a
+    # click is a user gesture no popup blocker can eat
+    assert "http://localhost:8765/" in post_start
     update = cfg["updateContentCommand"]
     # one boring string: compound maps are spec-legal but earn nothing, and
     # the Codespaces validator's moods are not worth testing
@@ -75,6 +80,13 @@ def test_kiosk_config_adds_the_desktop_lane() -> None:
     assert desktop.get("password") == "noPassword"
     assert "chromium" in str(cfg["postCreateCommand"])
     assert cfg["forwardPorts"] == [8765, 6080]
+    ports = cfg["portsAttributes"]
+    assert isinstance(ports, dict)
+    attrs_8765 = ports["8765"]
+    attrs_6080 = ports["6080"]
+    assert isinstance(attrs_8765, dict) and isinstance(attrs_6080, dict)
+    assert attrs_8765["onAutoForward"] == "openBrowser"
+    assert attrs_6080["onAutoForward"] == "openBrowser"
     post_start = str(cfg["postStartCommand"])
     assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
 
@@ -87,8 +99,11 @@ def test_attach_script_builds_the_clean_room_on_every_start() -> None:
         "workbench.action.closeAuxiliaryBar",
     ):
         assert command in script, command
-    assert "simpleBrowser.show" in script  # the preview fallback lane
-    assert "CODESPACE_NAME" in script
+    # the click-lane link, and NO simpleBrowser lane (the web editor makes
+    # it a popup the blocker eats — measured 12-18 on the operator's box)
+    assert "localhost:8765" in script
+    assert "code --command simpleBrowser" not in script  # the call, not the prose
+    assert "CODESPACE_NAME" not in script  # the URL needs no name anymore
     # hidden, never locked: the script closes views, it never touches
     # activityBar.location or disables the workbench UI
     assert "activityBar.location" not in script

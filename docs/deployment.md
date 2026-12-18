@@ -74,10 +74,13 @@ URL (`https://<codespace>-8765.github.dev` — codespace ports ride the plain
 `github.dev` parent; older boxes use `app.github.dev`), so there is no PIN email
 and no #1752 bounce. `updateContentCommand` installs uv and syncs the
 branch's own lockfile; `postStartCommand` serves `web --port 8765 --bind
-0.0.0.0`; `onAutoForward: "openPreview"` makes the Simple Browser tab the
-first thing you see, and `postAttachCommand` (`tools/codespace-attach.sh`)
+0.0.0.0`; `onAutoForward: "openBrowser"` opens the installer's own tab in
+your browser (in the web editor the Simple Browser preview is a popup the
+blocker eats — measured), and `postAttachCommand` (`tools/codespace-attach.sh`)
 re-applies the clean room on **every** attach — sidebar, terminal panel,
-and chat hidden, one rail click to bring any of them back. The sibling
+and chat hidden, one rail click to bring any of them back — then prints
+`http://localhost:8765/` as a click-lane link (a click is a user gesture;
+no popup blocker survives it). The sibling
 `.devcontainer/kiosk/` config (pick it at create) adds desktop-lite +
 `chromium --kiosk` for the hard-lock crowd; its noVNC port rides the same
 GitHub port auth ("noVNC with no password" — the platform's gate is the

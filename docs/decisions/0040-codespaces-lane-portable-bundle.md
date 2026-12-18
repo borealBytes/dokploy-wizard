@@ -258,3 +258,24 @@ the interpreter cannot disagree about its own HOME. Re-driven as uid 1000 in
 docker: sync, serve, page. (The compound map is spec-legal and my local CLI
 run passed with it; the flattening is caution, not a reproduced culprit —
 the creation log, once read, stays the authority on what actually refused.)
+
+### Third drive (2026-12-18): the web editor's Simple Browser is a popup
+
+The flattened config booted the container clean — recovery mode was the
+compound/pip story, done. What broke instead was the LAST MILE, and only in
+the WEB editor (the reason this lane exists): `onAutoForward: "openPreview"`
+is implemented as `simpleBrowser.show`, which on vscode-over-web opens a
+**popup window** — LibreWolf blocked it (operator screenshot: the Retry
+dialog), and allowing popups delivered… another editor window at
+`?ew=true` with an untitled file, not the app. Verdict: in the browser
+there is no inline preview tab to open; the only non-popup door with a
+gesture is the linkified terminal URL, and the only zero-click door is a
+real tab. The lane now ships both: port 8765 is `openBrowser` (the port
+URL as its own browser tab, popup-allowed-once), and `postAttachCommand`
+prints `http://localhost:8765/` — Codespaces linkifies terminal localhost
+URLs, the click auto-forwards, and no blocker touches a gesture. The
+simpleBrowser fallback is deleted, the attach script keeps the clean room
+and the link, and the ADR's Decision text keeps its original openPreview
+plan with THIS annotation as its correction. Desktop-attached codespaces
+(desktop VS Code) were never affected — inline Simple Browser works there;
+the web is the first-class citizen of this lane, so the web shape wins.

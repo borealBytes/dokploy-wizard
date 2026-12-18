@@ -29,7 +29,7 @@
     "8765": {
       "label": "dokploy-wizard installer",
       "visibility": "private",
-      "onAutoForward": "openPreview"
+      "onAutoForward": "openBrowser"
     },
     "6080": {
       "label": "noVNC kiosk desktop",
