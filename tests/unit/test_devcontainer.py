@@ -38,6 +38,12 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     # the image ships Python 3.12 + pip + this user, and no codespace user —
     # a remoteUser naming a missing user is the recovery-mode bug itself
     assert cfg["remoteUser"] == "vscode"
+    # gh codespace ssh/logs (and the operator's laptop SSH lane) need an
+    # in-container sshd; the slim python image ships none (measured 12-18 —
+    # gh answered "failed to start SSH server" and recommended this feature)
+    features = cfg["features"]
+    assert isinstance(features, dict)
+    assert any("sshd" in name for name in features)
     assert cfg["forwardPorts"] == [8765]
     ports = cfg["portsAttributes"]
     assert isinstance(ports, dict)
@@ -72,6 +78,8 @@ def test_kiosk_config_adds_the_desktop_lane() -> None:
     assert cfg["remoteUser"] == "vscode"
     features = cfg["features"]
     assert isinstance(features, dict)
+    # same sshd lane as the default config (gh codespace ssh needs it)
+    assert any("sshd" in name for name in features)
     desktop = next(opts for name, opts in features.items() if "desktop-lite" in name)
     assert isinstance(desktop, dict)
     # desktop-lite ships no browser (feature README) — postCreate apt-installs

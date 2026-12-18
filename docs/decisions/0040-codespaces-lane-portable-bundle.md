@@ -279,3 +279,9 @@ and the link, and the ADR's Decision text keeps its original openPreview
 plan with THIS annotation as its correction. Desktop-attached codespaces
 (desktop VS Code) were never affected — inline Simple Browser works there;
 the web is the first-class citizen of this lane, so the web shape wins.
+
+The same drive pinned the operator-lane gap: `gh codespace logs/ssh` died
+with "failed to start SSH server" — the slim python image carries no sshd,
+so both configs now install the `sshd:1` feature (the CLI's own error text
+recommends exactly this). Without it the documented key-based SSH lane from
+deployment.md silently lies for codespaces.

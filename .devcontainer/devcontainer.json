@@ -14,6 +14,12 @@
   "name": "dokploy-wizard (installer)",
   "image": "mcr.microsoft.com/devcontainers/python:3.12",
   "remoteUser": "vscode",
+  // gh codespace ssh / logs need an in-container sshd (measured: the slim
+  // python image has none; the error text itself recommends this feature).
+  // It also gives the operator's laptop the documented key-based SSH lane.
+  "features": {
+    "ghcr.io/devcontainers/features/sshd:1": {}
+  },
   "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev",
   "postStartCommand": "nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 & echo 'installer: http://localhost:8765/'",
   "postAttachCommand": "bash tools/codespace-attach.sh",
