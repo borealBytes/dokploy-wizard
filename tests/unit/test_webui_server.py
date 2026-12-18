@@ -610,3 +610,16 @@ def test_page_js_carries_the_fetch_flash_lane(server: _App) -> None:
     assert '"x-dw-fetch": "1"' in page  # the header stamp
     assert "dw-flash-once" in page  # the one-shot restash key
     assert "showStashedFlash" in page  # and its painter
+
+
+def test_page_puts_the_action_default_before_every_button(server: _App) -> None:
+    """Position pin for the 12-18 drive: browsers list the clicked submitter's
+    entry at its DOCUMENT position, so the hidden ``action=collect`` default
+    must precede the buttons — a trailing default shadowed every real click
+    (form.apply_form's precedence rule is the belt; this is the braces)."""
+    app, client = server
+    del app
+    page = client.get("/")[1]
+    hidden = page.index('<input type="hidden" name="action" value="collect">')
+    for verb in ("save", "run", "export-bundle", "load-profile"):
+        assert hidden < page.index(f'name="action" value="{verb}"'), verb

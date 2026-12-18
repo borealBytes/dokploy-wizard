@@ -749,6 +749,11 @@ def render_page(
         kind, message = state.flash
         parts.append(f'<div class="flash {kind}">{_esc(message)}</div>')
     parts.append('<form id="installer" method="post" action="/">')
+    # The refresh-default hidden goes FIRST, before every button: browsers
+    # list the clicked submitter's entry at its document position, so a
+    # trailing default silently shadowed every real click until the 12-18
+    # codespace drive (form.apply_form's precedence fix is the belt).
+    parts.append('<input type="hidden" name="action" value="collect">')
     parts.append(f'<input type="hidden" name="token" value="{_esc(state.token)}">')
     # every real page POST carries this marker: it is what lets the collect
     # lane tell an UNticked checkbox (key absent) from a hand-built form body
@@ -793,7 +798,6 @@ def render_page(
             f'<section id="claim-disclosure"><h2>Claim &amp; configure your tailnet</h2>'
             f"<p>{disclosure}</p>{panel}</section>"
         )
-    parts.append('<input type="hidden" name="action" value="collect">')
     parts.append('<p><button name="action" value="collect">Validate &amp; refresh</button></p>')
     parts.append("</form>")
     parts.append(_overlay_html(state.overlay, state))

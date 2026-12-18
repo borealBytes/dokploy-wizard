@@ -62,15 +62,19 @@ def _keep_if_blank(plan: InstallPlan, attr: str, typed: str) -> None:
 
 def apply_form(plan: InstallPlan, form: Form) -> str:
     """Write the whole page into ``plan`` and report the posted action."""
-    # LAST wins on ``action``, not first: a real browser submit posts the
-    # trailing hidden ``action=collect`` (page-refresh default) AND the
-    # clicked button's value, and the HTML spec appends the submitter's
-    # entry AFTER all document-order fields. First-wins made every native
-    # Save/Run click resolve to ``collect`` — the silent no-op a real
-    # browser hit on the codespace drive (unit tests posted one action,
-    # so they could not see it). Boxed the same way for any caller.
-    values = form.get("action")
-    action = (values[-1] if values else "collect").strip() or "collect"
+    # PRECEDENCE, not position. A real browser posts BOTH the hidden
+    # ``action=collect`` page-refresh default AND the clicked button's
+    # value, and Chromium orders the submitter entry at its DOCUMENT
+    # position (measured 12-18 against a live page — the HTML spec's
+    # "append submitter last" applies to submitter-without-a-listed-entry;
+    # a rendered submit button is listed in tree order, and the hidden
+    # default lived after every button). First-wins and last-wins each
+    # broke half the buttons depending on DOM layout; any concrete action
+    # beats the collect default, and among several the last non-default
+    # wins. Boxed for any caller.
+    values = [value.strip() for value in form.get("action", ())]
+    specific = [value for value in values if value and value != "collect"]
+    action = specific[-1] if specific else "collect"
     _collect_simple(plan, form)
     _collect_mode(plan, form, action)
     _collect_network(plan, form)

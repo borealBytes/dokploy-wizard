@@ -292,3 +292,19 @@ doctrine, now client-side, same draft-restore semantics, native (no-fetch)
 submits unchanged. Three regression tests + a JS pin; discovered while
 driving ADR 0040's box (the banner's `?ew=true` finding is recorded there,
 correction 3).
+
+### Same-day correction: the action read is PRECEDENCE, not position
+
+The addendum above (and the drive before it) reasoned that the spec appends
+the submitter's entry last and "fixed" first-wins into last-wins. The live
+box then showed a Save click still resolving to a silent collect: Chromium
+lists the clicked button's entry at its **document position** (the
+"append submitter" step only covers a submitter with no listed entry — a
+rendered submit button is listed in the tree walk, and our hidden
+`action=collect` default sat AFTER every button, so the posted pairs read
+`[save, collect]`). Neither first-wins nor last-wins is layout-safe.
+`apply_form` now resolves by PRECEDENCE: any concrete verb beats the
+`collect` default; among concrete verbs the last wins — and `render.py`
+moves the hidden default to the top of the form (position pin in
+test_webui_server). Two tests pin both orders plus the double-collect
+refresh case. The fetch-lane flash fix above stands independent of this.

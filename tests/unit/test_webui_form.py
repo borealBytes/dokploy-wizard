@@ -317,22 +317,33 @@ def test_profile_actions_do_not_second_guess_the_mode() -> None:
 
 
 def test_native_submit_wins_over_the_hidden_collect_default() -> None:
-    """The codespace-drive regression (ADR 0039 12-18 addendum).
+    """The codespace-drive regression (ADR 0039 12-18, corrected same day).
 
-    A real browser posts BOTH the trailing hidden ``action=collect`` and the
-    clicked button's value (the submitter entry rides last, per the HTML
-    form-default spec); a first-wins read made every native Save/Run click a
-    silent collect. The box-measured tell: POST answered 303, the page
-    re-rendered, and no file ever appeared in the export bundle.
+    A real browser posts BOTH the hidden ``action=collect`` default and the
+    clicked button's value — and Chromium orders the entries by DOCUMENT
+    position, not "submitter last" (measured against the live page: the old
+    DOM put the hidden after every button, so the posted pairs were
+    ``[save, collect]`` and a last-wins read STILL resolved to a silent
+    collect). Precedence is layout-proof: any concrete verb beats the
+    default; among several concrete verbs the last wins.
     """
+    # the real browser's order with the hidden AFTER the button (old DOM)
     plan = InstallPlan()
-    action = apply_form(plan, _page(action=["collect", "save"], root_domain="example.com"))
+    action = apply_form(plan, _page(action=["save", "collect"], root_domain="example.com"))
     assert action == "save"
+
+    # and the order with the hidden FIRST (new DOM, render.py pins it)
+    plan_b = InstallPlan()
+    assert apply_form(plan_b, _page(action=["collect", "save"])) == "save"
 
     # any named verb beats the hidden default, not just save/run
     plan2 = InstallPlan()
     action2 = apply_form(plan2, _page(action=["collect", "add-collaborator"]))
     assert action2 == "add-collaborator"
+
+    # the refresh button posts the default twice: still a plain collect
+    plan_c = InstallPlan()
+    assert apply_form(plan_c, _page(action=["collect", "collect"])) == "collect"
 
     # single-value posts (unit-test shape, draft-replay shape) keep working
     plan3 = InstallPlan()
