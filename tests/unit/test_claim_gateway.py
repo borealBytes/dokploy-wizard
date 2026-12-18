@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import html
+import json
+import re
 import shutil
 import threading
 import urllib.error
@@ -20,8 +23,16 @@ import pytest
 from dokploy_wizard.claim_gateway import cfpin
 from dokploy_wizard.claim_gateway.cfpin import CfPinError
 from dokploy_wizard.claim_gateway.contabo import make_contabo_flow
-from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome, FormField, ProviderFlow
+from dokploy_wizard.claim_gateway.hub import (
+    ClaimHub,
+    ClaimOutcome,
+    FormField,
+    PkceLane,
+    ProviderFlow,
+)
 from dokploy_wizard.claim_gateway.providers import (
+    OPENROUTER_AUTH_URL,
+    OPENROUTER_EXCHANGE_URL,
     make_nvidia_flow,
     make_opencode_flow,
     make_openrouter_flow,
@@ -739,3 +750,225 @@ def test_hub_handle_serves_forms_and_404s_off_router() -> None:
     assert hub.handle("GET", "/other/", None)[0] == 404
     status, body = hub.handle("GET", "/", None)
     assert status == 200 and b"/solo/" in body
+
+
+# ------------------------------------------------------ PKCE sign-in lane
+# (ADR 0038 OpenRouter addendum, 12-18: the operator rejected the paste forms —
+# "it should be taking care of the login and provisioning automatically". The
+# hub drives a full PKCE round; OpenRouter's docs define the shapes.)
+
+
+def _pkce_flow(
+    exchanges: list[tuple[str, str]],
+    pasted: list[dict[str, str]],
+    outcomes: list[ClaimOutcome],
+    *,
+    key: str = "sk-tested",
+) -> ProviderFlow:
+    def handle(values: Mapping[str, str]) -> ClaimOutcome:
+        pasted.append(dict(values))
+        return ClaimOutcome(ok=True, receipts=("pasted lane verified",))
+
+    def exchange(code: str, verifier: str) -> str:
+        exchanges.append((code, verifier))
+        return key
+
+    return ProviderFlow(
+        slug="pk",
+        title="PKCE lane",
+        blurb="Sign in, get a key.",
+        fields=(FormField("label", "Key label", default="dw"),),
+        handler=handle,
+        pkce=PkceLane(
+            authorize_base="https://provider.invalid/auth",
+            exchange=exchange,
+            env_key="LITELLM_OPENROUTER_API_KEY",
+            env_key_cli="OPENROUTER_CLI_API_KEY",
+            provider_label="Provider",
+        ),
+    )
+
+
+def _pkce_hub(
+    exchanges: list[tuple[str, str]],
+    pasted: list[dict[str, str]],
+    outcomes: list[ClaimOutcome],
+) -> ClaimHub:
+    return ClaimHub(
+        (_pkce_flow(exchanges, pasted, outcomes),),
+        on_outcome=lambda _slug, outcome: outcomes.append(outcome),
+    )
+
+
+def _authorize_link(hub: ClaimHub, form: str = "lane=signin&label=my-key") -> dict[str, str]:
+    status, body = hub.handle("POST", "/pk/", form, mount="https://installer.invalid")
+    assert status == 200
+    match = re.search(r'href="([^"]+)"', html.unescape(body.decode()))
+    assert match is not None
+    return dict(urllib.parse.parse_qsl(urllib.parse.urlparse(match.group(1)).query))
+
+
+def test_pkce_form_offers_the_two_lanes_explicitly() -> None:
+    hub = _pkce_hub([], [], [])
+    _, body = hub.handle("GET", "/pk/", None)
+    assert b'name=lane value=signin' in body  # the zero-paste door
+    assert b"name=lane value=verify" in body  # the paste door stays
+
+
+def test_pkce_signin_start_builds_the_measured_authorize_roundtrip() -> None:
+    hub = _pkce_hub([], [], [])
+    qs = _authorize_link(hub)
+    assert qs["code_challenge_method"] == "S256"
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", qs["code_challenge"])
+    assert qs["key_label"] == "my-key"  # prefill param, measured docs shape
+    assert qs["callback_url"] == "https://installer.invalid/pk/callback"
+    assert qs["state"]
+    # the verifier rides the hub, never the URL (the whole point of PKCE)
+    assert "code_verifier" not in hub.handle("POST", "/pk/", "lane=signin", mount="")[1].decode()
+
+
+def test_pkce_callback_mints_records_and_fires_the_writeback_once() -> None:
+    exchanges: list[tuple[str, str]] = []
+    outcomes: list[ClaimOutcome] = []
+    hub = _pkce_hub(exchanges, [], outcomes)
+    qs = _authorize_link(hub)
+    callback = "/pk/callback?" + urllib.parse.urlencode(
+        {"code": "c-1", "state": qs["state"]}
+    )
+    status, body = hub.handle("GET", callback, None)
+    assert status == 200 and b"Received" in body
+    assert exchanges and exchanges[0][0] == "c-1"  # code travels; verifier stays home
+    assert len(exchanges) == 1
+    assert outcomes and outcomes[-1].env_updates == {
+        "LITELLM_OPENROUTER_API_KEY": "sk-tested"
+    }
+    assert hub.statuses()["pk"] == "done"
+    # a replayed callback must not re-mint (code is single-use anyway)
+    hub.handle("GET", callback, None)
+    assert len(exchanges) == 1 and len(outcomes) == 1
+
+
+def test_pkce_cli_checkbox_targets_the_cli_key() -> None:
+    outcomes: list[ClaimOutcome] = []
+    hub = _pkce_hub([], [], outcomes)
+    qs = _authorize_link(hub, "lane=signin&issue_cli=on")
+    hub.handle(
+        "GET",
+        "/pk/callback?" + urllib.parse.urlencode({"code": "c", "state": qs["state"]}),
+        None,
+    )
+    assert outcomes[-1].env_updates == {"OPENROUTER_CLI_API_KEY": "sk-tested"}
+
+
+def test_pkce_state_mismatch_refuses_the_handoff_without_minting() -> None:
+    exchanges: list[tuple[str, str]] = []
+    hub = _pkce_hub(exchanges, [], [])
+    _authorize_link(hub)
+    status, body = hub.handle(
+        "GET", "/pk/callback?code=c-1&state=not-the-state", None
+    )
+    assert status == 200 and b"hand-off was refused" in body
+    assert exchanges == [] and hub.statuses()["pk"] == "pending"
+
+
+def test_pkce_exchange_failure_surfaces_as_the_form_banner() -> None:
+    def dying_exchange(code: str, verifier: str) -> str:
+        raise RuntimeError("Authorization code expired")
+
+    hub = ClaimHub(
+        (
+            ProviderFlow(
+                slug="pk",
+                title="PKCE lane",
+                blurb="b",
+                fields=(),
+                handler=lambda v: ClaimOutcome(ok=False),
+                pkce=PkceLane(
+                    authorize_base="https://provider.invalid/auth",
+                    exchange=dying_exchange,
+                    env_key="K",
+                ),
+            ),
+        )
+    )
+    qs = _authorize_link(hub)
+    _, body = hub.handle(
+        "GET", "/pk/callback?" + urllib.parse.urlencode({"code": "c", "state": qs["state"]}), None
+    )
+    assert b"the provider refused the exchange" in body
+    assert b"Authorization code expired" in body
+
+
+def test_pkce_restart_reopens_the_lane_for_the_second_key() -> None:
+    exchanges: list[tuple[str, str]] = []
+    outcomes: list[ClaimOutcome] = []
+    hub = _pkce_hub(exchanges, [], outcomes)
+    qs = _authorize_link(hub)
+    hub.handle(
+        "GET", "/pk/callback?" + urllib.parse.urlencode({"code": "c-1", "state": qs["state"]}), None
+    )
+    assert hub.statuses()["pk"] == "done"
+    status, body = hub.handle("GET", "/pk/restart", None)
+    assert status == 200 and b"name=lane value=signin" in body
+    assert hub.statuses()["pk"] == "pending"
+    # round two: the CLI key — the done-page link's whole purpose
+    qs2 = _authorize_link(hub, "lane=signin&issue_cli=on")
+    hub.handle(
+        "GET",
+        "/pk/callback?" + urllib.parse.urlencode({"code": "c-2", "state": qs2["state"]}),
+        None,
+    )
+    assert len(exchanges) == 2
+    assert outcomes[-1].env_updates == {"OPENROUTER_CLI_API_KEY": "sk-tested"}
+
+
+def test_pkce_raw_post_without_lane_keeps_the_paste_semantics() -> None:
+    pasted: list[dict[str, str]] = []
+    hub = _pkce_hub([], pasted, [])
+    hub.handle("POST", "/pk/", "api_key=sk-pasted", mount="")
+    assert pasted == [{"api_key": "sk-pasted"}]  # programmatic POST: old behaviour
+    # and the explicit verify button routes to the handler too
+    pasted2: list[dict[str, str]] = []
+    hub2 = _pkce_hub([], pasted2, [])
+    hub2.handle("POST", "/pk/", "lane=verify&api_key=", mount="")
+    assert len(pasted2) == 1
+
+
+def test_openrouter_flow_wires_the_pkce_lane_with_the_measured_shapes() -> None:
+    calls: list[tuple[str, Any]] = []
+
+    def fake_http(
+        url: str, headers: Mapping[str, str], body: "bytes | None"
+    ) -> tuple[int, Any, str]:
+        calls.append((url, json.loads(body) if body else None))
+        return 200, {"key": "sk-or-v1-minted"}, ""
+
+    flow = make_openrouter_flow({}, http=fake_http)
+    assert flow.pkce is not None and flow.pkce.authorize_base == OPENROUTER_AUTH_URL
+    assert flow.pkce.exchange("code-1", "verifier-1") == "sk-or-v1-minted"
+    url, payload = calls[0]
+    assert url == OPENROUTER_EXCHANGE_URL
+    assert payload == {
+        "code": "code-1",
+        "code_verifier": "verifier-1",
+        "code_challenge_method": "S256",
+    }
+
+
+def test_openrouter_exchange_refusal_raises_with_the_provider_words() -> None:
+    def fake_http(
+        url: str, headers: Mapping[str, str], body: "bytes | None"
+    ) -> tuple[int, Any, str]:
+        return 403, {"error": {"message": "Authorization code expired"}}, ""
+
+    flow = make_openrouter_flow({}, http=fake_http)
+    assert flow.pkce is not None
+    with pytest.raises(RuntimeError, match="Authorization code expired"):
+        flow.pkce.exchange("c", "v")
+
+
+def test_openrouter_signin_form_carries_the_cli_checkbox_and_label_field() -> None:
+    hub = ClaimHub((make_openrouter_flow({}),))
+    _, body = hub.handle("GET", "/openrouter/", None)
+    assert b"name=issue_cli" in body  # second-key target (ADR 0040 pairing)
+    assert b"name=label" in body  # key_label prefill source

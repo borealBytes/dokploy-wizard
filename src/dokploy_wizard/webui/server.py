@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from dokploy_wizard.claim_gateway.gateway_writeback import apply_outcome_to_plan
-from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome
+from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome, mount_from_headers
 from dokploy_wizard.claim_gateway.service import OVERLAY_PROVIDERS, build_flows
 from dokploy_wizard.core import bundle
 from dokploy_wizard.networking.cf_bootstrap import (
@@ -429,7 +429,7 @@ class WebInstallerServer:
             if flash is not None:
                 self._flash = flash
             self._persist_index()
-            return 303, "/"
+            return 303, webui_form.redirect_for(action)
 
     def export_payload(self) -> tuple[str, bytes] | None:
         with self._lock:
@@ -581,13 +581,13 @@ class WebInstallerServer:
         return self._hub
 
     def gateway_http(
-        self, command: str, path: str, body: str | None
+        self, command: str, path: str, body: str | None, *, mount: str = ""
     ) -> tuple[int, bytes]:
         """Serve ``/gateway/...`` through the same router the published hub uses."""
         with self._lock:
             hub = self._ensure_hub()
         sub = path.removeprefix("/gateway") or "/"
-        return hub.handle(command, sub, body)
+        return hub.handle(command, sub, body, mount=f"{mount}/gateway" if mount else "")
 
     def _open_overlay(self, slug: str) -> tuple[str, str] | None:
         if slug not in GATEWAY_SLUGS:
@@ -1139,7 +1139,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_export(parse_qs(parsed.query))
             return
         if parsed.path == "/gateway" or parsed.path.startswith("/gateway/"):
-            code, body = self._app.gateway_http("GET", parsed.path, None)
+            # self.path, not parsed.path: the PKCE callback's ?code=&state=
+            # die with the query string, and a query-less callback is a dead
+            # sign-in (12-18)
+            code, body = self._app.gateway_http(
+                "GET", self.path, None, mount=mount_from_headers(self.headers)
+            )
             self._send(code, body)
             return
         self._send(404, _plain_page("not found"))
@@ -1192,7 +1197,12 @@ class _Handler(BaseHTTPRequestHandler):
             # the pop-up's own POST lane: same Host gate as above, hub answers
             # HTML directly (no token: it is the hub's first-submit-wins rule,
             # and no 303: the iframe must show the receipt, not the page)
-            code, body = self._app.gateway_http("POST", self.path, raw.decode("utf-8", "replace"))
+            code, body = self._app.gateway_http(
+                "POST",
+                self.path,
+                raw.decode("utf-8", "replace"),
+                mount=mount_from_headers(self.headers),
+            )
             self._send(code, body)
             return
         if content_type.startswith("multipart/form-data"):

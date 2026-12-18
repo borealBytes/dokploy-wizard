@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from dokploy_wizard.tui.plan import Collaborator, InstallPlan, TailnetRow
-from dokploy_wizard.webui.form import apply_form, confirmation_prompts
+from dokploy_wizard.webui.form import apply_form, confirmation_prompts, redirect_for
 
 
 def _form(**fields: Any) -> dict[str, list[str]]:
@@ -349,3 +349,18 @@ def test_native_submit_wins_over_the_hidden_collect_default() -> None:
     plan3 = InstallPlan()
     assert apply_form(plan3, _page(action="run")) == "run"
     assert apply_form(plan3, _page()) == "collect"
+
+
+def test_lane_backed_actions_redirect_to_their_screen() -> None:
+    """The 12-18 drive: a pair click dumped the operator at the page top and
+    the consent link streamed below the fold — the PRG redirect now carries
+    the anchor of the screen that owns the lane."""
+    assert redirect_for("pair") == "/#screen-cloudflare"
+    assert redirect_for("pair-recheck") == "/#screen-cloudflare"
+    assert redirect_for("claim-0") == "/#screen-network"
+    assert redirect_for("run") == "/#screen-review"
+    assert redirect_for("status") == "/#screen-review"
+    # plain writes keep the top-of-page landing (the flash lives there)
+    assert redirect_for("save") == "/"
+    assert redirect_for("export-bundle") == "/"
+    assert redirect_for("collect") == "/"

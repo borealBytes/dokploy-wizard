@@ -593,6 +593,17 @@ def test_fetch_lane_carries_the_error_flash_too(server: _App) -> None:
     assert 'class="flash' not in client.get("/")[1]
 
 
+def test_fetch_lane_answers_lane_starts_with_the_screen_anchor(server: _App) -> None:
+    app, client = server
+    token = _token(client.get("/")[1])
+    # status with no finished run: refused, but the answer still points at
+    # the review screen where the lane log lives (no thread starts here)
+    status, payload = _drive_fetch(client, token, "status")
+    assert status == 200
+    assert payload["redirect"] == "/#screen-review"
+    assert payload["flash"] is not None and payload["flash"]["kind"] == "error"
+
+
 def test_fetch_lane_post_with_a_stale_token_is_still_a_plain_403(server: _App) -> None:
     app, client = server
     del app
@@ -610,6 +621,7 @@ def test_page_js_carries_the_fetch_flash_lane(server: _App) -> None:
     assert '"x-dw-fetch": "1"' in page  # the header stamp
     assert "dw-flash-once" in page  # the one-shot restash key
     assert "showStashedFlash" in page  # and its painter
+    assert "j.redirect" in page  # the anchor landing spot from redirect_for
 
 
 def test_page_puts_the_action_default_before_every_button(server: _App) -> None:

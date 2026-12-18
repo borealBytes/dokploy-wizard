@@ -269,28 +269,37 @@ def make_contabo_flow(
         return (
             FormField(
                 "username",
-                "Contabo API user (panel login email)",
+                "Contabo API user (your panel login email)",
                 default=env_values.get(ENV_USERNAME, ""),
             ),
             FormField(
                 "password",
                 "Contabo API password",
                 kind="password",
-                help="the special password under my.contabo.com → API Access",
+                help="the SPECIAL password on https://my.contabo.com/account/api_access "
+                "— not the panel login password; they are different strings",
             ),
             FormField(
                 "client_id",
-                "Client id",
+                "Client id (from the API Access card)",
                 default=env_values.get(ENV_CLIENT_ID, ""),
-                help="blank reuses the env file's value",
+                help="Contabo demands this pair for EVERY API call and shows it only "
+                "at https://my.contabo.com/account/api_access — it cannot be derived "
+                "from the login; blank reuses the env file's value",
             ),
             FormField(
                 "client_secret",
-                "Client secret",
+                "Client secret (from the same card)",
                 kind="password",
                 help="blank reuses the env file's value",
             ),
-            FormField("rotate", "Rotate the client secret as part of this claim", kind="checkbox"),
+            FormField(
+                "rotate",
+                "Take over: rotate the client secret as part of this claim",
+                kind="checkbox",
+                help="the old secret dies the moment the new one arrives — the env "
+                "file gets the new value",
+            ),
             FormField(
                 "second_user_email",
                 "Optional second user (email)",
@@ -303,8 +312,10 @@ def make_contabo_flow(
         slug="contabo",
         title="Contabo credentials",
         blurb=(
-            "Verify this account's API credentials through the wizard, optionally rotate "
-            "the client secret and invite a second user — the panel buttons, without the panel."
+            "Four values in, once — the exact four on https://my.contabo.com/account/api_access. "
+            "Contabo's token endpoint requires the client pair for every call (no API can mint "
+            "it), so this form cannot skip it; it removes every OTHER panel errand: verification, "
+            "secret takeover, and the second-user invite all run headlessly from here."
         ),
         fields=fields(),
         handler=handle,

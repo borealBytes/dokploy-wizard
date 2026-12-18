@@ -84,6 +84,27 @@ def apply_form(plan: InstallPlan, form: Form) -> str:
     return action
 
 
+# Actions whose answer streams into a log lane must NOT dump the operator at
+# the top of the page: the pairing consent link lands below the fold and the
+# flow looks dead (measured 12-18 driving the live codespace). The PRG
+# redirect carries the anchor of the screen the button lives on.
+_SCREEN_FOR_ACTION = {
+    "pair": "screen-cloudflare",
+    "pair-recheck": "screen-cloudflare",
+    "run": "screen-review",
+    "status": "screen-review",
+}
+
+
+def redirect_for(action: str) -> str:
+    """PRG target for a posted action: the section it belongs to when that
+    section carries the streaming answer, plain top-of-page otherwise."""
+    screen = _SCREEN_FOR_ACTION.get(action) or (
+        "screen-network" if action.startswith("claim-") else ""
+    )
+    return f"/#{screen}" if screen else "/"
+
+
 def _collect_simple(plan: InstallPlan, form: Form) -> None:
     for screen in SCREEN_SPECS:
         for spec in screen.options:

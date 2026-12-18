@@ -4,11 +4,18 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
+import urllib.parse
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from dokploy_wizard.claim_gateway import providers as claim_providers
+from dokploy_wizard.claim_gateway import service as claim_service
 from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
 from dokploy_wizard.tui.plan import InstallPlan
 from dokploy_wizard.webui.render import LANE_GATEWAY
@@ -142,6 +149,55 @@ def test_gateway_submit_without_a_key_fails_offline_and_lands_in_the_lane(
     # no env file was conjured (the seeded SEAWEEDFS_* mints are not gateway's)
     assert "LITELLM_OPENCODE_GO_API_KEY" not in app.plan.extra
     assert not app.plan.env_path.exists()
+
+
+def test_gateway_mounted_signin_lands_the_key_through_the_callback(
+    server: _App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 12-18 operator demand — \"taking care of the login and provisioning
+    automatically\" — pinned end to end on the installer origin: signin POST
+    -> authorize link with a callback URL on THIS mount -> provider redirect
+    (query intact!) -> exchange -> write-back."""
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def fake_http(
+        url: str, headers: Mapping[str, str], body: "bytes | None"
+    ) -> "tuple[int, Any, str]":
+        calls.append((url, json.loads(body) if body else {}))
+        return 200, {"key": "sk-or-mounted"}, ""
+
+    monkeypatch.setitem(
+        claim_service.PROVIDER_FACTORIES,
+        "openrouter",
+        lambda env: claim_providers.make_openrouter_flow(env, http=fake_http),
+    )
+    app, client = server
+    _, page = client.get("/")
+    client.post("/", _page_fields(_token(page), "gateway-openrouter"))
+    status, body = client.post(
+        "/gateway/openrouter/", {"lane": "signin", "label": "dw-mount-test"}
+    )
+    assert status == 200 and "Sign in at the provider" in body
+    match = re.search(r'href="([^"]+)"', html.unescape(body))
+    assert match is not None
+    qs = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(match.group(1)).query))
+    assert qs["key_label"] == "dw-mount-test"
+    assert qs["callback_url"].endswith("/gateway/openrouter/callback")
+    # the provider bounces the browser back — a mount that drops the query
+    # strand this request in the form page (the 12-18 bug this test pins)
+    status, body = client.get(
+        "/gateway/openrouter/callback?"
+        + urllib.parse.urlencode({"code": "c-9", "state": qs["state"]})
+    )
+    assert status == 200 and "Received" in body
+    assert calls[0][0] == claim_providers.OPENROUTER_EXCHANGE_URL
+    assert calls[0][1]["code_challenge_method"] == "S256"
+    assert app.plan.extra["LITELLM_OPENROUTER_API_KEY"] == "sk-or-mounted"
+    env_text = app.plan.env_path.read_text(encoding="utf-8")
+    assert "LITELLM_OPENROUTER_API_KEY=sk-or-mounted" in env_text
+    snapshot = app.log_snapshot(LANE_GATEWAY, 0)
+    assert snapshot["state"] == "done" and snapshot["rc"] == 0
+    assert any("signed in" in line for line in snapshot["lines"])
 
 
 # -- the Update checkbox ------------------------------------------------------------

@@ -137,7 +137,9 @@ page lists previous configs — `.install*.env` files beside the env file — an
 loading one flips the pass to **update** (the simple view drives that with one
 Update checkbox; the advanced verb radio wins when it names a verb beyond
 install/modify). Claims (Contabo, OpenRouter, NVIDIA, OpenCode — each verifies
-the key against the provider's own API before writing) open as **in-page
+the key against the provider's own API before writing; OpenRouter also offers a
+**zero-paste sign-in door** — a full OAuth PKCE round where the approved key
+returns over `/{slug}/callback` and writes itself, ADR 0038 12-18 addendum) open as **in-page
 dialogs** on the installer origin at `/gateway/…`: the same `ClaimHub` router
 the published gateway uses, mounted in-process, write-back folded into the
 plan and the env file by `claim_gateway/gateway_writeback`. The TUI's twins:

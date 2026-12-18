@@ -501,7 +501,7 @@ class CloudflareScreen(FormScreen):
     def fields(self) -> Iterator[Widget]:
         pair = self.option("pair")
         yield Button(pair.label, id="pair", variant="success")
-        recheck = Button("Already approved — mint now", id="pair-recheck")
+        recheck = Button("Approved already? Finish the mint", id="pair-recheck")
         yield recheck
         if pair.note:
             yield Static(f"[dim]{pair.note}[/dim]", markup=True)
@@ -1127,7 +1127,7 @@ class PairingScreen(_ThreadUiMixin, ModalScreen[bool]):
             yield Static("", id="pair-status", markup=True)
             with Horizontal(id="pair-actions"):
                 yield Button("Reopen the link", id="reopen", disabled=True)
-                yield Button("Already approved — mint now", id="recheck")
+                yield Button("Approved already? Finish the mint", id="recheck")
                 yield Button("Cancel", id="cancel", variant="default")
 
     def on_mount(self) -> None:

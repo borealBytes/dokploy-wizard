@@ -308,3 +308,20 @@ rendered submit button is listed in the tree walk, and our hidden
 moves the hidden default to the top of the form (position pin in
 test_webui_server). Two tests pin both orders plus the double-collect
 refresh case. The fetch-lane flash fix above stands independent of this.
+
+**12-18 second drive — the redirect carries an anchor, and the pair buttons
+tell the truth.** Two operator-visible fixes from the same session. (1) A
+`pair` click PRG'd to `/`, dumping the page at the top while the consent link
+streamed into the Cloudflare section's log lane **below the fold** — the flow
+looked dead. `form.redirect_for(action)` now names the landing spot for every
+lane-backed action (`pair`/`pair-recheck` → `#screen-cloudflare`, run/status →
+`#screen-review`, `claim-*` → `#screen-network`); the native 303 Location and
+the fetch lane's JSON `redirect` field both carry it, and the page follows it.
+Plain writes keep the top-of-page landing where the flash lives. (2) The
+pairing copy promised a manual recheck step that the happy path doesn't need:
+once consent lands, the running pass mints the token **by itself** (the recheck
+button exists only for a pass whose approval arrived after the flow's own 5-min
+cap or a page reload). Both UIs now read "Sign in with Cloudflare (one-time
+code)" / "Approved already? Finish the mint", the note says approval finishes
+the mint automatically, and the hint carries the same truth — pinned by a
+keyword pin in `test_tui_hints`.

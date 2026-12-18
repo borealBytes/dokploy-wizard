@@ -63,12 +63,14 @@ HINTS: dict[str, str] = {
     "rail. With a minted token the TUI discovers this one for you.",
     "cloudflare_zone_id": "optional — the TUI resolves it from the root domain; paste "
     "it only to pin an exact zone.",
-    "cloudflare_pairing": "starts the cf device flow and pastes the sign-in link and "
+    "cloudflare_pairing": "starts the cf device flow and prints the sign-in link and "
     "one-time code into the log lane below the section: open the link in any browser "
-    "(it is Cloudflare's own page), approve — keep API Tokens Write ticked under "
-    "Sensitive scopes, unchecking it 403s the mint — then the page mints the scoped "
-    "token automatically. Already approved and the page is still waiting? Press "
-    "'Already approved — mint now'.",
+    "signed in to Cloudflare (this box keeps no credentials of its own), enter the "
+    "code, approve — keep API Tokens Write ticked under Sensitive scopes, unchecking "
+    "it 403s the mint. Once approved the wizard mints the scoped token ALL BY ITSELF "
+    "— no second click. 'Approved already? Finish the mint' is the recovery button: "
+    "the flow self-caps at 5 minutes, and if the consent landed after the pass timed "
+    "out or the page reloaded, this completes that pass without a second approval.",
     # --- private network ------------------------------------------------------------
     "tailnets": "each row is one private network (ADR 0036). The hosted row needs "
     "nothing: the box runs headscale and mints its own key on apply. A joined row "

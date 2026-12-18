@@ -14,12 +14,16 @@ secret fields are never echoed back into any page or receipt line.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
+import secrets
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from typing import Any
+from urllib.parse import parse_qs, urlencode
 
 Status = str  # "pending" | "done" | "failed"
 
@@ -77,14 +81,45 @@ class ClaimOutcome:
 
 
 @dataclass(frozen=True)
+class PkceLane:
+    """OAuth PKCE sign-in config (ADR 0038 OpenRouter addendum).
+
+    Providers exist whose ONLY zero-paste credential path is a login: the
+    hub therefore drives a full PKCE round itself — the verifier and state
+    live HERE (never in the URL), the browser half is the provider's own
+    sign-in page, and ``exchange`` (code, verifier) -> key string runs on
+    the callback, so the key lands in the env file without anyone pasting.
+    """
+
+    authorize_base: str  # provider's authorize endpoint, https-pinned
+    exchange: Callable[[str, str], str]
+    env_key: str  # where the minted key is written
+    provider_label: str = ""  # button copy ("Sign in to <label>")
+    label_field: str = "label"  # form field naming the new key
+    label_param: str = "key_label"  # the provider's prefill param
+    label_default: str = "dokploy-wizard"
+    env_key_cli: str = ""  # second target: the dedicated opencode-CLI key
+    cli_field: str = "issue_cli"  # form checkbox selecting the second target
+
+
+@dataclass(frozen=True)
 class ProviderFlow:
-    """One provider's browser half: fields to collect, then headless drive."""
+    """One provider's browser half: fields to collect, then headless drive.
+
+    A flow with ``pkce`` gains the hub's sign-in lane: POSTing the form with
+    ``lane=signin`` starts the OAuth round (the provider mints the key at its
+    own sign-in page), ``/{slug}/callback`` finishes it, and ``/{slug}/restart``
+    reopens the lane for a second key — no secret ever passes through a
+    textarea. ``lane=verify`` (or no lane field at all) keeps the plain
+    paste semantics, so programmatic callers never trip an OAuth round.
+    """
 
     slug: str
     title: str
     blurb: str
     fields: tuple[FormField, ...]
     handler: Callable[[Mapping[str, str]], ClaimOutcome]
+    pkce: PkceLane | None = None
 
 
 _PAGE_CSS = (
@@ -136,11 +171,22 @@ def _index_page(flows: tuple[ProviderFlow, ...], statuses: Mapping[str, str]) ->
 def _form_page(flow: ProviderFlow, error: str = "") -> bytes:
     banner = f"<p class=card>⚠️ {html.escape(error)}</p>" if error else ""
     rows = "".join(f.render() for f in flow.fields)
+    if flow.pkce is not None:
+        # two explicit doors: the sign-in lane (no paste, the provider mints)
+        # and the legacy paste/verify lane; ``lane`` survives parse_qs so the
+        # router never has to guess which button a human pressed
+        name = html.escape(flow.pkce.provider_label or flow.title)
+        submit = (
+            f'<p><button class=btn type=submit name=lane value=signin>Sign in to {name}'
+            "</button> <button type=submit name=lane value=verify>"
+            "Verify a pasted key</button></p>"
+        )
+    else:
+        submit = "<p><button class=btn type=submit>Continue</button></p>"
     return _page(
         flow.title,
         f"<p>{html.escape(flow.blurb)}</p>{banner}"
-        f"<form method=post action=./>{rows}"
-        "<p><button class=btn type=submit>Continue</button></p></form>"
+        f"<form method=post action=./>{rows}{submit}</form>"
         "<p><small>Over TLS to the Cloudflare edge and an encrypted tunnel to the"
         " wizard; the PIN gate already proved who you are.</small></p>",
     )
@@ -148,10 +194,56 @@ def _form_page(flow: ProviderFlow, error: str = "") -> bytes:
 
 def _done_page(flow: ProviderFlow, outcome: ClaimOutcome) -> bytes:
     lines = "".join(f"<li>{html.escape(line)}</li>" for line in outcome.receipts)
+    again = (
+        "<p><a href=\"./restart\">Use this lane again</a> — e.g. to mint the second "
+        "(CLI) key. The first key stays written wherever it landed.</p>"
+        if flow.pkce is not None
+        else ""
+    )
     return _page(
         flow.title,
-        f"<p>✅ Received — the wizard has the rest. Close this tab.</p><ul>{lines}</ul>",
+        f"<p>✅ Received — the wizard has the rest. Close this tab.</p><ul>{lines}</ul>{again}",
     )
+
+
+def _pkce_page(flow: ProviderFlow, authorize_url: str) -> bytes:
+    url = html.escape(authorize_url, quote=True)
+    return _page(
+        flow.title,
+        f"<p>{html.escape(flow.blurb)}</p>"
+        f'<p class=card><a class=btn href="{url}" target=_blank rel=noopener>'
+        "Sign in at the provider (new tab)</a></p>"
+        "<p>The provider shows its own sign-in; approve there and the wizard "
+        "receives the fresh key at its own callback address — the key never "
+        "passes through a textarea, and this page never sees your password.</p>"
+        "<p><small>The one-time code behind the link is single-use and expires "
+        "in ~10 minutes. Closed the tab too soon? Start a fresh round below.</"
+        "small></p>"
+        '<p><a href="./">back to the form</a></p>',
+    )
+
+
+def mount_from_headers(headers: Any, *, suffix: str = "") -> str:
+    """Absolute origin prefix for OAuth callbacks, from the request headers.
+
+    The published lane arrives through the tunnel (Host = the trycloudflare
+    name, X-Forwarded-Proto = https); the installer mount arrives on the
+    codespace/loopback Host the gate already allowed — the same header the
+    rebinding gate trusted, so no second trust decision happens here. No
+    host header, no callback URL: the hub then offers only the headless
+    paste lane. (``headers`` is a ``http.client.HTTPMessage`` or a plain
+    dict — both answer ``get`` case-appropriately for our two lookups.)
+    """
+    host = headers.get("host") or headers.get("Host") or ""
+    if not host:
+        return ""
+    proto = (
+        headers.get("x-forwarded-proto") or headers.get("X-Forwarded-Proto") or ""
+    ).split(",", 1)[0].strip().lower()
+    if proto not in ("http", "https"):
+        loopback = {"127.0.0.1", "localhost", "::1", "[::1]"}
+        proto = "http" if host.split(":")[0] in loopback else "https"
+    return f"{proto}://{host}{suffix}"
 
 
 class ClaimHub:
@@ -179,6 +271,8 @@ class ClaimHub:
         self._errors: dict[str, str] = {}
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        # in-flight PKCE rounds: slug -> {verifier, state, env_key}
+        self._pkce: dict[str, dict[str, str]] = {}
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -253,21 +347,35 @@ class ClaimHub:
 
     # -- routing -----------------------------------------------------------
 
-    def handle(self, command: str, path: str, body: str | None) -> tuple[int, bytes]:
+    def handle(
+        self, command: str, path: str, body: str | None, *, mount: str = ""
+    ) -> tuple[int, bytes]:
         """Pure request lane: (method, path, form body) -> (status, html).
 
         The standalone hub and the web installer's mount (ADR 0039: claim
         overlays under ``/gateway/`` on the installer origin) both drive this
         one router, so a lane cannot exist on one mount and not the other.
+        ``mount`` is the absolute origin prefix (``https://host`` or
+        ``https://host/gateway``) used to build OAuth callback URLs.
         """
+        query = path.split("?", 1)[1] if "?" in path else ""
         path = path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             return 200, _index_page(tuple(self.flows.values()), self.statuses())
         slug, _, rest = path.lstrip("/").partition("/")
-        if rest and rest != "":
-            return 404, _page("Not found", "<p>No such lane.</p>")
         flow = self.flows.get(slug)
         if flow is None:
+            return 404, _page("Not found", "<p>No such lane.</p>")
+        if rest == "callback" and flow.pkce is not None:
+            return self._pkce_callback(flow, query)
+        if rest == "restart" and flow.pkce is not None:
+            with self._lock:
+                self._statuses[slug] = "pending"
+                self._outcomes.pop(slug, None)
+                self._errors.pop(slug, None)
+                self._pkce.pop(slug, None)
+            return 200, _form_page(flow)
+        if rest and rest != "":
             return 404, _page("Not found", "<p>No such lane.</p>")
         if command == "POST":
             with self._lock:
@@ -275,6 +383,13 @@ class ClaimHub:
                     existing = self._outcomes[slug]
                     return 200, _done_page(flow, existing)  # refresh never re-mints
             values = {k: v[0] for k, v in parse_qs(body or "", keep_blank_values=True).items()}
+            if flow.pkce is not None:
+                lane = (values.get("lane") or "").strip()
+                # the sign-in button always wins when pressed; a raw POST
+                # without a lane field keeps the old paste semantics so
+                # programmatic callers cannot accidentally start an OAuth round
+                if lane == "signin":
+                    return self._pkce_start(flow, values, mount)
             try:
                 outcome = flow.handler(values)
             except Exception as exc:  # noqa: BLE001 - the request thread must answer
@@ -293,8 +408,70 @@ class ClaimHub:
             return 200, _form_page(flow, error or "the last attempt was refused")
         return 200, _form_page(flow)
 
+    # -- PKCE lane (ADR 0038 OpenRouter addendum) ------------------------------------
+
+    def _pkce_start(
+        self, flow: ProviderFlow, values: Mapping[str, str], mount: str
+    ) -> tuple[int, bytes]:
+        pkce = flow.pkce
+        assert pkce is not None
+        verifier = secrets.token_urlsafe(32)
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode()).digest()
+        ).rstrip(b"=").decode()
+        state = secrets.token_urlsafe(16)
+        label = (values.get(pkce.label_field) or "").strip() or pkce.label_default
+        wants_cli = bool((values.get(pkce.cli_field) or "").strip())
+        env_key = pkce.env_key_cli if wants_cli and pkce.env_key_cli else pkce.env_key
+        with self._lock:
+            self._pkce[flow.slug] = {"verifier": verifier, "state": state, "env_key": env_key}
+        params: dict[str, str] = {
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            pkce.label_param: label,
+            "state": state,
+        }
+        if mount:
+            params["callback_url"] = f"{mount}/{flow.slug}/callback"
+        url = f"{pkce.authorize_base}?{urlencode(params)}"
+        return 200, _pkce_page(flow, url)
+
+    def _pkce_callback(self, flow: ProviderFlow, query: str) -> tuple[int, bytes]:
+        pkce = flow.pkce
+        assert pkce is not None
+        params = {k: v[0] for k, v in parse_qs(query or "").items()}
+        with self._lock:
+            pending = self._pkce.pop(flow.slug, None)
+            done = self._outcomes.get(flow.slug) if self._statuses[flow.slug] == "done" else None
+        if done is not None:
+            return 200, _done_page(flow, done)  # a replayed callback must not re-mint
+        code = params.get("code", "")
+        if not code or pending is None or params.get("state", "") != pending["state"]:
+            return 200, _form_page(
+                flow,
+                "the sign-in hand-off was refused (expired, replayed, or started "
+                "elsewhere) — submit the form to start a fresh round",
+            )
+        try:
+            key = pkce.exchange(code, pending["verifier"])
+        except Exception as exc:  # noqa: BLE001 - the request thread must answer
+            return 200, _form_page(flow, f"the provider refused the exchange: {exc}")
+        target = pending.get("env_key", pkce.env_key)
+        outcome = ClaimOutcome(
+            ok=True,
+            receipts=(
+                f"signed in: a fresh key was minted on your account and stored as "
+                f"{target} (the plaintext reached the wizard over this callback only)",
+            ),
+            env_updates={target: key},
+        )
+        self._record(flow.slug, outcome)
+        return 200, _done_page(flow, outcome)
+
     def _route(self, request: BaseHTTPRequestHandler, body: str | None) -> None:
-        code, payload = self.handle(request.command, request.path, body)
+        code, payload = self.handle(
+            request.command, request.path, body, mount=mount_from_headers(request.headers)
+        )
         self._send(request, code, payload)
 
     @staticmethod

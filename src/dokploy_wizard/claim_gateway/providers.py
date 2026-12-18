@@ -13,7 +13,13 @@ live accounts, at these exact shapes:
   401. ``POST /api/v1/keys`` mints keys but demands the body field ``name``
   (measured 400: ``Invalid request field: name``) and a *provisioning* key —
   the ordinary kind answers ``is_provisioning_key: false``, so “create new”
-  refuses with that exact reason rather than guessing.
+  refuses with that exact reason rather than guessing. The zero-paste lane
+  is OAuth PKCE (docs, 12-18): ``https://openrouter.ai/auth`` takes a
+  ``code_challenge`` (S256) plus any https ``callback_url`` (localhost on
+  any port too), ``key_label``/``limit``/``expiration`` prefill the consent
+  form, ``state`` rides back unchanged, and the callback's single-use code
+  (10 min) exchanges at ``POST /api/v1/auth/keys`` for a top-level
+  ``{"key": …}`` — wired through ``PkceLane`` in the hub.
 * **NVIDIA** — ``GET {base}/models`` on ``https://integrate.api.nvidia.com/v1``
   answers 200 for a live ``nvapi-`` key. The org key-mint lane
   (``api.nvidia.in/nim-iam/v1/orgs/.../keys``) rides the portal's interactive
@@ -35,7 +41,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from dokploy_wizard.claim_gateway.hub import ClaimOutcome, FormField, ProviderFlow
+from dokploy_wizard.claim_gateway.hub import ClaimOutcome, FormField, PkceLane, ProviderFlow
 
 ENV_OPENROUTER_KEY = "LITELLM_OPENROUTER_API_KEY"
 ENV_NVIDIA_KEY = "LITELLM_NVIDIA_API_KEY"
@@ -53,6 +59,11 @@ ENV_OPENROUTER_CLI_KEY = "OPENROUTER_CLI_API_KEY"
 
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 OPENROUTER_KEYS_URL = "https://openrouter.ai/api/v1/keys"
+# OAuth PKCE sign-in lane (ADR 0038 addendum, docs 12-18): /auth takes a
+# code_challenge + any https callback_url; the exchange endpoint answers the
+# plaintext key TOP LEVEL ({"key": …}) — a different shape from /v1/keys.
+OPENROUTER_AUTH_URL = "https://openrouter.ai/auth"
+OPENROUTER_EXCHANGE_URL = "https://openrouter.ai/api/v1/auth/keys"
 NVIDIA_DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
 OPENCODE_MODELS_URL = "https://opencode.ai/zen/v1/models"
 
@@ -105,6 +116,39 @@ def _created_key(payload: object) -> str:
         if isinstance(data, Mapping):
             return str(data.get("key") or data.get("secret") or data.get("api_key") or "")
     return ""
+
+
+def _openrouter_pkce_exchange(http: HttpCall) -> Callable[[str, str], str]:
+    """Hub callback lane: ``(code, verifier) -> plaintext key`` (ADR 0038
+    OpenRouter addendum). Documented shape (12-18): POST
+    ``{code, code_verifier, code_challenge_method: "S256"}`` answers
+    ``{"key": "sk-or-…"}`` top level; the legacy ``data`` nesting is read as
+    a fallback. Any refusal raises — the hub turns the exception into the
+    form banner, never a stack trace."""
+
+    def exchange(code: str, verifier: str) -> str:
+        status, payload, raw = http(
+            OPENROUTER_EXCHANGE_URL,
+            {"content-type": "application/json", "accept": "application/json"},
+            json.dumps(
+                {
+                    "code": code,
+                    "code_verifier": verifier,
+                    "code_challenge_method": "S256",
+                }
+            ).encode("utf-8"),
+        )
+        key = ""
+        if status in (200, 201) and isinstance(payload, Mapping):
+            key = str(payload.get("key") or "") or _created_key(payload)
+        if not key:
+            raise RuntimeError(
+                f"OpenRouter refused the sign-in hand-off (HTTP {status or 'offline'}): "
+                + _provider_error(payload, raw)
+            )
+        return key
+
+    return exchange
 
 
 def make_openrouter_flow(
@@ -179,16 +223,20 @@ def make_openrouter_flow(
         slug="openrouter",
         title="OpenRouter API key",
         blurb=(
-            "The wizard PROVES the key against OpenRouter's own key endpoint before "
-            "writing the config. Blank api-key field means: use the one already "
-            "saved and just verify it."
+            "Zero-paste lane: press SIGN IN TO OPENROUTER — its own login page opens, "
+            "the key you approve there comes back through an encrypted hand-off and is "
+            "written for you (single-use code, ~10 minutes; nothing passes through a "
+            "textarea). The paste path still works: every key is PROVEN against "
+            "OpenRouter's own endpoint before the config is written, and a provisioning "
+            "key can also mint without the browser."
         ),
         fields=(
             FormField(
                 "api_key",
                 "API key to verify / mint with (blank = the saved one)",
                 "password",
-                help="sk-or-… — a provisioning key can also create the new one below",
+                help="sk-or-… — only needed to VERIFY a specific key or to mint with a "
+                "provisioning key; the sign-in button needs nothing here",
             ),
             FormField(
                 "create_new",
@@ -196,6 +244,14 @@ def make_openrouter_flow(
                 "checkbox",
             ),
             FormField("label", "New key name", "text", default="dokploy-wizard"),
+            FormField(
+                "issue_cli",
+                "Sign in for the opencode CLI key (writes OPENROUTER_CLI_API_KEY "
+                "instead of the LiteLLM one)",
+                "checkbox",
+                help="sign in twice to get both keys — the receipt page links straight "
+                "to a second round (CLI and LiteLLM revoke independently, ADR 0040)",
+            ),
             FormField(
                 "cli_key_name",
                 "Also mint a SEPARATE key for the opencode CLI (blank = none)",
@@ -208,6 +264,13 @@ def make_openrouter_flow(
             ),
         ),
         handler=handle,
+        pkce=PkceLane(
+            authorize_base=OPENROUTER_AUTH_URL,
+            exchange=_openrouter_pkce_exchange(http),
+            env_key=ENV_OPENROUTER_KEY,
+            env_key_cli=ENV_OPENROUTER_CLI_KEY,
+            provider_label="OpenRouter",
+        ),
     )
 
 
@@ -250,7 +313,10 @@ def make_nvidia_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlopen
         blurb=(
             "The wizard PROVES the key by listing models through it. Paste a fresh "
             "nvapi- key from the org portal to replace the saved one, or submit "
-            "blank to re-verify what is already stored."
+            "blank to re-verify what is already stored. Sign-in cannot be "
+            "automated here: NVIDIA mints keys only behind the org portal's "
+            "interactive session (its key API answers to that session's token, not "
+            "any public endpoint — measured), so the paste IS the honest lane."
         ),
         fields=(
             FormField(
@@ -327,7 +393,11 @@ def make_opencode_flow(env_values: Mapping[str, str], *, http: HttpCall = _urlop
         title="OpenCode Go API key",
         blurb=(
             "The wizard PROVES the key by listing models through it. Blank "
-            "api-key field means: use the one already saved and just verify it."
+            "api-key field means: use the one already saved and just verify it. "
+            "Sign-in cannot be automated here: OpenCode's console mints no key by "
+            "API at all (docs/console/api — \"no API key can create or revoke "
+            "personal API keys\"), so the paste is the honest lane, verified the "
+            "moment it lands."
         ),
         fields=(
             FormField(

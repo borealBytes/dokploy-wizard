@@ -72,7 +72,8 @@ def test_the_traps_are_in_the_copy() -> None:
     assert "used once" in hints["dokploy_admin_password"].lower()
     assert "password you log into every service" in hints["dokploy_admin_password"]
     assert "sign in with everywhere" in hints["dokploy_admin_email"]
-    assert "Already approved" in hints["cloudflare_pairing"]  # the recheck lane
+    assert "Finish the mint" in hints["cloudflare_pairing"]  # the recheck lane
+    assert "ALL BY ITSELF" in hints["cloudflare_pairing"]  # the happy path needs no click
     assert "pop-up" in hints["contabo_claim"]
     assert "provider's own API" in hints["provider_claim"]
     assert "hosted = the box runs headscale" in hints["private_network"]  # ADR 0036

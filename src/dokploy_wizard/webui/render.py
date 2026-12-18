@@ -254,13 +254,17 @@ async function postInstaller(fd) {
 }
 async function consumeFlash(resp) {
   // the flash the discarded 303 page would have carried: stash, reload,
-  // paint once (showStashedFlash), forget forever
-  if (!resp || !resp.ok) return;
+  // paint once (showStashedFlash), forget forever. The answer also names
+  // WHERE to land: lane-backed actions return "/#screen-..." so the log
+  // lane with the consent link is on screen, not below the fold.
+  if (!resp || !resp.ok) return "/";
   let j = null;
-  try { j = await resp.json(); } catch (e) { return; }  // gate HTML: no flash
+  try { j = await resp.json(); } catch (e) { return "/"; }  // gate HTML: no flash
   if (j && j.flash) {
     try { sessionStorage.setItem(FLASH_KEY, JSON.stringify(j.flash)); } catch (e) {}
   }
+  const to = j && typeof j.redirect === "string" ? j.redirect : "/";
+  return to.startsWith("/") ? to : "/";
 }
 function showStashedFlash() {
   let f = null;
@@ -282,9 +286,9 @@ async function retryPending() {
   for (const [name, value] of pending.pairs) fd.append(name, value);
   const resp = await postInstaller(fd);
   if (!gateBounced(resp)) {
-    await consumeFlash(resp);
+    const to = await consumeFlash(resp);
     if (resp.ok) clearStash();
-    location.href = "/";
+    location.href = to;
     return;
   }
   if (pending.tries < 2) {
@@ -361,9 +365,9 @@ function wireInstaller(form) {
         openRePin();  // PIN in the popup; the fresh page replays this click
         return;
       }
-      await consumeFlash(resp);
+      const to = await consumeFlash(resp);
       if (resp.ok) clearStash();  // answer landed: the server owns them now
-      location.href = "/";  // our own 4xx keeps the draft: the fresh page restores
+      location.href = to;  // our own 4xx keeps the draft: the fresh page restores
     });
   });
 }
@@ -475,7 +479,7 @@ def _action_html(spec: OptionSpec) -> str:
         label = spec.label
         variant = "primary"
         if action == "pair-recheck":
-            label = "Already approved — mint now"
+            label = "Approved already? Finish the mint"
             variant = "success"
         elif action.startswith("gateway-"):
             label = spec.label

@@ -217,3 +217,55 @@ dialog also grew to the ~90% screen the operator described (90vh, capped at
 tunnel's URL rotates and its edge session is short-lived by design. `--host` (a
 named tunnel with device pairing) is the durable lane; the PIN gate there rides
 the account's Access session, which outlives a form fill.
+
+## 2026-12-18 addendum — the sign-in lane (operator correction: no more paste forms)
+
+First live drives of the in-page claim dialogs (Codespaces box, ADR 0040 lane)
+returned the same verdict on every provider form: *"It should be taking care of
+the login and provisioning automatically."* A textarea asking for a key the
+human had to go mint elsewhere is the friction this gateway exists to remove —
+so the hub now drives a full **OAuth PKCE** round itself for the one provider
+whose docs expose such a flow, and the two that don't say so honestly.
+
+**OpenRouter (the win).** Their OAuth PKCE docs publish the whole contract, no
+client registration and no backend required: authorize at
+`https://openrouter.ai/auth` with `code_challenge` (S256) and an optional
+`callback_url` — **any https origin works** (localhost on any port too; and
+without `callback_url` the consent page prints a single-use code for manual
+paste, the headless shape). `key_label`/`limit`/`expiration` prefill the
+consent form; `state` rides back unchanged. The callback's code exchanges at
+`POST https://openrouter.ai/api/v1/auth/keys` with `{code, code_verifier,
+code_challenge_method: "S256"}` for a **top-level** `{"key": …}` (a different
+shape from `/v1/keys`' `data.key`); the code is single-use and dies in 10
+minutes. The hub holds the verifier and the state — never in the URL — and the
+exchange runs on `/{slug}/callback` on the wizard's own origin, so the fresh
+key lands in the env file through the standard `on_outcome` write-back without
+ever touching a textarea. `PkceLane` in `claim_gateway/hub.py` is the seam;
+the OpenRouter flow registers it with both write targets (the LiteLLM key and
+the dedicated `OPENROUTER_CLI_API_KEY` — one key per round, so the receipt page
+links straight to `/{slug}/restart` for the second). The form now shows two
+explicit doors (`lane=signin`, `lane=verify`); a raw POST without a lane field
+keeps the old paste semantics, so programmatic callers can't accidentally
+start an OAuth round.
+
+**NVIDIA and OpenCode (measured dead ends, named on the form).** NVIDIA's org
+key-mint API rides the portal's interactive-session JWT — the bearer-key shape
+does not carry it (measured: empty redirect). OpenCode mints no personal key by
+API at all (`docs/console/api`: "no API key can create or revoke personal API
+keys"). Neither product ships a device-code flow. The blurbs now state the gap
+and call the paste the honest lane; the ADR 0037 pattern (wizard-owned browser,
+the product's own cookie API, operator-side only) is the v2 path for both.
+
+**Contabo (the four fields are irreducible).** The panel's Keycloak demands the
+client pair for EVERY call and there is no API to discover or mint it — the
+pair exists only because a human pressed a button at
+`my.contabo.com/account/api_access`. The form copy now deep-links that page per
+field and says why; a browser-scrape auto-discovery of the pair is the
+eventual lane, not today's.
+
+**Mount plumbing found by the drive.** The callback origin comes from
+`mount_from_headers` — the same `Host` header the rebinding gate already
+trusts, no second trust decision. The web installer's `/gateway/` mount must
+forward the **full request path**: the first wiring passed `parsed.path` and
+silently dropped the query, stranding every callback in a code-less form page
+(pinned by the mounted end-to-end test in `test_webui_lanes.py`).

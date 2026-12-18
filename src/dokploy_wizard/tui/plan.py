@@ -975,11 +975,12 @@ SCREEN_SPECS: tuple[ScreenSpec, ...] = (
         options=(
             OptionSpec(
                 key="pair", kind="action", actions=("pair", "pair-recheck"),
-                label="Mint a token with the device flow…",
+                label="Sign in with Cloudflare (one-time code)",
                 hint="cloudflare_pairing",
                 note=(
-                    "the recheck button finishes a pass whose consent you already "
-                    "approved in the browser"
+                    "approving in the browser finishes the mint AUTOMATICALLY — "
+                    "the second button is only for a pass whose approval landed "
+                    "after a timeout or a page reload"
                 ),
             ),
             OptionSpec(
