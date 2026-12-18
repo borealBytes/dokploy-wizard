@@ -53,12 +53,15 @@
   // the server's own environment (browser_profile.has_display), and the
   // lifecycle shell carries no DISPLAY — without the export, the kiosk
   // would drive its browsers invisibly and rung 4 would have nothing to
-  // show. The probe line lands in the creation log ("installer probe:
-  // 200"); it WAITS (up to 120 s) instead of sleeping flat: a first boot
-  // self-provisions OpenCode (ADR 0040 addendum) BEFORE binding the port,
-  // and an eager kiosk paint would freeze a connection-refused wall over
-  // the whole desktop.
-  "postStartCommand": "setsid nohup env DISPLAY=:1 .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & code=000; for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do sleep 5; code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ || true); [ \"$code\" != 000 ] && break; done; echo \"installer probe: $code\"; echo \"installer: https://${CODESPACE_NAME}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/\"; echo \"desktop: https://${CODESPACE_NAME}-6080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/ (noVNC, no password)\"; setsid nohup env DISPLAY=:1 chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 < /dev/null &",
+  // show. THE KIOSK LAUNCH IS AN UNBOUNDED WAITER, not a capped loop: the
+  // first boot self-provisions OpenCode (ADR 0040 addendum) BEFORE binding
+  // the port, and the 12-18 inversion box measured exactly that failure —
+  // a 120 s budget expired mid-provision, chromium painted a frozen
+  // connection-refused wall over the whole desktop, and only an F5 saved
+  // it. The waiter checks every 5 s forever and execs the browser the
+  // moment the app answers. The probe/banner loop stays for the creation
+  // log (informational; capped at 30 s).
+  "postStartCommand": "setsid nohup env DISPLAY=:1 .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & setsid nohup bash -c 'while ! curl -sf -o /dev/null http://127.0.0.1:8765/; do sleep 5; done; exec env DISPLAY=:1 chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/' > /tmp/dokploy-wizard-kiosk.log 2>&1 < /dev/null & code=000; for n in 1 2 3 4 5 6; do sleep 5; code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ || true); [ \"$code\" != 000 ] && break; done; echo \"installer probe: $code (the kiosk waiter starts the browser whenever it binds)\"; echo \"installer: https://${CODESPACE_NAME}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/\"; echo \"desktop: https://${CODESPACE_NAME}-6080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/ (noVNC, no password)\"",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765, 6080],
   "portsAttributes": {

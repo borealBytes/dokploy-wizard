@@ -86,8 +86,12 @@ def test_default_config_is_the_kiosk_with_the_passwordless_desktop() -> None:
     # the kiosk browser is the FULLSCREEN main page (the operator ask,
     # 12-18): chromium --kiosk at the installer, on the virtual display
     assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
-    # the boot self-probe writes its verdict into the creation log; it WAITS
-    # (OpenCode self-provisioning may bind the port late — ADR 0040 addendum)
+    # the launch is an UNBOUNDED waiter, not a capped loop: the inversion
+    # box measured the cap dying mid-OpenCode-provision — chromium painted
+    # a frozen connection-refused wall over the whole desktop (ADR 0040
+    # same-day correction). The waiter polls every 5 s forever, then execs.
+    assert "while ! curl" in post_start
+    # the creation log still carries a probe line (capped, informational)
     assert "installer probe:" in post_start
     assert "for n in" in post_start and "sleep 3" not in post_start and "sleep 6" not in post_start
     # the banner echoes BOTH forwarded URLs — a browser editor has no

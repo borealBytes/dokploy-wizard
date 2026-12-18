@@ -491,3 +491,13 @@ it. So the two devcontainer configs SWAPPED PLACES —
 The parked lane stays tested (its own test pins the image, the claim deps,
 the openBrowser promise, and the parked-path shape), so the shelving cannot
 rot silently.
+
+**Same-day correction (first kiosk-default boot).** The inversion box came
+up with the noVNC desktop alive but the screen a frozen connection-refused
+wall: the kiosk launch's 120 s wait budget expired while the web boot was
+still self-provisioning OpenCode (minutes, by design, ADR 0040 addendum),
+so chromium started against a closed port and a kiosk has no retry. The
+launch is now an UNBOUNDED detached waiter — poll every 5 s, exec the
+browser the moment the port answers (test-pinned: `while ! curl`). A human
+F5 recovers an already-painted wall; the waiter means the next boot never
+raises one.
