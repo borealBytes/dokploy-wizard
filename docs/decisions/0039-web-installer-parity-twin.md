@@ -275,3 +275,20 @@ single-value post behaves exactly as before, so the draft-replay lane and
 every existing test stand. Regression pinned in
 `tests/unit/test_webui_form.py`. The unit tests could not catch this because
 they encoded their own form discipline — the browser was the missing test.
+
+## Addendum — 2026-12-18: the fetch lane was eating its own receipts
+
+The codespace drive caught a flaw the published-tunnel drive could not see:
+`wireInstaller`'s fetch POST follows the PRG 303 **inside fetch**, and the
+redirected page — the one carrying the one-shot flash ("wrote .install.env
+(0600)", the validation list, the dry-run artifact) — is discarded unread.
+Every button click looked silently ignored, and a Save refused by
+validation looked identical to one that never reached the server. Fix,
+found via the X-DW-Fetch header: the fetch lane now answers
+`{"redirect": "/", "flash": {"kind","message"} | null}` (200, JSON, flash
+consumed server-side so nothing re-renders it), and the page re-stashes it
+under `dw-flash-once` and paints it once after the reload — same one-shot
+doctrine, now client-side, same draft-restore semantics, native (no-fetch)
+submits unchanged. Three regression tests + a JS pin; discovered while
+driving ADR 0040's box (the banner's `?ew=true` finding is recorded there,
+correction 3).

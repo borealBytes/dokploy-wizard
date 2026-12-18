@@ -544,3 +544,69 @@ def test_codespace_lane_survives_a_repo_scoped_token(tmp_path: Path) -> None:
     )
     assert code == 0  # a missing suggestion is a note, never a failure
     assert any("no email to prefill" in line for line in lines), lines
+
+
+# -- fetch lane: the flash rides JSON, not a swallowed 303 page ----------------------
+
+
+def _drive_fetch(
+    client: "_Client", token: str, action: str = "collect", **extra: Any
+) -> tuple[int, dict[str, Any]]:
+    """POST in the page's own fetch shape (X-DW-Fetch: 1)."""
+    fields = _page_fields(token, action, **extra)
+    body = urllib.parse.urlencode(
+        {k: (",".join(v) if isinstance(v, list) else v) for k, v in fields.items()}
+    ).encode()
+    req = urllib.request.Request(client.base + "/", data=body, method="POST")
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    req.add_header("X-DW-Fetch", "1")
+    with client.opener.open(req) as resp:
+        return resp.status, json.loads(resp.read().decode())
+
+
+def test_fetch_lane_answers_a_save_with_the_flash_as_json(server: _App) -> None:
+    app, client = server
+    token = _token(client.get("/")[1])
+    app.plan.dokploy_admin_password = "adm"
+    status, payload = _drive_fetch(client, token, "save")
+    assert status == 200
+    assert payload["redirect"] == "/"
+    flash = payload["flash"]
+    assert flash is not None and flash["kind"] == "ok"
+    assert "wrote" in flash["message"]
+    assert app.plan.env_path.exists()
+    # delivered as JSON, so the reload must not paint it a second time
+    assert 'class="flash' not in client.get("/")[1]
+
+
+def test_fetch_lane_carries_the_error_flash_too(server: _App) -> None:
+    app, client = server
+    token = _token(client.get("/")[1])
+    status, payload = _drive_fetch(
+        client, token, "save", dokploy_admin_email="not-an-email", root_domain=""
+    )
+    assert status == 200
+    flash = payload["flash"]
+    assert flash is not None and flash["kind"] == "error"
+    assert "validation problem" in flash["message"]
+    assert not app.plan.env_path.exists()
+    assert 'class="flash' not in client.get("/")[1]
+
+
+def test_fetch_lane_post_with_a_stale_token_is_still_a_plain_403(server: _App) -> None:
+    app, client = server
+    del app
+    fields = _page_fields("not-the-token", "save")
+    status, _ = client.post("/", fields)  # lane-less shape: the classic gate
+    assert status == 403
+    body = client.post("/", {**fields, "x_probe": "1"})  # keep the tuple shape honest
+    assert body[0] == 403
+
+
+def test_page_js_carries_the_fetch_flash_lane(server: _App) -> None:
+    app, client = server
+    del app
+    page = client.get("/")[1]
+    assert '"x-dw-fetch": "1"' in page  # the header stamp
+    assert "dw-flash-once" in page  # the one-shot restash key
+    assert "showStashedFlash" in page  # and its painter

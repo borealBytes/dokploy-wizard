@@ -407,6 +407,14 @@ class WebInstallerServer:
         with self._lock:
             self._flash = (kind, message)
 
+    def pop_flash(self) -> tuple[str, str] | None:
+        """Take the pending flash without rendering it: the fetch lane gets
+        the answer as JSON (ADR 0039 flash-once, codespace fix 12-18) and the
+        page re-paints it client-side after the reload."""
+        with self._lock:
+            flash, self._flash = self._flash, None
+            return flash
+
     def handle_post(
         self,
         form: Mapping[str, Sequence[str]],
@@ -1195,6 +1203,24 @@ class _Handler(BaseHTTPRequestHandler):
             form = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
             files = {}
         status, location = self._app.handle_post(form, files)
+        if status == 303 and (self.headers.get("X-DW-Fetch") or "") == "1":
+            # the page's fetch lane: a bare 303 would let fetch swallow the
+            # one-shot flash page whole. Hand the message over as JSON and
+            # let the reload paint it (render.py re-stashes + re-injects).
+            flash = self._app.pop_flash()
+            self._send(
+                200,
+                json.dumps(
+                    {
+                        "redirect": location,
+                        "flash": None
+                        if flash is None
+                        else {"kind": flash[0], "message": flash[1]},
+                    }
+                ).encode("utf-8"),
+                "application/json",
+            )
+            return
         if status == 303:
             self.send_response(303)
             self.send_header("Location", location)

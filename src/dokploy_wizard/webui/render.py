@@ -185,6 +185,7 @@ function wireDialog() {
    once. The draft rides sessionStorage only: tab-scoped, never persisted. */
 const DRAFT_KEY = "dw-draft";
 const PENDING_KEY = "dw-pending";
+const FLASH_KEY = "dw-flash-once";
 function installerForm() {
   return document.getElementById("installer");
 }
@@ -243,10 +244,33 @@ async function postInstaller(fd) {
   const token = form && form.querySelector("input[name=token]");
   fd.set("token", token ? token.value : "");
   try {
-    return await fetch("/", {method: "POST", body: fd});
+    // x-dw-fetch: the server answers this lane with JSON {redirect, flash}
+    // instead of a bare 303 — fetch would otherwise follow the redirect and
+    // swallow the one-shot flash page whole (codespace fix, 12-18)
+    return await fetch("/", {method: "POST", body: fd, headers: {"x-dw-fetch": "1"}});
   } catch (e) {
     return null;
   }
+}
+async function consumeFlash(resp) {
+  // the flash the discarded 303 page would have carried: stash, reload,
+  // paint once (showStashedFlash), forget forever
+  if (!resp || !resp.ok) return;
+  let j = null;
+  try { j = await resp.json(); } catch (e) { return; }  // gate HTML: no flash
+  if (j && j.flash) {
+    try { sessionStorage.setItem(FLASH_KEY, JSON.stringify(j.flash)); } catch (e) {}
+  }
+}
+function showStashedFlash() {
+  let f = null;
+  try { f = JSON.parse(sessionStorage.getItem(FLASH_KEY) || "null"); } catch (e) {}
+  if (!f || !f.message) return;
+  try { sessionStorage.removeItem(FLASH_KEY); } catch (e) {}
+  const div = document.createElement("div");
+  div.className = "flash " + (f.kind === "error" ? "error" : "ok");
+  div.textContent = f.message;
+  document.querySelector("main").prepend(div);
 }
 async function retryPending() {
   let pending;
@@ -258,6 +282,7 @@ async function retryPending() {
   for (const [name, value] of pending.pairs) fd.append(name, value);
   const resp = await postInstaller(fd);
   if (!gateBounced(resp)) {
+    await consumeFlash(resp);
     if (resp.ok) clearStash();
     location.href = "/";
     return;
@@ -327,7 +352,7 @@ function wireInstaller(form) {
     if (!window.fetch) return;  // no fetch: native POST, gate bounces as before
     ev.preventDefault();
     const fd = formBody(form, ev.submitter);
-    postInstaller(fd).then(resp => {
+    postInstaller(fd).then(async resp => {
       if (gateBounced(resp)) {
         try {
           sessionStorage.setItem(PENDING_KEY,
@@ -336,6 +361,7 @@ function wireInstaller(form) {
         openRePin();  // PIN in the popup; the fresh page replays this click
         return;
       }
+      await consumeFlash(resp);
       if (resp.ok) clearStash();  // answer landed: the server owns them now
       location.href = "/";  // our own 4xx keeps the draft: the fresh page restores
     });
@@ -365,6 +391,7 @@ function wireDialogFrame() {
 }
 document.addEventListener("DOMContentLoaded", () => {
   if (IS_REPIN) return;  // the popup closed itself; nothing to wire
+  showStashedFlash();
   applyDraft();
   wireAdvanced();
   wireDialog();
