@@ -16,9 +16,9 @@ def test_devcontainer_syncs_the_branch_with_the_dev_extra() -> None:
     payload = json.loads(re.sub(r"^\s*//.*$", "", text, flags=re.MULTILINE))
 
     assert payload["image"] == "mcr.microsoft.com/devcontainers/python:3.12"
-    sync = json.dumps(payload["updateContentCommand"])
-    assert "install --user --break-system-packages" in sync
-    assert "uv sync --extra dev" in sync
+    sync = str(payload["updateContentCommand"])
+    assert "python3 -m pip install --user" in sync
+    assert "python3 -m uv sync --extra dev" in sync
     assert "uv.lock" not in json.dumps(payload)
 
 

@@ -14,10 +14,7 @@
   "name": "dokploy-wizard (installer)",
   "image": "mcr.microsoft.com/devcontainers/python:3.12",
   "remoteUser": "vscode",
-  "updateContentCommand": {
-    "uv": "python3 -m pip install --user --break-system-packages 'uv>=0.5'",
-    "sync": "$HOME/.local/bin/uv sync --extra dev"
-  },
+  "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev",
   "postStartCommand": "nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 &",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765],

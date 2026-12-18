@@ -248,3 +248,13 @@ gate remains the actual write-door under all five: the list decides who may
 knock, never who may enter, and any GitHub account can claim
 `{name}-{port}.github.dev` as its own codespace slug — Host trust was never
 the moat.
+
+While the creation log was still out of reach, the lifecycle took the boring
+shape pre-emptively: one flat `updateContentCommand` string instead of the
+compound map, `python3 -m pip install --user` (the image's root site is
+read-only for `vscode`) plus `python3 -m uv sync` — the module form drops
+every `~/.local/bin` PATH bet, and a command that resolves itself through
+the interpreter cannot disagree about its own HOME. Re-driven as uid 1000 in
+docker: sync, serve, page. (The compound map is spec-legal and my local CLI
+run passed with it; the flattening is caution, not a reproduced culprit —
+the creation log, once read, stays the authority on what actually refused.)

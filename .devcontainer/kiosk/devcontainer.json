@@ -20,10 +20,7 @@
     }
   },
   "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends chromium",
-  "updateContentCommand": {
-    "uv": "python3 -m pip install --user --break-system-packages 'uv>=0.5'",
-    "sync": "$HOME/.local/bin/uv sync --extra dev"
-  },
+  "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev",
   // --no-sandbox: the container gives Chromium no user namespace to speak of
   "postStartCommand": "nohup .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 & sleep 6; DISPLAY=:1 nohup chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/ > /tmp/dokploy-wizard-kiosk.log 2>&1 &",
   "postAttachCommand": "bash tools/codespace-attach.sh",

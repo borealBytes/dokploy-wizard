@@ -53,9 +53,11 @@ def test_default_config_boots_the_installer_into_a_private_preview() -> None:
     assert "--port 8765" in post_start
     assert "--bind 0.0.0.0" in post_start
     update = cfg["updateContentCommand"]
-    assert isinstance(update, dict)
-    assert "python3 -m pip install --user" in str(update.get("uv"))
-    assert "uv sync --extra dev" in str(update.get("sync"))
+    # one boring string: compound maps are spec-legal but earn nothing, and
+    # the Codespaces validator's moods are not worth testing
+    assert isinstance(update, str)
+    assert "python3 -m pip install --user" in update  # root-site is read-only for vscode
+    assert "python3 -m uv sync --extra dev" in update  # module form: no ~/.local/bin PATH bet
     assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
 
 
