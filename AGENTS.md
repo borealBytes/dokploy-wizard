@@ -119,7 +119,7 @@ NVIDIA/OpenCode harvest past masked rows clicking the page's own create
 button — and proves it at the provider's endpoint before any write. The
 ladder: provider-native handshake (OpenRouter PKCE, cf device flow) beats
 replay; replay beats the social wall; an undrivable wall is a named refusal
-pointing at the kiosk noVNC hand-off. Doors run on a worker thread (hub
+pointing at the kiosk noVNC hand-off. A Wayland successor lane is opt-in at `.devcontainer/hypr/` (ADR 0042: Hyprland headless + wayvnc/noVNC + hypruse MCP gives the AGENT hands on the seat — the checkbox click stops being human-only; Playwright still drives every page). It inverts to the default once its first boot is measured. Doors run on a worker thread (hub
 status `running`, the dialog rides a 3 s refresh page, progress streams to
 the claim lane log). Profiles persist at `~/.dokploy-wizard/playwright-<slug>`
 — outside the bundle, so a fresh Codespace asks for the password once more.

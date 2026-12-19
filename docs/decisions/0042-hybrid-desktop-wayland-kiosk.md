@@ -1,0 +1,99 @@
+# 0042. Hybrid desktop for the Codespaces kiosk: Hyprland + wayvnc + hypruse
+
+Date: 2026-12-18
+Status: Accepted (opt-in lane; inversion pending first-boot measurement)
+
+## Context
+
+ADR 0040's inversion made the desktop kiosk the default Codespaces config
+(desktop-lite: Xvfb + TigerVNC/x11vnc + noVNC + fluxbox), and ADR 0041's
+ladder made that desktop load-bearing: rung 4 is "a human watches the door
+browser and ticks the Cloudflare box through noVNC." Two problems with the
+X11 stack as that foundation:
+
+- **Stall risk.** x11vnc is unmaintained; the entire Wayland side of this
+  problem (Hyprland, wayvnc, noVNC, hypruse, hyprmasq) had commits within
+  days of the decision to move.
+- **The human is the only seat owner.** The door's CF-gated moment needs one
+  click on a checkbox that lives in a VISIBLE browser Playwright does not
+  control. Under fluxbox that click is human-only; the agent has no way to
+  see or touch the screen.
+
+A research handoff (2026-12-18) specified the alternative stack; this ADR
+adopts it for the box and records every pin that survived verification.
+
+## Decision
+
+Replace the X11 desktop with a **Wayland hybrid** as a new lane at
+`.devcontainer/hypr/` (opt-in via `--devcontainer-path` until its first boot
+is measured; the inversion parks the fluxbox lane):
+
+- **Hyprland** on a headless output (`monitor = headless,1920x1080@60,auto,1`),
+  software GL (llvmpipe — the VM has no GPU), run systemd-free under
+  `dbus-run-session` with `HYPRLAND_NO_SD_SESSION=1` (TODO-MEASURE first
+  boot: if the flag moved, the boot fails loud into the creation log).
+- **Pin: 0.57.2** from `ppa:cppiber/hyprland` (wiki-referenced community
+  PPA; slug and noble publication VERIFIED against Launchpad 12-18 — the
+  `hyprland-ubuntu-ppa` team path 404s). 0.57.2 is deliberately the version
+  **hyprmasq** pins, so the per-agent-virtual-pointer plugin (libei) is one
+  package away when simultaneous agent+human use matters.
+- **wayvnc + websockify + noVNC** from noble's own universe (wayvnc 0.7.2 —
+  older than the handoff's v0.10.2; noted as an upgrade slot, sufficient for
+  seat view+input). `wayvnc -r` renders the cursor server-side so viewers
+  and agent screenshots agree. Same port (6080), same `/vnc.html` path, same
+  passwordless decision (GitHub private-port auth is the gate — ADR 0040).
+- **hypruse** (`uv tool install`, PyPI, MCP) is the AGENT'S HANDS on the
+  seat: window tree, screenshots, click-by-name, keyboard — over Hyprland's
+  socket, no X, no ydotool, no portals. It is auto-registered into the box's
+  opencode config at boot. Safety envs the ADR commits to: `HYPRUSE_CONFINE`
+  and `HYPRUSE_STRICT` (the agent yields when the human takes the seat) are
+  the flags to reach for the day the box runs agents unattended.
+- **The kiosk browser becomes the project's own Playwright chromium**
+  (`kiosk.py`, persistent profile under `~/.dokploy-wizard/kiosk-profile`):
+  on noble the `chromium` deb is a snap stub that cannot run in a container,
+  and this removes the last third-party browser — one pinned binary serves
+  both the kiosk and the doors, so a human tick in the kiosk profile and a
+  door pass share cookies by construction.
+
+**Division of labor (the operator's rule, recorded):** Playwright stays the
+deterministic page driver — every selector, receipt, and self-repair in ADR
+0041 is untouched. hypruse drives the SCREEN (observation, seat clicks
+outside any Playwright context — the CF checkbox first). The noVNC human is
+the fallback for both, not a permanent step.
+
+## Base-image flip
+
+The lane moves base `mcr.microsoft.com/devcontainers/python:3.12` (Debian
+bookworm — no hyprland package until Debian 14) to
+`ghcr.io/devcontainers/base:ubuntu-24.04`. noble's apt python3 IS 3.12, so
+the uv bootstrap carries over; pip gains `--break-system-packages` (noble's
+marker). `remoteUser` stays `vscode`.
+
+## Considered
+
+- **Stay on desktop-lite + xdotool** (the X11 equivalent of hypruse):
+  rejected — x11vnc is the stalled component the move is about.
+- **niri + niri-computer-use**: same shape, thinner tooling today; Hyprland
+  won on plugin maturity (hyprmasq) and the PPA.
+- **hyprmasq now**: deferred — its maintenance tax (pin, rebuild on upgrades)
+  pays only when agent and human fight over the cursor; single shared cursor
+  + HYPRUSE_STRICT handoff is fine for one operator.
+- **Ubuntu 26.04 base** (newer apt hyprland): the devcontainer tag catalog
+  pinned to -24.04 for reproducibility; the PPA covers us either way.
+
+## Consequences
+
+- The lane is a **second devcontainer** until booted; tests pin its shape
+  (image, PPA slug, package set, the snap trap, setsid discipline, the
+  socket-fail-loud guard, wayvnc/websockify lines, the panic bind, the seat
+  handoff file, kiosk persistence).
+- `DISPLAY` for the web daemon no longer says `:1` — it comes from Hyprland's
+  own Xwayland child via `/tmp/hypr-xenv` (the exec line that mints it runs
+  inside the compositor, so the value is whatever this version actually uses).
+- Version drift: apt takes the newest PPA build; the pinning discipline for
+  `hyprland` joins the digest lane's roster the day the hybrid becomes the
+  default (ADR 0032 shape — noted, not yet wired).
+- First boot TODO-MEASURE list: `HYPRLAND_NO_SD_SESSION` name, socket path
+  (`$XDG_RUNTIME_DIR/wayland-1` vs `hypr/` subdir), wayvnc HEADLESS-1 output
+  name, websockify static route, hyprland env-export format. Any fix is one
+  line in the lane's files; the boot fails loud, never wedges quietly.

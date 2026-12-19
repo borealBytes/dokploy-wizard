@@ -140,6 +140,69 @@ def test_the_fast_headless_lane_is_parked_where_nothing_discovers_it() -> None:
     assert "PARKED" in header and "devcontainer.json" in header
 
 
+def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
+    """ADR 0042: the Hyprland opt-in twin at .devcontainer/hypr (one level
+    deep = discoverable by --devcontainer-path; NOT yet the default). Pins
+    the shape the first boot can least afford to get wrong."""
+    lane = ROOT / ".devcontainer" / "hypr" / "devcontainer.json"
+    cfg = _load(lane)
+    # Ubuntu 24.04 because the PPA (slug measured against Launchpad; noble
+    # published; hyprland 0.57.2 = the hyprmasq pin) carries hyprland there,
+    # and the bookworm-based python image carries nothing
+    assert cfg["image"] == "ghcr.io/devcontainers/base:ubuntu-24.04"
+    assert cfg["remoteUser"] == "vscode"
+    post_create = str(cfg["postCreateCommand"])
+    assert "ppa:cppiber/hyprland" in post_create  # the VERIFIED slug
+    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xorg-xwayland",
+                "dbus-x11", "libgl1-mesa-dri"):
+        assert pkg in post_create
+    # the snap trap: Ubuntu's chromium deb cannot run in a container, so the
+    # lane must NOT apt-install it — the kiosk uses the project's Playwright
+    assert not re.search(r"apt-get install[^&]*\bchromium\b", post_create)
+    assert "uv tool install hypruse" in post_create
+    assert "--break-system-packages" in post_create  # noble's pip is marked
+    assert cfg["forwardPorts"] == [8765, 6080]
+    ports = cfg["portsAttributes"]
+    assert isinstance(ports, dict)
+    assert ports["6080"]["onAutoForward"] == "openBrowser"
+    assert ports["8765"]["onAutoForward"] == "silent"
+    assert "boot.sh" in str(cfg["postStartCommand"])
+    assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
+
+    boot = (ROOT / ".devcontainer" / "hypr" / "desktop" / "boot.sh").read_text(
+        encoding="utf-8"
+    )
+    # every daemon detaches (the process-group kill lesson, ADR 0040)
+    assert boot.count("setsid nohup") >= 4
+    assert "Hyprland --config" in boot
+    # software GL: no GPU in the VM
+    assert "LIBGL_ALWAYS_SOFTWARE=1" in boot and "GALLIUM_DRIVER=llvmpipe" in boot
+    # a compositor that never publishes a socket must fail LOUD
+    assert "wayland socket never appeared" in boot or "never published a wayland socket" in boot
+    assert "wayvnc -r HEADLESS-1 127.0.0.1 5900" in boot
+    assert "--web=/usr/share/novnc" in boot
+    # the unbounded kiosk waiter carries over (ADR 0040 correction)
+    assert "while ! curl" in boot
+    # the web daemon joins the seat — the doors' visibility depends on it
+    assert "DISPLAY=" in boot and "-m dokploy_wizard web" in boot
+    assert "hypruse" in boot  # the MCP registration for the box-side agent
+
+    conf = (ROOT / ".devcontainer" / "hypr" / "desktop" / "hyprland.conf").read_text(
+        encoding="utf-8"
+    )
+    assert "monitor = headless,1920x1080@60,auto,1" in conf
+    assert "SUPER SHIFT, BACKSPACE, exit" in conf  # the panic bind
+    # the seat handoff that lets postStart shells find the display
+    assert "/tmp/hypr-xenv" in conf
+
+    kiosk = (ROOT / ".devcontainer" / "hypr" / "desktop" / "kiosk.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"--kiosk"' in kiosk
+    assert "launch_persistent_context" in kiosk  # the tick must survive restarts
+    assert "kiosk-profile" in kiosk
+
+
 def test_attach_script_is_pure_text_the_command_lane_was_the_window_storm() -> None:
     script = _attach_script()
     # regression pin for correction 3 (12-18): `code --command` on the web
