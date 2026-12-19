@@ -1311,3 +1311,19 @@ def test_the_botcheck_vocabulary_is_the_measured_one() -> None:
     # moment...", heading "Security check" — the wait extends on these words
     assert "just a moment" in browser_module._BOTCHECK_MARKERS
     assert "security check" in browser_module._BOTCHECK_MARKERS
+
+
+def test_measured_shells_get_an_advance_affordance() -> None:
+    # drive-3 measurements (12-18): org.ngc renders a Sign In LINK around the
+    # Okta form (which idents as #identifier); console.opencode gates its
+    # email field behind a "Continue with email" BUTTON. The wait-data must
+    # carry the click-through for both, or the doors stall on the shell.
+    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT, OPENCODE_SCRIPT
+
+    assert NVIDIA_SCRIPT.advance_selectors and any(
+        "Sign In" in s for s in NVIDIA_SCRIPT.advance_selectors
+    )
+    assert "#identifier" in NVIDIA_SCRIPT.user_selector  # Okta's field id
+    assert any(
+        "Continue with email" in s for s in OPENCODE_SCRIPT.advance_selectors
+    )

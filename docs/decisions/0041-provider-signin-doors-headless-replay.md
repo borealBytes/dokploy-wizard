@@ -175,3 +175,29 @@ If a managed challenge starts demanding its interactive box for this
 datacenter IP, the next rung is already the ADR's: named refusal pointing at
 the kiosk noVNC hand-off — and the Contabo panel login exists by email-link
 too, which the door's paste field covers.
+
+## Addendum (2026-12-18, drive 3) — all three doors reach real provider pages; two shell fixes land
+
+One parallel dummy drive (fake email/password, all three doors at once,
+progress streamed to the lane log) graded every registration against the
+live web:
+
+- **OpenCode reached its REAL login screen** on first contact — heading
+  "Sign in to OpenCode Console", Google/GitHub/email buttons. The door's
+  data grew the click-through: `advance_selectors` clicks "Continue with
+  email" and keeps waiting, and `login()` now names the magic-link flow by
+  shape (no password field → refuse telling the human to paste the link
+  from the inbox; the remembered profile makes the resubmit one field).
+- **NVIDIA reached its real SPA shell** — /login renders "Sign In / Sign
+  Up" links, not a form. Same mechanism: advance through the Sign In link,
+  and the user-selector list grew Okta's `#identifier` (login flows to
+  login.nvidia.com, an Okta tenant).
+- **Contabo repeated the interactive bot-check for the third time** —
+  settled doctrine: from cloud IPs the door WILL stall at "Security check"
+  until a human ticks the box once in the kiosk's noVNC view (rung 4); the
+  Keycloak form behind it is proven reachable (the residential-IP drive
+  showed "Welcome back" instantly).
+
+The drive also proved the hub's concurrency shape for free: three doors,
+three worker threads, three profiles, one lane log, every progress line
+slug-prefixed and every outcome recorded independently.

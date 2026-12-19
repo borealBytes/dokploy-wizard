@@ -385,10 +385,18 @@ NVIDIA_SCRIPT = SessionScript(
     ),
     login_url="https://org.ngc.nvidia.com/login",
     probe_url="https://org.ngc.nvidia.com/account/api-keys",
-    user_selector="input[name=email], input#email",
-    pass_selector="input[name=password], input#password",
+    # measured 12-18 (drive 3): /login renders the SPA shell — the form lives
+    # behind the Sign In link (Okta at login.nvidia.com), so the wait advances
+    # through the affordance; #identifier is Okta's field id
+    user_selector="#identifier, input[name=email], input#email, #username",
+    pass_selector="#password, input[name=password]",
     submit_selector="button[type=submit]",
     code_selector="input[name=otp], input#totp",
+    advance_selectors=(
+        "a:has-text('Sign In')",
+        "button:has-text('Sign In')",
+        "a:has-text('Sign In / Sign Up')",
+    ),
 )
 NVIDIA_KEYS_URL = "https://org.ngc.nvidia.com/account/api-keys"
 _RE_NVIDIA_KEY = r"nvapi-[A-Za-z0-9_-]{20,}"  # masked rows carry dots — cannot match
@@ -402,10 +410,18 @@ OPENCODE_SCRIPT = SessionScript(
     ),
     login_url="https://console.opencode.ai/login",
     probe_url="https://app.opencode.ai/settings/api-keys",
+    # measured 12-18 (drive 3): the login page is real — heading "Sign in to
+    # OpenCode Console" behind Google/GitHub/email buttons; the wait advances
+    # through the email button, and a no-password-field page is then named
+    # as the magic-link flow the door's link field already answers
     user_selector="input[name=email], input#email",
     pass_selector="input[name=password], input#password",
     submit_selector="button[type=submit]",
     code_selector="input[name=otp], input#totp",
+    advance_selectors=(
+        "button:has-text('Continue with email')",
+        "a:has-text('Continue with email')",
+    ),
 )
 OPENCODE_KEYS_URL = "https://app.opencode.ai/settings/api-keys"
 _RE_OPENCODE_KEY = r"oc_sk_[A-Za-z0-9_-]{8,}"

@@ -70,6 +70,11 @@ class SessionScript:
     pass_selector: str = "#password"
     submit_selector: str = "button[type=submit]"
     code_selector: str = ""  # TOTP/2FA input, when the provider shows one
+    # portals that land on a SHELL first (measured 12-18 at org.ngc.nvidia:
+    # the "login url" renders Sign In / Sign Up links, the form is one click
+    # deeper): the wait clicks the first of these when no field appears,
+    # then keeps waiting. One click, then the ordinary ladder.
+    advance_selectors: tuple[str, ...] = ()
     timeout_ms: int = 20_000
 
 
@@ -191,6 +196,15 @@ class ReplayBrowser:
         self.goto(s.login_url)
         self._await_login_form(s)
         self._page.fill(s.user_selector, user)
+        if self._page.locator(s.pass_selector).count() == 0:
+            # measured shape at console.opencode.ai: the email door sends a
+            # magic link — there IS no password field. Name the flow, and
+            # the profile means the resubmit is link-only.
+            raise BrowserLaneError(
+                "the sign-in page has no password field — it is a magic-link flow: "
+                "check the inbox for that address and resubmit with the link pasted "
+                f"(the login session is remembered; page said: {self.describe_page()})"
+            )
         self._page.fill(s.pass_selector, password)
         self._page.click(s.submit_selector)
         if s.code_selector and self._page.locator(s.code_selector).count() > 0:
@@ -222,6 +236,7 @@ class ReplayBrowser:
         words are on screen, keep waiting (each extension small, hard cap at
         ~2x the timeout); only then name the wall with the page's words."""
         start = time.monotonic()
+        advanced = False
         while True:
             try:
                 self._page.wait_for_selector(s.user_selector, timeout=2000)
@@ -232,6 +247,15 @@ class ReplayBrowser:
             desc = self.describe_page().lower()
             challenged = any(marker in desc for marker in _BOTCHECK_MARKERS)
             if challenged and elapsed < s.timeout_ms / 1000 + 45:
+                continue
+            if (
+                not advanced
+                and s.advance_selectors
+                and elapsed < s.timeout_ms / 1000
+                and click_any(self, s.advance_selectors)
+            ):
+                self._log("clicked the page's own sign-in link — waiting for the form…")
+                advanced = True
                 continue
             raise BrowserLaneError(
                 f"the provider's sign-in page never showed a username field — it said: "
