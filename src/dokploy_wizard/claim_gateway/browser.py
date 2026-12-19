@@ -59,6 +59,28 @@ _BOTCHECK_MARKERS = (
 )
 
 
+def _wall_hold_s() -> float:
+    """Seconds the door HOLDS a bot-check wall open for a human tick
+    (rung 4 of the ADR 0041 ladder). Default four minutes; the identity of
+    the window is the kiosk's own noVNC tab (box-measured 12-19: Contabo at
+    a cloud IP parks on the interactive checkbox — residential auto-passed)."""
+    raw = os.environ.get("DW_DOOR_WALL_HOLD_S", "240")
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 240.0
+
+
+def _novnc_hint() -> str:
+    """Where the human finger goes, spelled as a URL when the codespace
+    env tells us (empty otherwise — a laptop-driven door has no kiosk)."""
+    name = os.environ.get("CODESPACE_NAME", "")
+    if not name:
+        return ""
+    domain = os.environ.get("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN", "app.github.dev")
+    return f" https://{name}-6080.{domain}/vnc.html"
+
+
 class BrowserLaneError(RuntimeError):
     """A named refusal: the form shows it, the log never sees a secret."""
 
@@ -276,13 +298,20 @@ class ReplayBrowser:
             )
 
     def _await_login_form(self, s: SessionScript) -> None:
-        """Wait for the username field — with one patience rule learned from
-        the first Contabo drive: a bot-check interstitial is NOT a refusal,
-        it is a page that usually resolves itself. While the challenge's own
-        words are on screen, keep waiting (each extension small, hard cap at
-        ~2x the timeout); only then name the wall with the page's words."""
+        """Wait for the username field — with two patience rules learned from
+        the drives: (1) a bot-check interstitial is NOT a refusal, it is a
+        page that usually resolves itself (Contabo on residential did), so
+        while the challenge's own words are on screen, keep waiting (each
+        extension small, cap at ~2x the timeout); and (2) at a CLOUD egress
+        the checkbox is interactive and resolves only under a finger — the
+        ADR 0041 rung-4 promise is one human tick in noVNC, so the lane
+        HOLDS the wall open for a window (DW_DOOR_WALL_HOLD_S, default
+        four minutes) instead of refusing and closing the page the human
+        was meant to click. Only after the hold expires is it a named
+        refusal — with the noVNC pointer."""
         start = time.monotonic()
         advanced = False
+        held = False
         while True:
             if self._first_match(s.user_selector, s.wait_ms) is not None:
                 return
@@ -302,6 +331,19 @@ class ReplayBrowser:
             # measured Contabo redirect tail ("Verification successful.
             # Waiting for … to respond") outlasted the old timeout+45 cap
             if challenged and elapsed < s.timeout_ms / 1000 * 2 + 60:
+                continue
+            if challenged and not held:
+                # rung 4, box #5 measured: Contabo at a cloud IP parks on
+                # the interactive checkbox; residential auto-passed. The
+                # window is the hand-off — the tick happens on the visible
+                # kiosk and cf_clearance lands in this very profile.
+                held = True
+                hold_until = start + s.timeout_ms / 1000 * 2 + 60 + _wall_hold_s()
+                self._log(
+                    "bot-check wall — if it wants a click, tick it in the "
+                    f"noVNC desktop ({_novnc_hint() or 'tab 6080'}); holding the page open…"
+                )
+            if challenged and time.monotonic() < hold_until:
                 continue
             # no elapsed gate on the advance itself (measured 12-18 drive 5:
             # a legitimate dismiss pass — nine optional selectors — outlasts
@@ -354,7 +396,13 @@ class ReplayBrowser:
             raise BrowserLaneError(
                 f"click target never appeared: {selector} — {self.describe_page()}"
             )
-        target.click(timeout=self._script.timeout_ms)
+        self._clear_inert(target)
+        try:
+            target.click(timeout=self._script.timeout_ms)
+        except Exception as exc:
+            raise BrowserLaneError(
+                f"could not click {selector} — {_driver_error(exc)}; page: {self.describe_page()}"
+            ) from exc
 
     def fill(self, selector: str, value: str) -> None:
         target = self._first_match(selector, self._script.timeout_ms)
@@ -362,7 +410,33 @@ class ReplayBrowser:
             raise BrowserLaneError(
                 f"fill target never appeared: {selector} — {self.describe_page()}"
             )
-        target.fill(value)
+        self._clear_inert(target)
+        try:
+            target.fill(value)
+        except Exception as exc:
+            # measured 12-19 at NVIDIA's SSO: the email field is VISIBLE but
+            # `element is inert` — React hydration marks the subtree until
+            # consent finishes, and Playwright's actionability retry burns
+            # the whole timeout on it (60 silent rounds in the call log).
+            # _clear_inert already tried once; whatever is left is named
+            # here WITH the page's own words instead of a raw call log.
+            raise BrowserLaneError(
+                f"could not type into {selector} — {_driver_error(exc)}; "
+                f"page: {self.describe_page()}"
+            ) from exc
+
+    def _clear_inert(self, target: Any) -> None:
+        """Drop the HTML `inert` attribute blocking TARGET (it is inherited,
+        so the nearest ANCESTOR carrying it is the one that matters)."""
+        try:
+            blocked = target.evaluate(
+                "el => { const a = el.closest('[inert]');"
+                " if (a) a.removeAttribute('inert'); return !!a; }"
+            )
+        except Exception:  # noqa: BLE001 — best effort; the action re-checks
+            return
+        if blocked:
+            self._log("cleared an inert page region (mid-hydration form)")
 
     def _visible(self, selector: str) -> bool:
         """One frame-aware existence+visibility pass (no waiting)."""

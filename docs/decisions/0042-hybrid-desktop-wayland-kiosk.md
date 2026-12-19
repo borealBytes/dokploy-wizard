@@ -1,7 +1,7 @@
 # 0042. Hybrid desktop for the Codespaces kiosk: Hyprland + wayvnc + hypruse
 
 Date: 2026-12-18
-Status: Accepted (opt-in lane; inversion pending first-boot measurement)
+Status: Accepted — DEFAULT lane since 2026-12-19 (box #5 confirmed the first Codespaces boot; fluxbox and headless parked two levels deep)
 
 ## Context
 
@@ -381,3 +381,40 @@ apt-bootstrapped python3 in production, uv synced, chromium libs landed,
 both stages exited 0 — the obituary III fix works on a real VM. What
 remains unmeasured there: the vkms verdict on the Codespaces kernel (the
 worker never ran), and the three door drives.
+
+## Confirmed, and inverted (2026-12-19)
+
+`hypr-confirm-5` booted green through the full chain: heartbeat → lifecycle
+stages → desktop-set apt → **seat up on the VM** → kiosk painted (noVNC
+screenshot of the chromeless installer) → all three doors driven from a
+cloud IP with browser self-install behind them. The kernel question the
+obituaries chased is answered: the Codespaces VM runs the **azure kernel
+with no vkms module** (modinfo names it), so the lane's host-DRM fallback
+is the PRIMARY path there — Hyprland opens the VM's Hyper-V synthetic card
+(`/dev/dri/card0`), names the output **Virtual-1** (the same name vkms
+uses locally, so `hyprland.lua` serves both worlds), and runs with
+hardware cursors on the drm backend. vkms stays the local-container path.
+
+The door grades at a cloud egress (dummy creds): **OpenCode** named the
+Google magic-link wall honestly; **NVIDIA** fell to a NEW wall — its SSO
+marks the email field's subtree `inert` mid-hydration (visible, unfillable:
+60 silent actionability rounds, then a raw call log as the "refusal"), so
+the driver now strips the inherited attribute before acting (`_clear_inert`)
+and names any still-failed action with the page's own words; **Contabo**
+parked on the interactive checkbox exactly as predicted — and the ADR 0041
+rung-4 promise ("one human tick") was a LIE at that moment because the
+refusal CLOSED the page there was nothing left to click. The wall now HOLDS
+(`DW_DOOR_WALL_HOLD_S`, default 240 s, noVNC URL in the log line): the tick
+resolves the open challenge and `cf_clearance` lands in the very profile
+the later headless doors ride.
+
+**The inversion (this commit):** `.devcontainer/hypr/*` → `.devcontainer/`
+(scripts under `desktop/`, one level shallower — all in-script repo-root
+computations moved with it), the fluxbox config → `.devcontainer/parked/
+fluxbox/` (PARKED header, its ADR 0040-era pins preserved in the test file:
+parked means BUILDABLE, not deleted), and the lane folder `.devcontainer/
+hypr/` is gone so no picker lists a duplicate. Devcontainer commands are
+unchanged in behavior: 8765 installer (silent), 6080 noVNC (the one auto
+tab, passwordless), 8766 evidence (silent). ADR 0040's desktop stack is
+superseded by this one; everything 0040 proved about ports, gates, and the
+bundle carries over untouched.

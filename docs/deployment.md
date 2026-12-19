@@ -90,16 +90,23 @@ command must route into a client window, and an unready workbench answers
 by spawning one (correction 3, 12-18). The quiet desktop is instead
 declarative (`customizations.vscode.settings`).
 The default config itself is
-the **kiosk** since 12-18 (ADR 0040 inversion addendum — the sign-in doors
-need a display a human can look at): desktop-lite + `chromium --kiosk`
-fullscreen at the installer, and the auto-opened tab is noVNC on 6080,
+the **kiosk** — the ADR 0042 Wayland hybrid since the 12-19 confirmation
+(the sign-in doors need a display a human can look at): Hyprland headless
+(software GL on vkms locally, the VM's Hyper-V DRM card on Codespaces — the
+lane probes and adapts, and prints the kernel forensics either way) +
+wayvnc + websockify, with the installer shown by the project's own chromium
+in chromeless app mode and noVNC on 6080 as the auto-opened tab,
 **passwordless** because GitHub's private-port login already gates the whole
 lane — you cannot reach the desktop without being signed in to this codespace.
 The installer's browser doors therefore run visibly (the daemon carries
-`DISPLAY=:1`): that desktop is where a provider bot-check gets its one human
-click. The fast headless twin (no desktop, app tab auto-opened instead) is
-parked at `.devcontainer/parked/headless/` — below config discovery, one
-file-move from reviving. Raise the idle timeout before a cold install (the 10–20 min
+`WAYLAND_DISPLAY`): that seat is where a provider bot-check gets its one
+human click, and at a cloud IP the door HOLDS the wall page open while you
+tick it. The boot instruments itself: every stage's transcript is served at
+`https://{box}-8766.app.github.dev/build.log` with just your codespace token
+— if the installer ever answers 502, that page says why. The X11 (fluxbox)
+and fast headless twins (no desktop, app tab auto-opened instead) are parked
+at `.devcontainer/parked/` — below config discovery, one file-move from
+reviving. Raise the idle timeout before a cold install (the 10–20 min
 image pulls dominate), and expect a pause mid-run to answer
 "interrupted — rerun converges": lane logs persist, and modify is
 convergence-first (ADR 0007). The boot also **self-provisions OpenCode**:

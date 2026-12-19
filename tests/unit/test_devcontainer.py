@@ -3,10 +3,12 @@
 # rot silently (a renamed script, a dropped flag) and the first fork to try
 # the lane discovers it. So the contract is asserted here instead.
 #
-# The image and user pins below are NOT opinions: the first codespace drive
-# (2026-12-17) died in "recovery mode: container error" because
-# base:ubuntu-24.04 carries no python3 and no `codespace` user (measured in
-# docker). Everything here reflects what the images actually ship.
+# ADR 0042 (12-19 inversion): the DEFAULT lane is the Wayland hybrid; the
+# X11 (fluxbox) and headless twins are PARKED two levels deep. The image and
+# user pins below are NOT opinions: the first codespace drives died on
+# "recovery mode: container error" (base:ubuntu-24.04 carries no python3
+# and no `codespace` user) and on reaped provisioning (an `exit 1` in
+# postStart) — every measurement the pins encode is an obituary in ADR 0042.
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[2]
 
 IMAGE = "mcr.microsoft.com/devcontainers/python:3.12"
+HYPR_IMAGE = "mcr.microsoft.com/devcontainers/base:ubuntu-24.04"
 
 
 def _load(path: Path) -> dict[str, object]:
@@ -32,124 +35,16 @@ def _attach_script() -> str:
     return (ROOT / "tools" / "codespace-attach.sh").read_text(encoding="utf-8")
 
 
-def test_default_config_is_the_kiosk_with_the_passwordless_desktop() -> None:
-    """12-18 inversion: the KIOSK is the default lane (ADR 0040 addendum) —
-    Contabo's bot-check needs a display a human can look at, and the fast
-    headless twin is parked. The default config therefore owes BOTH stories:
-    the installer daemon AND the desktop that shows it."""
-    cfg = _load(ROOT / ".devcontainer" / "devcontainer.json")
-    assert cfg["image"] == IMAGE
-    # the image ships Python 3.12 + pip + this user, and no codespace user —
-    # a remoteUser naming a missing user is the recovery-mode bug itself
-    assert cfg["remoteUser"] == "vscode"
-    features = cfg["features"]
-    assert isinstance(features, dict)
-    # gh codespace ssh/logs need an in-container sshd (measured 12-18)
-    assert any("sshd" in name for name in features)
-    desktop = next(opts for name, opts in features.items() if "desktop-lite" in name)
-    assert isinstance(desktop, dict)
-    assert str(desktop.get("webPort")) == "6080"
-    # the operator rule (12-18): noVNC is PASSWORDLESS because it is not the
-    # gate — GitHub's private-port login is, and you must already be signed
-    # in to this codespace to reach the tab at all. The feature's default
-    # password (vscode) must be explicitly waived or the claim is a lie.
-    assert desktop.get("password") == "noPassword"
-    # desktop-lite ships no browser (feature README) — postCreate installs
-    # the kiosk browser; the doors use Playwright's own, libs pre-installed
-    assert "chromium" in str(cfg["postCreateCommand"])
-    assert cfg["forwardPorts"] == [8765, 6080]
-    ports = cfg["portsAttributes"]
-    assert isinstance(ports, dict)
-    lane = ports["8765"]
-    assert isinstance(lane, dict)
-    assert lane["visibility"] == "private"
-    # the app is already fullscreen on the kiosk screen — 8765 stays silent;
-    # noVNC is the ONE auto-opened tab (one tab per attach, the price of a
-    # remote desktop, and the Contabo checkbox's hand-off point)
-    assert lane["onAutoForward"] == "silent"
-    novnc = ports["6080"]
-    assert isinstance(novnc, dict) and novnc["visibility"] == "private"
-    assert novnc["onAutoForward"] == "openBrowser"
-    post_start = str(cfg["postStartCommand"])
-    # setsid for BOTH daemons: nohup alone dies with the lifecycle runner's
-    # process group (measured 12-18 — GitHub's proxy answered 502)
-    assert post_start.count("setsid nohup") == 2
-    # serve the synced venv directly: no uv re-resolution at container start
-    assert ".venv/bin/python -m dokploy_wizard web" in post_start
-    assert "--port 8765" in post_start
-    assert "--bind 0.0.0.0" in post_start
-    # the display export is load-bearing for the doors: headless-vs-headed
-    # is decided by the WEB SERVER's environment (browser_profile.
-    # has_display), and the lifecycle shell carries no DISPLAY — without
-    # this the kiosk would drive its browsers invisibly
-    assert "setsid nohup env DISPLAY=:1 .venv/bin/python" in post_start
-    # the kiosk browser is the FULLSCREEN main page (the operator ask,
-    # 12-18): chromium --kiosk at the installer, on the virtual display
-    assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
-    # the launch is an UNBOUNDED waiter, not a capped loop: the inversion
-    # box measured the cap dying mid-OpenCode-provision — chromium painted
-    # a frozen connection-refused wall over the whole desktop (ADR 0040
-    # same-day correction). The waiter polls every 5 s forever, then execs.
-    assert "while ! curl" in post_start
-    # the creation log still carries a probe line (capped, informational)
-    assert "installer probe:" in post_start
-    assert "for n in" in post_start and "sleep 3" not in post_start and "sleep 6" not in post_start
-    # the banner echoes BOTH forwarded URLs — a browser editor has no
-    # localhost, and the noVNC line is the desktop's second door
-    assert "https://${CODESPACE_NAME}-8765." in post_start
-    assert "https://${CODESPACE_NAME}-6080." in post_start
-    update = cfg["updateContentCommand"]
-    assert isinstance(update, str)
-    assert "python3 -m pip install --user" in update  # root-site is read-only for vscode
-    assert "python3 -m uv sync --extra dev" in update  # module form: no ~/.local/bin PATH bet
-    # ADR 0041: the sign-in doors DRIVE from this box — playwright joins the
-    # deps, the system libs come from the build (measured: the slim base
-    # launches nothing without libatk; the door self-repair is the fallback)
-    assert "--extra claim" in update
-    assert "install-deps chromium" in update
-    assert "sudo -n" in update
-    assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
-
-
-def test_the_fast_headless_lane_is_parked_where_nothing_discovers_it() -> None:
-    """The shelving must be REAL: Codespaces discovers .devcontainer/
-    devcontainer.json and FIRST-LEVEL .devcontainer/<id>/devcontainer.json —
-    so the parked twin lives two levels deep, where no picker lists it and
-    no create builds it without an explicit --devcontainer-path."""
-    parked = ROOT / ".devcontainer" / "parked" / "headless" / "devcontainer.json"
-    cfg = _load(parked)
-    # two levels below .devcontainer: below one-level discovery
-    rel = parked.relative_to(ROOT / ".devcontainer")
-    assert rel.parts == ("parked", "headless", "devcontainer.json")
-    # and the old kiosk SIBLING is gone — otherwise its one-level folder
-    # would reappear in the picker as a second (identical) default
-    assert not (ROOT / ".devcontainer" / "kiosk").exists()
-    assert cfg["image"] == IMAGE
-    assert cfg["remoteUser"] == "vscode"
-    update = str(cfg["updateContentCommand"])
-    assert "--extra claim" in update and "install-deps chromium" in update
-    # the fast lane's whole point, kept intact for the day it revives: the
-    # app itself is the auto-opened tab, no desktop in between
-    ports = cfg["portsAttributes"]
-    assert isinstance(ports, dict)
-    lane = ports["8765"]
-    assert isinstance(lane, dict) and lane["onAutoForward"] == "openBrowser"
-    assert cfg["forwardPorts"] == [8765]
-    # the header owes the WHY and the revival recipe (parked ≠ deleted)
-    header = parked.read_text(encoding="utf-8")[:1500]
-    assert "PARKED" in header and "devcontainer.json" in header
-
-
-def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
-    """ADR 0042: the Hyprland opt-in twin at .devcontainer/hypr (one level
-    deep = discoverable by --devcontainer-path; NOT yet the default). Pins
-    the shape the first boot can least afford to get wrong."""
-    lane = ROOT / ".devcontainer" / "hypr" / "devcontainer.json"
+def test_default_config_is_the_wayland_hybrid_kiosk() -> None:
+    """ADR 0042, default since the 12-19 box-#5 confirmation: Hyprland +
+    wayvnc/noVNC + the self-instrumented boot. Pins the shape five boxes
+    paid for — the first boot can least afford to get these wrong."""
+    lane = ROOT / ".devcontainer" / "devcontainer.json"
     cfg = _load(lane)
     # Ubuntu 24.04 because the PPA (slug measured against Launchpad; noble
     # published; hyprland 0.57.2 = the hyprmasq pin) carries hyprland there,
     # and the bookworm-based python image carries nothing
-    assert cfg["image"] == "mcr.microsoft.com/devcontainers/base:ubuntu-24.04"
+    assert cfg["image"] == HYPR_IMAGE
     assert cfg["remoteUser"] == "vscode"
     # The Python bootstrap ONLY — the desktop apt set lives in boot.sh.
     # (measured 12-18, box #2: the mcr base image lacks add-apt-repository,
@@ -163,8 +58,8 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # stages stay one-word dispatchers and the script owns the ordering)
     post_create = str(cfg["postCreateCommand"])
     update_content = str(cfg["updateContentCommand"])
-    assert post_create == "bash .devcontainer/hypr/desktop/lifecycle.sh post-create"
-    assert update_content == "bash .devcontainer/hypr/desktop/lifecycle.sh update-content"
+    assert post_create == "bash .devcontainer/desktop/lifecycle.sh post-create"
+    assert update_content == "bash .devcontainer/desktop/lifecycle.sh update-content"
     # vkms needs the module cap and the VM's module tree (see ADR 0042)
     run_args = cfg["runArgs"]
     assert isinstance(run_args, list)
@@ -175,6 +70,7 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     ports = cfg["portsAttributes"]
     assert isinstance(ports, dict)
     assert ports["6080"]["onAutoForward"] == "openBrowser"
+    assert ports["6080"]["visibility"] == "private"  # passwordless: GitHub IS the gate
     assert ports["8765"]["onAutoForward"] == "silent"
     assert ports["8766"]["onAutoForward"] == "silent"  # the evidence lane
     post_start = str(cfg["postStartCommand"])
@@ -187,19 +83,15 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # the wrapper (… &), and the runner's process-group kill on return ate
     # boot.sh before setsid detached it. Detaching is boot.sh's job.
     assert not re.search(r"boot\.sh[^;&]*&", post_start)
-    assert "bash .devcontainer/hypr/desktop/boot.sh; }" in post_start
+    assert "bash .devcontainer/desktop/boot.sh; }" in post_start
     # dated heartbeat as the stage's first act: if the stage ran, the
     # evidence page proves it
     assert "[hypr-poststart]" in post_start
     assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
 
-    boot = (ROOT / ".devcontainer" / "hypr" / "desktop" / "boot.sh").read_text(
-        encoding="utf-8"
-    )
-    life = (ROOT / ".devcontainer" / "hypr" / "desktop" / "lifecycle.sh").read_text(
-        encoding="utf-8"
-    )
-    # the evidence bind is the script's FIRST act (retried the moment apt
+    boot = (ROOT / ".devcontainer" / "desktop" / "boot.sh").read_text(encoding="utf-8")
+    life = (ROOT / ".devcontainer" / "desktop" / "lifecycle.sh").read_text(encoding="utf-8")
+    # the evidence bind is the script's FIRST ACT (retried the moment apt
     # delivers python3), and the python stack comes from plain archives —
     # the PPA may never touch a stage that can leave the box silent
     assert "http.server 8766" in life and "/tmp/dw-bootlog/build.log" in life
@@ -258,6 +150,11 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # deleted box leaves, so it must carry the module-tree truth at the top
     assert 'log "kernel: $(uname -r)"' in boot and "modules tree" in boot
     assert "modinfo -n vkms" in boot  # names the missing module, if missing
+    # the azure-kernel answer (box #5): NO vkms on the VM kernel — the
+    # fallback exposes the VM's own DRM card and the compositor comes up on
+    # the Hyper-V synthetic fb (Virtual-1). The fallback is the primary path
+    # ON CODESPACES, so it must be in the script, not just in the ADR.
+    assert "no vkms device" in boot and "renderD" in boot
     # the output name is READ from the compositor (HEADLESS-1 vs VKMS-1 was
     # a TODO-MEASURE) AND passed as -o: wayvnc 0.7.2 parses a bare
     # positional as the BIND ADDRESS (measured getaddrinfo failure)
@@ -283,23 +180,83 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # syntax dies with "unexpected symbol near '#'"; the legacy conversion
     # lives in start-hyprland, which direct compositor launches bypass) —
     # so the lane config is native Lua (hl.* DSL).
-    conf = (ROOT / ".devcontainer" / "hypr" / "desktop" / "hyprland.lua").read_text(
-        encoding="utf-8"
-    )
+    conf = (ROOT / ".devcontainer" / "desktop" / "hyprland.lua").read_text(encoding="utf-8")
     assert "hl.monitor" in conf
-    # measured output name (vkms connector), not a guessed HEADLESS-1
+    # measured output name (box #5: the azure VM's Hyper-V synthetic fb is
+    # ALSO named Virtual-1 — the same monitor line serves the VM and the
+    # local vkms container), not a guessed HEADLESS-1
     assert 'output   = "Virtual-1"' in conf
     assert 'mode     = "1920x1080@60"' in conf
     assert 'hl.bind("SUPER + SHIFT + BACKSPACE", hl.dsp.exit())' in conf  # panic bind
 
-    kiosk = (ROOT / ".devcontainer" / "hypr" / "desktop" / "kiosk.py").read_text(
-        encoding="utf-8"
-    )
+    kiosk = (ROOT / ".devcontainer" / "desktop" / "kiosk.py").read_text(encoding="utf-8")
     # app mode, NOT --kiosk: measured on the seat (noVNC screenshot) that
     # the flag leaves the tab strip on Playwright's persistent-context window
     assert '--app=' in kiosk and '"--kiosk",' not in kiosk
     assert "launch_persistent_context" in kiosk  # the tick must survive restarts
     assert "kiosk-profile" in kiosk
+
+
+def test_the_parked_twins_are_parked_where_nothing_discovers_them() -> None:
+    """The shelving must be REAL: Codespaces discovers .devcontainer/
+    devcontainer.json and FIRST-LEVEL .devcontainer/<id>/devcontainer.json —
+    so the parked twins live two levels deep, where no picker lists it and
+    no create builds it without an explicit --devcontainer-path."""
+    for twin in ("headless", "fluxbox"):
+        parked = ROOT / ".devcontainer" / "parked" / twin / "devcontainer.json"
+        rel = parked.relative_to(ROOT / ".devcontainer")
+        assert rel.parts == ("parked", twin, "devcontainer.json")
+        header = parked.read_text(encoding="utf-8")[:1500]
+        assert "PARKED" in header and "devcontainer.json" in header
+    # the old kiosk SIBLING and the hypr OPT-IN folder are gone — one-level
+    # folders reappear in the picker as duplicates of the default
+    assert not (ROOT / ".devcontainer" / "kiosk").exists()
+    assert not (ROOT / ".devcontainer" / "hypr").exists()
+
+    # the headless twin, pinned intact for the day it revives: the app
+    # itself is the auto-opened tab, no desktop in between
+    parked = ROOT / ".devcontainer" / "parked" / "headless" / "devcontainer.json"
+    cfg = _load(parked)
+    assert cfg["image"] == IMAGE
+    assert cfg["remoteUser"] == "vscode"
+    update = str(cfg["updateContentCommand"])
+    assert "--extra claim" in update and "install-deps chromium" in update
+    ports = cfg["portsAttributes"]
+    assert isinstance(ports, dict)
+    lane = ports["8765"]
+    assert isinstance(lane, dict) and lane["onAutoForward"] == "openBrowser"
+    assert cfg["forwardPorts"] == [8765]
+
+    # the fluxbox twin keeps the ADR 0040 era's shape buildable: the X11
+    # desktop with the passwordless noVNC on 6080 and the --kiosk waiter
+    cfg = _load(ROOT / ".devcontainer" / "parked" / "fluxbox" / "devcontainer.json")
+    assert cfg["image"] == IMAGE
+    features = cfg["features"]
+    assert isinstance(features, dict) and any("sshd" in name for name in features)
+    desktop = next(opts for name, opts in features.items() if "desktop-lite" in name)
+    assert isinstance(desktop, dict)
+    assert str(desktop.get("webPort")) == "6080"
+    # the operator rule (12-18): noVNC is PASSWORDLESS because GitHub's
+    # private-port login is the gate — the feature default must be waived
+    assert desktop.get("password") == "noPassword"
+    assert "chromium" in str(cfg["postCreateCommand"])  # the feature ships no browser
+    assert cfg["forwardPorts"] == [8765, 6080]
+    ports = cfg["portsAttributes"]
+    assert isinstance(ports, dict)
+    assert ports["8765"]["onAutoForward"] == "silent"
+    assert ports["6080"]["onAutoForward"] == "openBrowser"
+    post_start = str(cfg["postStartCommand"])
+    # setsid for BOTH daemons (ADR 0040: nohup alone rides the runner's
+    # process group into its grave)
+    assert post_start.count("setsid nohup") == 2
+    assert ".venv/bin/python -m dokploy_wizard web" in post_start
+    # the display export was load-bearing: headless-vs-headed follows the
+    # WEB SERVER's environment (browser_profile.has_display)
+    assert "setsid nohup env DISPLAY=:1 .venv/bin/python" in post_start
+    assert "--kiosk" in post_start and "http://127.0.0.1:8765/" in post_start
+    assert "while ! curl" in post_start  # the unbounded waiter, ADR 0040
+    assert "https://${CODESPACE_NAME}-8765." in post_start
+    assert "https://${CODESPACE_NAME}-6080." in post_start
 
 
 def test_attach_script_is_pure_text_the_command_lane_was_the_window_storm() -> None:

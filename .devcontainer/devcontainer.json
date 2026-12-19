@@ -1,97 +1,122 @@
 {
-  // ADR 0040 — the Codespaces lane, and since the 12-18 inversion the KIOSK
-  // IS the default: this file is what codespace create builds with no
-  // --devcontainer-path. The inversion was forced by measurement, not taste
-  // (ADR 0041 drives): Contabo's Cloudflare edge gates the Codespace's
-  // datacenter IP with an interactive challenge, so the door needs a
-  // display a human can look at — desktop-lite + noVNC is rung 4 of that
-  // ladder, already the repo's sibling config, now the trunk. The fast
-  // headless twin is shelved at .devcontainer/parked/headless/ (two levels
-  // deep, below Codespaces' one-level config discovery, so it builds
-  // nothing until moved back).
+  // ADR 0042 (ACCEPTED, default since 2026-12-19) — THE codespace desktop:
+  // Hyprland (software GL) + wayvnc + websockify/noVNC for the human,
+  // hypruse (MCP) for the agent, Playwright unchanged as the deterministic
+  // page driver. It replaced the X11 stack (desktop-lite: Xvfb + TigerVNC +
+  // x11vnc, now parked below) because that corner of the world has stalled
+  // (x11vnc unmaintained) while every layer of this one is under active
+  // development — and because rung 4 of the ADR 0041 ladder ("a human ticks
+  // the Cloudflare box") wants an agent-visible, agent-clickable screen.
   //
-  // Image and user, measured on the first drive (2026-12-17): the base
-  // ubuntu-24.04 image ships NO python3 and NO `codespace` user — a
-  // remoteUser naming a missing user is exactly how the first codespace
-  // landed in "recovery mode: container error". The python:3.12 image
-  // ships Python 3.12 + pip + the `vscode` user (passwordless sudo), so
-  // that is the remoteUser, and the lifecycle bootstraps uv from pip.
-  // updateContentCommand (not postCreate) reruns on every container
-  // rebuild from this branch's own lockfile.
-  "name": "dokploy-wizard (kiosk)",
-  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  // CONFIRMED on the fifth try (box hypr-confirm-5): heartbeat → seat up →
+  // kiosk painted (noVNC screenshot) → three doors driven from a cloud IP.
+  // The kernel answer the obituaries chased: the Codespaces VM runs an
+  // AZURE kernel with NO vkms module — the lane adapts by exposing the VM's
+  // own DRM card (Hyper-V synthetic fb, /dev/dri/card0), and Hyprland names
+  // that output Virtual-1, which is exactly what desktop/hyprland.lua
+  // monitors. vkms stays the local-container path (obituary I).
+  //
+  // Revival note: create with --devcontainer-path .devcontainer/parked/<id>
+  // for the parked twins; two levels deep means nothing builds them by
+  // default and no picker lists them.
+  //
+  // Base flipped to the Ubuntu devcontainer image because Hyprland ships as
+  // a package only for Debian 14+ / recent Ubuntu, and the wiki-referenced
+  // community PPA (launchpad ~cppiber/hyprland, github cpiber/hyprland-ppa —
+  // slug VERIFIED against Launchpad, noble series present, hyprland 0.57.2
+  // published; the hyprland-ubuntu-ppa team path 404s and is not the one)
+  // publishes noble builds. The pinned release here is 0.57.2, the version
+  // hyprmasq (the per-agent-cursor plugin, deferred) pins.
+  // CORRECTION (obituary III, measured): this base image has NO python3
+  // (and no add-apt-repository) — the uv bootstrap lives in
+  // lifecycle.sh, which apt-installs the python stack from PLAIN UBUNTU
+  // ARCHIVES before any exotic step and binds the :8766 evidence server
+  // the instant python exists. The mcr python family publishes NO ubuntu
+  // tags (measured against the mcr tag API) and the PPA is noble-only, so
+  // the image stays plain ubuntu-24.04 and the lane carries its own
+  // bootstrap. remoteUser stays `vscode` (passwordless sudo).
+  "name": "dokploy-wizard (hyprland kiosk)",
+  // mcr, NOT ghcr: ghcr.io/devcontainers/base does not exist (anonymous pull
+  // answers DENIED), and the first spork box wedged its lifecycle silently
+  // on exactly that typo — Codespaces reported state=Available while the
+  // build had died. mcr.microsoft.com/devcontainers/base:ubuntu-24.04 is
+  // the published ref (manifest 200, pulled and booted locally 12-18).
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "remoteUser": "vscode",
-  // sshd: gh codespace ssh / logs need an in-container sshd (measured: the
-  // slim python image has none; the error text recommends this feature).
-  // desktop-lite brings Xvfb + TigerVNC + noVNC (port 6080). The VNC
-  // password is WAIVED on purpose: the handshake is localhost-only inside
-  // the box, and the only door a visitor actually passes is GitHub's own
-  // port auth (private visibility) — you cannot reach noVNC at all without
-  // being logged into this codespace's GitHub. A second password would
-  // guard nothing and cost a type every tab.
+  // ADR 0042 root-cause (measured locally): aquamarine 0.16 demands a GBM
+  // allocator, GBM demands a DRM fd, and the headless backend offers neither
+  // — Hyprland dies in CBackend::create() without a card, GPU or no GPU.
+  // The fix is the kernel's vkms (virtual KMS + llvmpipe = software card):
+  // the container gets CAP_SYS_MODULE to load it and the VM's own
+  // /lib/modules mounted read-only to find it. /dev/dri nodes are mknod-ed
+  // by boot.sh (no udevd in a container).
+  "runArgs": [
+    "--cap-add=SYS_MODULE",
+    "-v",
+    "/lib/modules:/lib/modules:ro",
+    // mknod + chmod are not enough: docker's device cgroup denies EVERY DRM
+    // open (EPERM on a 666 node, even as root — measured 12-18). The rule
+    // whitelists character major 226 (DRM) for the container.
+    "--device-cgroup-rule=c 226:* rwm"
+  ],
+  // sshd for gh codespace ssh / logs (needs the admin:public_key token
+  // scope — an open operator to-do). NO desktop-lite: this lane owns its
+  // desktop below, and desktop-lite's browser/VM assumptions (real Xvnc,
+  // an apt chromium that exists) are exactly what Ubuntu breaks.
   "features": {
-    "ghcr.io/devcontainers/features/sshd:1": {},
-    "ghcr.io/devcontainers/features/desktop-lite:1": {
-      "webPort": "6080",
-      "password": "noPassword"
-    }
+    "ghcr.io/devcontainers/features/sshd:1": {}
   },
-  // desktop-lite ships NO browser (measured): Debian's chromium is the
-  // KIOSK desktop browser; the doors drive Playwright's own build, whose
-  // system libs the update step pre-installs below.
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends chromium",
-  // --extra claim: the sign-in doors (ADR 0041) DRIVE from here — this box
-  // hosts the hub; the operator's laptop has no product role. install-deps
-  // because the slim base has none of chromium's shared libraries (measured
-  // 12-18 first drive: exit-127 naming libatk); a failed apt pass is a
-  // warning, the door self-repair covers it.
-  "updateContentCommand": "python3 -m pip install --user 'uv>=0.5' && python3 -m uv sync --extra dev --extra claim && (sudo -n .venv/bin/python -m playwright install-deps chromium || echo 'install-deps skipped; doors self-repair on first use')",
-  // setsid for both daemons, not just nohup: the lifecycle runner kills the
-  // command's process GROUP when postStart returns (measured 12-18 — the
-  // port answered 502 while the banner had run fine). DISPLAY=:1 on the
-  // WEB server is load-bearing for the kiosk: the doors pick headless via
-  // the server's own environment (browser_profile.has_display), and the
-  // lifecycle shell carries no DISPLAY — without the export, the kiosk
-  // would drive its browsers invisibly and rung 4 would have nothing to
-  // show. THE KIOSK LAUNCH IS AN UNBOUNDED WAITER, not a capped loop: the
-  // first boot self-provisions OpenCode (ADR 0040 addendum) BEFORE binding
-  // the port, and the 12-18 inversion box measured exactly that failure —
-  // a 120 s budget expired mid-provision, chromium painted a frozen
-  // connection-refused wall over the whole desktop, and only an F5 saved
-  // it. The waiter checks every 5 s forever and execs the browser the
-  // moment the app answers. The probe/banner loop stays for the creation
-  // log (informational; capped at 30 s).
-  "postStartCommand": "setsid nohup env DISPLAY=:1 .venv/bin/python -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0 > /tmp/dokploy-wizard-web.log 2>&1 < /dev/null & setsid nohup bash -c 'while ! curl -sf -o /dev/null http://127.0.0.1:8765/; do sleep 5; done; exec env DISPLAY=:1 chromium --kiosk --no-first-run --no-sandbox --disable-session-crashed-bubble http://127.0.0.1:8765/' > /tmp/dokploy-wizard-kiosk.log 2>&1 < /dev/null & code=000; for n in 1 2 3 4 5 6; do sleep 5; code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ || true); [ \"$code\" != 000 ] && break; done; echo \"installer probe: $code (the kiosk waiter starts the browser whenever it binds)\"; echo \"installer: https://${CODESPACE_NAME}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/\"; echo \"desktop: https://${CODESPACE_NAME}-6080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/ (noVNC, no password)\"",
+  // The Python bootstrap ONLY — the desktop apt set lives in boot.sh, and
+  // both lifecycle stages dispatch to lifecycle.sh so the evidence server
+  // binds before anything exotic can fail (obituaries I-III: base image has
+  // no add-apt-repository AND no python3; an apt failure in a lifecycle
+  // stage STOPS the stage chain, and box #3 proved that even the evidence
+  // page dies when the death happens upstream of it).
+  "postCreateCommand": "bash .devcontainer/desktop/lifecycle.sh post-create",
+  // same uv-sync core as the trunk (ADR 0040/0041), but the lane apt-carries
+  // its own python3 first (plain archives), then claim extras + the chromium
+  // system libs, with the door's self-repair as the fallback for a failed
+  // apt pass.
+  "updateContentCommand": "bash .devcontainer/desktop/lifecycle.sh update-content",
+  // SYNCHRONOUS (measured, box #4): an earlier shape backgrounded the whole
+  // wrapper (`mkdir && setsid bash … &`) — and the lifecycle runner kills
+  // the postStart process GROUP when the command returns, which it did
+  // BEFORE setsid had detached boot.sh. ADR 0040's own lesson, re-learned:
+  // detach from INSIDE the script (every daemon here is setsid nohup'd by
+  // boot.sh itself), keep the COMMAND synchronous, and let the heartbeat
+  // line prove the stage ran at all.
+  "postStartCommand": "mkdir -p /tmp/dw-bootlog && { echo \"[hypr-poststart] $(date -Is) uid=$(id -u) cwd=$(pwd)\"; bash .devcontainer/desktop/boot.sh; } >> /tmp/dw-bootlog/build.log 2>&1; echo \"hypr desktop booting: watch https://${CODESPACE_NAME:-BOX}-8766.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/build.log from any client\"",
   "postAttachCommand": "bash tools/codespace-attach.sh",
-  "forwardPorts": [8765, 6080],
+  "forwardPorts": [8765, 6080, 8766],
   "portsAttributes": {
     "8765": {
-      // silent here: the kiosk desktop already shows the app fullscreen on
-      // its own screen, so an auto-opened editor tab would only duplicate
-      // it on every attach. Reach the app through noVNC (the next entry)
-      // or open this label manually when you want the raw page.
+      // silent: the kiosk desktop already shows the app fullscreen
       "label": "dokploy-wizard installer",
       "visibility": "private",
       "onAutoForward": "silent"
     },
     "6080": {
-      // the ONE auto-opened tab is the desktop: GitHub login is the gate,
-      // the VNC handshake needs no password (see the features comment).
-      // This is where a Contabo bot-check gets its one human click, and
-      // where every later door run can be watched typing.
+      // the ONE auto-opened tab: noVNC now fronts Hyprland (wayvnc +
+      // websockify) instead of Xvnc — same port, same /vnc.html path, same
+      // passwordless decision (GitHub private-port auth is the gate)
       "label": "noVNC kiosk desktop",
       "visibility": "private",
       "onAutoForward": "openBrowser"
+    },
+    "8766": {
+      // the self-report lane: /tmp/dw-bootlog served as plain files
+      // (build.log, xenv). Private like the rest — GitHub login is the
+      // gate; no secret lives in the boot transcript (PII-scrubbed by
+      // doctrine anyway)
+      "label": "boot evidence",
+      "visibility": "private",
+      "onAutoForward": "silent"
     }
   },
   "customizations": {
     "vscode": {
       "settings": {
-        // the clean-room default, declarative (correction 3, 12-18: the
-        // attach script does NOT rearrange the workbench — a `code
-        // --command` on the web client spawns an extra ?ew=true window
-        // whenever the target window is not ready). The script prints the
-        // banner; the settings do the styling.
+        // the clean-room default, declarative (correction 3, 12-18)
         "workbench.startupEditor": "none",
         "explorer.autoReveal": false,
         "window.commandCenter": false,

@@ -1415,3 +1415,50 @@ def test_drive5_the_redirect_phrase_and_the_new_tab_are_not_refusals() -> None:
             os.environ.pop("WAYLAND_DISPLAY", None)
         if old_x is not None:
             os.environ["DISPLAY"] = old_x
+
+
+def test_drive6_the_cloud_ip_wall_holds_a_window_and_inert_is_not_a_deadlock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Box #5 (12-19 — first green hypr boot) drove all three doors at a
+    CLOUD egress and moved two measurements into code.
+
+    (1) Contabo no longer self-passes off a datacenter IP: it parks on the
+    interactive checkbox, so the ADR 0041 rung-4 hand-off must be REAL —
+    the driver HOLDS the wall page open (DW_DOOR_WALL_HOLD_S, default 240
+    s) with the noVNC URL in the log line. A refusal that CLOSES the page
+    makes "one human tick" a lie: there is nothing left to click, and the
+    cf_clearance that the tick earns lands in this very profile only if
+    this very page is still open.
+
+    (2) NVIDIA's SSO marks the email field's subtree `inert` mid-hydration
+    (the field is visible; every fill round answers "element is inert" —
+    measured: 60 silent actionability retries then a raw call log). The
+    driver strips the inherited attribute before acting, and a still-failed
+    action is NAMED with the page's own words, never a call-log dump."""
+    import inspect
+
+    from dokploy_wizard.claim_gateway import browser as b
+
+    wait_src = inspect.getsource(b.ReplayBrowser._await_login_form)
+    assert "bot-check wall" in wait_src and "holding the page open" in wait_src
+    assert "_wall_hold_s()" in wait_src and "_novnc_hint()" in inspect.getsource(
+        b.ReplayBrowser._await_login_form
+    )
+    monkeypatch.delenv("DW_DOOR_WALL_HOLD_S", raising=False)
+    assert b._wall_hold_s() == 240.0
+    monkeypatch.setenv("DW_DOOR_WALL_HOLD_S", "not-a-number")
+    assert b._wall_hold_s() == 240.0  # a broken knob does not disable the hold
+    monkeypatch.setenv("DW_DOOR_WALL_HOLD_S", "0")
+    assert b._wall_hold_s() == 0.0  # 0 is the opt-out
+    monkeypatch.setenv("CODESPACE_NAME", "test-box")
+    assert "test-box-6080.app.github.dev/vnc.html" in b._novnc_hint()
+    monkeypatch.delenv("CODESPACE_NAME")
+    assert b._novnc_hint() == ""
+    # the inert strip rides BOTH action paths, and the failure names the page
+    assert hasattr(b.ReplayBrowser, "_clear_inert")
+    for action in ("fill", "click"):
+        src = inspect.getsource(getattr(b.ReplayBrowser, action))
+        assert "_clear_inert" in src and "describe_page()" in src
+    inert_src = inspect.getsource(b.ReplayBrowser._clear_inert)
+    assert "closest('[inert]')" in inert_src  # inherited: strip the ANCESTOR

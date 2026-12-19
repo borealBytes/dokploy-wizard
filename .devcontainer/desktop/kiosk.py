@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-REPO = pathlib.Path(__file__).resolve().parents[3]
+REPO = pathlib.Path(__file__).resolve().parents[2]  # .devcontainer/desktop/kiosk.py
 PROFILE = pathlib.Path.home() / ".dokploy-wizard" / "kiosk-profile"
 URL = "http://127.0.0.1:8765/"
 ARGS = [

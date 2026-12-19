@@ -501,3 +501,13 @@ launch is now an UNBOUNDED detached waiter — poll every 5 s, exec the
 browser the moment the port answers (test-pinned: `while ! curl`). A human
 F5 recovers an already-painted wall; the waiter means the next boot never
 raises one.
+
+## Supersession note (2026-12-19)
+
+The DESKTOP STACK this ADR inverted to (desktop-lite: Xvfb + TigerVNC +
+x11vnc + fluxbox) is superseded by ADR 0042's Wayland hybrid as the default
+`.devcontainer/` config; the X11 lane parks at
+`.devcontainer/parked/fluxbox/`, buildable and test-pinned. Everything this
+ADR proved about the lane itself — private-port auth as the gate, the one
+auto-opened tab, the pure-echo attach banner, the portable bundle, the
+persistent lane logs — carries into the new default untouched.

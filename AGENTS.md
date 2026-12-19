@@ -119,7 +119,7 @@ NVIDIA/OpenCode harvest past masked rows clicking the page's own create
 button — and proves it at the provider's endpoint before any write. The
 ladder: provider-native handshake (OpenRouter PKCE, cf device flow) beats
 replay; replay beats the social wall; an undrivable wall is a named refusal
-pointing at the kiosk noVNC hand-off. A Wayland successor lane is opt-in at `.devcontainer/hypr/` (ADR 0042: Hyprland headless + wayvnc/noVNC + hypruse MCP gives the AGENT hands on the seat — the checkbox click stops being human-only; Playwright still drives every page). It inverts to the default once its first boot is measured. Doors run on a worker thread (hub
+pointing at the kiosk noVNC hand-off. The desktop is the Wayland hybrid (ADR 0042, default since 2026-12-19: Hyprland headless + wayvnc/noVNC + hypruse MCP gives the AGENT hands on the seat — the checkbox click stops being human-only; Playwright still drives every page; at a cloud IP the bot-check wall holds a human-tick window inside the door itself rather than refusing). Doors run on a worker thread (hub
 status `running`, the dialog rides a 3 s refresh page, progress streams to
 the claim lane log). Profiles persist at `~/.dokploy-wizard/playwright-<slug>`
 — outside the bundle, so a fresh Codespace asks for the password once more.
@@ -207,16 +207,30 @@ present, with or without the Go key). The shared LiteLLM pair is NEVER
 seeded (say()s so when it exists alone); the new pair joins the box-bundle
 scrub and redaction. 0600 atomic, an existing entry is never clobbered —
 codespace-guarded, idempotent, never fatal.
-The default `.devcontainer/devcontainer.json` **is the kiosk** since the
-12-18 inversion (ADR 0040 addendum): desktop-lite + `chromium --kiosk` at
-the installer, and noVNC on 6080 is the single auto-opened tab — passwordless
-by decision, because GitHub's private-port login is the real gate and a second
-password guards nothing. The web daemon runs `env DISPLAY=:1`, so the ADR 0041
-sign-in doors drive a VISIBLE Chromium on that desktop — this is rung 4: a
-Contabo bot-check gets one human click, and `cf_clearance` then rides the box
-profile. The fast headless twin (auto-open the app tab directly, no desktop)
-is parked at `.devcontainer/parked/headless/` — two levels deep, below
-Codespaces' one-level config discovery, so it builds nothing until moved back. The Host gate
+The default `.devcontainer/devcontainer.json` **is the kiosk** — the ADR
+0042 Wayland hybrid since the 12-19 box confirmation (it replaced the ADR
+0040 desktop-lite/X11 stack, which parks with the headless twin at
+`.devcontainer/parked/`, two levels deep: below Codespaces' one-level config
+discovery, test-pinned, one file-move from reviving). Hyprland runs headless
+(software GL; on the Codespaces VM its Hyper-V synthetic card answers instead
+of vkms — same output name), wayvnc + websockify serve noVNC on 6080, and
+that ONE auto-opened tab is passwordless by decision, because GitHub's
+private-port login is the real gate and a second password guards nothing.
+The kiosk is the project's own Playwright chromium in `--app=` mode
+(chromeless; the deb is a snap stub in containers), and the web daemon
+carries `WAYLAND_DISPLAY`, so the ADR 0041 sign-in doors drive a VISIBLE
+Chromium on that seat — this is rung 4: a Contabo bot-check gets its one
+human tick while the door HOLDS the page open, and `cf_clearance` then rides
+the box profile. The boot is SELF-INSTRUMENTED: lifecycle stages dispatch to
+`.devcontainer/desktop/lifecycle.sh` (the bare ubuntu base has no python3 —
+the lane apt-bootstraps its own and binds the evidence server as its first
+act), postStart runs `.devcontainer/desktop/boot.sh` synchronously with a
+dated heartbeat, and `GET https://{box}-8766.app.github.dev/build.log`
+answers with the whole transcript — kernel/vkms forensics, every apt rc, the
+seat verdict — with nothing but the codespace token, from ANY state of the
+boot. Hyprland 0.57 parses Lua configs (`desktop/hyprland.lua`), mints its
+own instance signature (discovered, not preset), and the seat is
+Wayland-only (libseat `noop`; no X, no seatd — both walls, measured). The Host gate
 learned `--allow-host` and the `{CODESPACE_NAME}-{port}.github.dev` pattern
 (12-17 measured: codespace ports ride the plain `github.dev` parent; the
 older `app.github.dev` shapes stay allowed for older boxes); the PIN mailbox
