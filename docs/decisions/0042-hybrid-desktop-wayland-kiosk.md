@@ -275,3 +275,38 @@ forms, and run lanes are unaffected), `/tmp/hypr-xenv` is written with an
 empty `WAYLAND_DISPLAY` (always safe to source), and the banner names the
 degraded state. `exit 1` is pinned out of the script. The seat is a
 niceety; the daemon must outlive it.
+
+## Obituary II (2026-12-19) — box #2's silence, and the self-instrumented boot
+
+The degrade rule worked: `hypr-confirm-2` stayed Available its whole life
+(no provisioning reaping) — and served **nothing**. Not one port answered,
+not even the ones GitHub's own runtime serves, and the creation log was
+unfetchable from a token-only client (`gh cs logs` rides SSH — the
+`admin:public_key` trap; the azure environment URL hides in the `environment`
+field, which is null under a PAT). The CONTROL was decisive: a stray box
+from the same account/network on the **default (fluxbox) lane** started
+20 seconds later and answered 200 at 8765 with the same header — so the
+lane, the probe, and the account were healthy, and the hypr build itself
+was the dead thing. Root cause, measured against the base image directly:
+`mcr.microsoft.com/devcontainers/base:ubuntu-24.04` ships **no
+add-apt-repository** (verified: `command -v` empty), and the apt chain sat
+in **postCreateCommand** — a lifecycle stage whose failure STOPS the
+lifecycle. postStart never ran; boot.sh never existed to the box; my vkms
+hypothesis never even got to vote.
+
+**The self-instrumented boot (same commit):** the lane restructures around
+one rule — *a stage that can fail must be a stage the box can outlive.*
+- boot.sh is two acts: an ORCHESTRATOR (binds a stdlib `http.server 8766`
+  on `/tmp/dw-bootlog`, execs its own stdout into `build.log`, detaches
+  everything, exits 0 always) and a SEAT WORKER (same file, `--seat`): the
+  idempotent desktop-set apt pass (VERIFIED PPA slug, no chromium/xwayland/
+  seatd in the windows), the vkms forensics, the compositor attempt, and
+  only THEN the daemon — so the daemon's display env matches the verdict
+  (visible doors on success, headless fallback on degrade).
+- The postCreate command keeps only the Python bootstrap (pip+uv, the
+  shape the default branch has proven healthy for two eras).
+- `GET https://{box}-8766.app.github.dev/build.log` now answers with the
+  whole transcript — kernel, module trees, modinfo, every apt rc, the
+  compositor verdict — with NOTHING but the codespace token, from ANY
+  state of the rest of the boot. The creation log is no longer the only
+  witness a deleted box leaves; the box carries its witness and serves it.

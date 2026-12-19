@@ -151,32 +151,34 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # and the bookworm-based python image carries nothing
     assert cfg["image"] == "mcr.microsoft.com/devcontainers/base:ubuntu-24.04"
     assert cfg["remoteUser"] == "vscode"
+    # The Python bootstrap ONLY — the desktop apt set lives in boot.sh.
+    # (measured 12-18, box #2: the mcr base image lacks add-apt-repository,
+    # and an apt failure in THIS lifecycle stage stops the lifecycle —
+    # postStart never ran, the box served nothing, and the token-holding
+    # operator could read no log. A stage that fails must be a stage whose
+    # failure the lane can outlive.)
     post_create = str(cfg["postCreateCommand"])
-    assert "ppa:cppiber/hyprland" in post_create  # the VERIFIED slug
-    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "kmod",
-                "dbus-x11", "libgl1-mesa-dri"):
-        assert pkg in post_create
-    # no X server, no seat daemon: libseat noop + ozone-wayland browsers
-    # (measured: seatd's VT-bound seat never activates without /dev/tty0)
-    for gone in ("xwayland", "seatd"):
-        assert not re.search(rf"apt-get install [^&]*\b{gone}\b", post_create)
+    assert "apt-get" not in post_create
+    assert "uv tool install hypruse" in post_create
+    assert "--break-system-packages" in post_create  # noble's pip is marked
     # vkms needs the module cap and the VM's module tree (see ADR 0042)
     run_args = cfg["runArgs"]
     assert isinstance(run_args, list)
     assert "--cap-add=SYS_MODULE" in run_args and "/lib/modules:/lib/modules:ro" in run_args
     # the device cgroup, not file perms, is what denies DRM opens (EPERM 666)
     assert "--device-cgroup-rule=c 226:* rwm" in run_args
-    # the snap trap: Ubuntu's chromium deb cannot run in a container, so the
-    # lane must NOT apt-install it — the kiosk uses the project's Playwright
-    assert not re.search(r"apt-get install[^&]*\bchromium\b", post_create)
-    assert "uv tool install hypruse" in post_create
-    assert "--break-system-packages" in post_create  # noble's pip is marked
-    assert cfg["forwardPorts"] == [8765, 6080]
+    assert cfg["forwardPorts"] == [8765, 6080, 8766]
     ports = cfg["portsAttributes"]
     assert isinstance(ports, dict)
     assert ports["6080"]["onAutoForward"] == "openBrowser"
     assert ports["8765"]["onAutoForward"] == "silent"
-    assert "boot.sh" in str(cfg["postStartCommand"])
+    assert ports["8766"]["onAutoForward"] == "silent"  # the evidence lane
+    post_start = str(cfg["postStartCommand"])
+    assert "boot.sh" in post_start
+    # the wrapper's redirect names /tmp/dw-bootlog BEFORE boot.sh can mkdir
+    # it — the ordering is pinned here because the failure is a silent
+    # postStart death (bash: no such file), which is this whole file's genre
+    assert "mkdir -p /tmp/dw-bootlog" in post_start
     assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
 
     boot = (ROOT / ".devcontainer" / "hypr" / "desktop" / "boot.sh").read_text(
@@ -199,9 +201,28 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # box was gone before its creation log could be read (12-18). The
     # degraded daemon (no display env) still serves the installer, and the
     # doors fall back to headless via browser_profile.has_display.
-    assert "never published a wayland socket" in boot and "DEGRADED" in boot
+    assert "DEGRADED: no wayland socket" in boot
     assert "exit 1" not in boot  # nothing in this script kills the lane
     assert 'SEAT=0' in boot and 'if [ "$SEAT" = 1 ]' in boot
+    # the desktop apt set, and ONLY it, moved into the script (idempotent by
+    # the binary's presence); the VERIFIED PPA slug; the snap trap stands
+    # (no chromium deb); no X server, no seat daemon (libseat noop + ozone;
+    # seatd's VT-bound seat never activates without /dev/tty0)
+    assert "add-apt-repository -y ppa:cppiber/hyprland" in boot
+    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "kmod",
+                "dbus-x11", "libgl1-mesa-dri"):
+        assert pkg in boot
+    # gone-words checked against the INSTALL WINDOWS (command text only —
+    # the comments around them are where the lore lives)
+    for block in boot.split("apt-get install")[1:]:
+        window = block.split("|| log", 1)[0]
+        for gone in ("chromium", "xwayland", "seatd"):
+            assert gone not in window
+    # the self-report lane: the whole transcript lands in a file served on
+    # :8766 FROM THE FIRST SECOND — the truth is fetchable with only the
+    # codespace token, whatever else the boot fails to do
+    assert "http.server 8766" in boot and 'exec >> "$BUILDLOG"' in boot
+    assert "--seat" in boot and "seat_worker" in boot
     # kernel forensics come FIRST: the creation log is the only witness a
     # deleted box leaves, so it must carry the module-tree truth at the top
     assert 'log "kernel: $(uname -r)"' in boot and "modules tree" in boot
