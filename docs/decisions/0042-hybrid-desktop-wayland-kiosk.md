@@ -310,3 +310,46 @@ one rule — *a stage that can fail must be a stage the box can outlive.*
   compositor verdict — with NOTHING but the codespace token, from ANY
   state of the rest of the boot. The creation log is no longer the only
   witness a deleted box leaves; the box carries its witness and serves it.
+
+## Obituary III (2026-12-19) — box #3, the base image with no python, and the first-act bind
+
+Box #3 (`hypr-confirm-3`) answered NOTHING — not even :8766 — for its whole
+life while state=Available, and this time the survive-and-serve rule had
+broken in a new place: the death sat **upstream of the evidence bind**.
+The suspect chain reached `updateContentCommand`'s first line,
+`python3 -m pip install --user 'uv>=0.5'` — and the base image, measured
+directly, does not merely lack add-apt-repository:
+
+    $ docker run --rm mcr.microsoft.com/devcontainers/base:ubuntu-24.04 python3 --version
+    bash: line 1: python3: command not found
+
+The **bare devcontainer ubuntu base ships NO python at all**. The fluxbox
+trunk never had to notice: it runs `mcr.microsoft.com/devcontainers/python:3.12`
+(Debian bookworm) — the ADR line "noble's own python3 IS 3.12, so the uv
+bootstrap carries over unchanged" was simply false. And the mcr python
+family has **no ubuntu tags** (measured against the mcr tag API: bookworm,
+bullseye, trixie), while the PPA is noble-only — there is no image that is
+both python-onboard and hyprland-able. The image stays plain
+ubuntu-24.04, and the lane carries its own bootstrap in
+`desktop/lifecycle.sh`:
+
+- `updateContentCommand` and `postCreateCommand` are ONE-WORD dispatchers
+  (`bash .devcontainer/hypr/desktop/lifecycle.sh <stage>`) — the script
+  owns the ordering, and the ordering is: mkdir the evidence dir, bind the
+  :8766 server **as the first act** (retried the moment apt delivers
+  python3), and only then touch anything exotic. The python stack comes
+  from PLAIN UBUNTU ARCHIVES (python3, python3-pip, python3-venv); the PPA
+  and the desktop set are boot.sh's seat-worker pass, which runs while the
+  evidence page is already live.
+- Both stages end `exit 0` whatever failed inside (each failure is a log
+  line in the transcript, not a lifecycle stop), and the script honors the
+  same `DW_VENV` escape hatch boot.sh does (the mounted-worktree .venv
+  belongs to the HOST interpreter).
+
+Verified locally: the stage sequence (update-content → post-create →
+boot.sh) produces a transcript beginning
+`[hypr-life] evidence server bound`, uv syncs the extras, installs the
+chromium libs, and the boot completes behind it. The failure mode the last
+three boxes taught is now structurally gone: from the first command of the
+first custom stage onward, every state of this lane answers
+`GET :8766/build.log`.

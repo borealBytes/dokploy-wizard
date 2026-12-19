@@ -157,10 +157,14 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # postStart never ran, the box served nothing, and the token-holding
     # operator could read no log. A stage that fails must be a stage whose
     # failure the lane can outlive.)
+    # both stages DISPATCH to lifecycle.sh (obituary III: the base image has
+    # no python3 AND no add-apt-repository; a lifecycle stage that dies
+    # upstream of the evidence bind leaves the box silent again — so the
+    # stages stay one-word dispatchers and the script owns the ordering)
     post_create = str(cfg["postCreateCommand"])
-    assert "apt-get" not in post_create
-    assert "uv tool install hypruse" in post_create
-    assert "--break-system-packages" in post_create  # noble's pip is marked
+    update_content = str(cfg["updateContentCommand"])
+    assert post_create == "bash .devcontainer/hypr/desktop/lifecycle.sh post-create"
+    assert update_content == "bash .devcontainer/hypr/desktop/lifecycle.sh update-content"
     # vkms needs the module cap and the VM's module tree (see ADR 0042)
     run_args = cfg["runArgs"]
     assert isinstance(run_args, list)
@@ -184,6 +188,22 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     boot = (ROOT / ".devcontainer" / "hypr" / "desktop" / "boot.sh").read_text(
         encoding="utf-8"
     )
+    life = (ROOT / ".devcontainer" / "hypr" / "desktop" / "lifecycle.sh").read_text(
+        encoding="utf-8"
+    )
+    # the evidence bind is the script's FIRST act (retried the moment apt
+    # delivers python3), and the python stack comes from plain archives —
+    # the PPA may never touch a stage that can leave the box silent
+    assert "http.server 8766" in life and "/tmp/dw-bootlog/build.log" in life
+    assert "python3 python3-pip python3-venv" in life
+    assert "uv>=0.5" in life and 'sync \\' in life
+    assert "--extra dev --extra claim" in life
+    assert "playwright install-deps chromium" in life
+    # the same DW_VENV escape hatch boot.sh honors (the mounted-worktree
+    # .venv belongs to the HOST interpreter — the 3.14/3.12 churn trap)
+    assert 'VENV="${DW_VENV:-.venv}"' in life and "UV_PROJECT_ENVIRONMENT" in life
+    assert not re.search(r"^\s*exit 1\s*$", life, re.MULTILINE)  # as a COMMAND
+    assert '"$HOME/.local/bin/uv"' in life
     # every daemon detaches (the process-group kill lesson, ADR 0040)
     assert boot.count("setsid nohup") >= 4
     # $USER is unset in non-login shells (first local boot died on it)
@@ -202,7 +222,7 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # degraded daemon (no display env) still serves the installer, and the
     # doors fall back to headless via browser_profile.has_display.
     assert "DEGRADED: no wayland socket" in boot
-    assert "exit 1" not in boot  # nothing in this script kills the lane
+    assert not re.search(r"^\s*exit 1\s*$", boot, re.MULTILINE)  # nothing kills the lane
     assert 'SEAT=0' in boot and 'if [ "$SEAT" = 1 ]' in boot
     # the desktop apt set, and ONLY it, moved into the script (idempotent by
     # the binary's presence); the VERIFIED PPA slug; the snap trap stands

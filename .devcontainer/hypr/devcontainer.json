@@ -19,10 +19,15 @@
   // slug VERIFIED against Launchpad, noble series present, hyprland 0.57.2
   // published; the hyprland-ubuntu-ppa team path 404s and is not the one)
   // publishes noble builds. The pinned release here is 0.57.2, the version
-  // hyprmasq (the per-agent-cursor plugin, deferred) pins. The python:3.12
-  // image the fluxbox lane used is Debian bookworm: no hyprland at all
-  // there. remoteUser stays `vscode` (passwordless sudo); noble's own
-  // python3 IS 3.12, so the uv bootstrap carries over unchanged.
+  // hyprmasq (the per-agent-cursor plugin, deferred) pins.
+  // CORRECTION (obituary III, measured): this base image has NO python3
+  // (and no add-apt-repository) — the uv bootstrap lives in
+  // lifecycle.sh, which apt-installs the python stack from PLAIN UBUNTU
+  // ARCHIVES before any exotic step and binds the :8766 evidence server
+  // the instant python exists. The mcr python family publishes NO ubuntu
+  // tags (measured against the mcr tag API) and the PPA is noble-only, so
+  // the image stays plain ubuntu-24.04 and the lane carries its own
+  // bootstrap. remoteUser stays `vscode` (passwordless sudo).
   "name": "dokploy-wizard (hypr)",
   // mcr, NOT ghcr: ghcr.io/devcontainers/base does not exist (anonymous pull
   // answers DENIED), and the first spork box wedged its lifecycle silently
@@ -54,22 +59,18 @@
   "features": {
     "ghcr.io/devcontainers/features/sshd:1": {}
   },
-  // The Python bootstrap ONLY — the desktop apt set moved INTO boot.sh
-  // (measured 12-18: the mcr base image lacks add-apt-repository; when the
-  // apt chain sat HERE its failure STOPPED the lifecycle, postStart never
-  // ran, and the box served nothing — box #2's silence). boot.sh owns the
-  // software-properties-common/add-apt-repository pass, the PPA (slug
-  // VERIFIED against Launchpad; noble carries hyprland 0.57.2 = the
-  // hyprmasq pin; the hyprland-ubuntu-ppa team path 404s), and
-  // wayvnc+noVNC+websockify from noble's universe (wayvnc 0.7.2, an
-  // ADR-noted upgrade slot). NO xwayland/seatd (libseat noop; seatd's
-  // VT-bound seat never activates without /dev/tty0) and NO chromium deb
-  // (snap stub on noble — the kiosk runs the project's own browser).
-  "postCreateCommand": "python3 -m pip install --user --break-system-packages 'uv>=0.5' && (~/.local/bin/uv tool install hypruse || echo 'hypruse install skipped (non-fatal)')",
-  // same bootstrap as the trunk (ADR 0040/0041): claim extras + the chromium
+  // The Python bootstrap ONLY — the desktop apt set lives in boot.sh, and
+  // both lifecycle stages dispatch to lifecycle.sh so the evidence server
+  // binds before anything exotic can fail (obituaries I-III: base image has
+  // no add-apt-repository AND no python3; an apt failure in a lifecycle
+  // stage STOPS the stage chain, and box #3 proved that even the evidence
+  // page dies when the death happens upstream of it).
+  "postCreateCommand": "bash .devcontainer/hypr/desktop/lifecycle.sh post-create",
+  // same uv-sync core as the trunk (ADR 0040/0041), but the lane apt-carries
+  // its own python3 first (plain archives), then claim extras + the chromium
   // system libs, with the door's self-repair as the fallback for a failed
   // apt pass.
-  "updateContentCommand": "python3 -m pip install --user --break-system-packages 'uv>=0.5' && python3 -m uv sync --extra dev --extra claim && (sudo -n .venv/bin/python -m playwright install-deps chromium || echo 'install-deps skipped; doors self-repair on first use')",
+  "updateContentCommand": "bash .devcontainer/hypr/desktop/lifecycle.sh update-content",
   // the whole boot lives in boot.sh (the idempotent desktop-set pass, vkms
   // forensics, Hyprland, wayvnc, websockify, web daemon on the seat, the
   // unbounded kiosk waiter, the hypruse MCP registration, the banner). Its
