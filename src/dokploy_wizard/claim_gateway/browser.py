@@ -51,6 +51,11 @@ _BOTCHECK_MARKERS = (
     "checking your browser",
     "verifying you are human",
     "attention required",
+    # measured 12-18 local drive: after the challenge self-passes, Cloudflare
+    # holds a "Verification successful. Waiting for <site> to respond" page
+    # for seconds — the redirect is the success path, not a refusal
+    "verification successful",
+    "waiting for",
 )
 
 
@@ -67,6 +72,11 @@ class SessionScript:
     login_url: str  # sign-in page (or the page that redirects to it)
     probe_url: str  # GET: 2xx == session lives (login redirect == it does not)
     user_selector: str = "#username"
+    # per-attempt selector wait (measured 12-18: Contabo's CF pass, and the
+    # ngc SSO round-trip after it, both outlast 2s; the bot-check patience
+    # in _await_login_form is the LOOP cap — each iteration must give the
+    # page real time, capped per loop or a dead page would stall the door)
+    wait_ms: int = 10_000
     pass_selector: str = "#password"
     submit_selector: str = "button[type=submit]"
     code_selector: str = ""  # TOTP/2FA input, when the provider shows one
@@ -75,7 +85,28 @@ class SessionScript:
     # deeper): the wait clicks the first of these when no field appears,
     # then keeps waiting. One click, then the ordinary ladder.
     advance_selectors: tuple[str, ...] = ()
+    # CONSENT/BANNER dismissals are not advances: the cookie wall (measured
+    # twice at ngc) re-appears and eats the one advance click when it shares
+    # the list (click_any returns on first match), so these are retried on
+    # EVERY wait iteration and the advance list stays honest.
+    dismiss_selectors: tuple[str, ...] = ()
     timeout_ms: int = 20_000
+
+
+def _launch_args() -> list[str]:
+    """Chromium launch args, seat-aware (ADR 0042).
+
+    On the hybrid desktop the seat is Wayland and there is NO Xwayland
+    (measured 12-18: it starts lazily and nothing triggered it — and the
+    single-quoted config exec that was to mint DISPLAY died in Hyprland's
+    own parser). Playwright's chromium speaks Wayland natively via ozone;
+    the flag is added only when a Wayland display exists with no X
+    fallback, so the X11 lanes and plain CI runs are untouched.
+    """
+    args = ["--disable-blink-features=AutomationControlled"]
+    if os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
+        args.append("--ozone-platform=wayland")
+    return args
 
 
 class ReplayBrowserApi(Protocol):
@@ -85,7 +116,7 @@ class ReplayBrowserApi(Protocol):
     def login(self, user: str, password: str, code: str = "") -> None: ...
     def goto(self, url: str) -> None: ...
     def page_text(self) -> str: ...
-    def click(self, selector: str) -> None: ...
+    def click(self, selector: str, timeout_ms: int | None = None) -> None: ...
     def fill(self, selector: str, value: str) -> None: ...
     def fetch_json(
         self, method: str, url: str, body: dict[str, Any] | None = None
@@ -139,7 +170,7 @@ class ReplayBrowser:
             # the lane that passes managed challenges (Playwright channel
             # "chromium" = --headless=new on the same installed binary)
             "channel": "chromium",
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "args": _launch_args(),
         }
         try:
             self._context = self._playwright.chromium.launch_persistent_context(**kwargs)
@@ -195,8 +226,8 @@ class ReplayBrowser:
         s = self._script
         self.goto(s.login_url)
         self._await_login_form(s)
-        self._page.fill(s.user_selector, user)
-        if self._page.locator(s.pass_selector).count() == 0:
+        self.fill(s.user_selector, user)
+        if not self._visible(s.pass_selector):
             # Email-first portals (measured 12-18 at Google and ngc): email
             # on page one, password one submit later — and Google RE-ASKS
             # the email on its own identifier page. So: submit, re-wait for
@@ -206,15 +237,13 @@ class ReplayBrowser:
             # means the resubmit is link-only.
             for _ in range(3):
                 try:
-                    self._page.click(s.submit_selector, timeout=5000)
+                    self.click(s.submit_selector, timeout_ms=5000)
                 except Exception:  # noqa: BLE001 — the re-check decides
                     pass
-                try:
-                    self._page.wait_for_selector(s.pass_selector, timeout=8000)
+                if self._first_match(s.pass_selector, 8000) is not None:
                     break
-                except Exception:  # noqa: BLE001 — next round or refusal
-                    if self._page.locator(s.user_selector).count():
-                        self._page.fill(s.user_selector, user)
+                if self._visible(s.user_selector):  # the page re-asks the email
+                    self.fill(s.user_selector, user)
             else:
                 raise BrowserLaneError(
                     "the sign-in page has no password field — it is a magic-link "
@@ -222,9 +251,9 @@ class ReplayBrowser:
                     "link pasted (the login session is remembered; page said: "
                     f"{self.describe_page()})"
                 )
-        self._page.fill(s.pass_selector, password)
-        self._page.click(s.submit_selector)
-        if s.code_selector and self._page.locator(s.code_selector).count() > 0:
+        self.fill(s.pass_selector, password)
+        self.click(s.submit_selector)
+        if s.code_selector and self._visible(s.code_selector):
             # a live 2FA screen: an answered code came with the form; nothing
             # we can invent here — name the remedy, keep the session profile
             if not code:
@@ -233,8 +262,8 @@ class ReplayBrowser:
                     "code filled in (the login session is remembered, so the next "
                     "attempt may not need the password dance again)"
                 )
-            self._page.fill(s.code_selector, code)
-            self._page.click(s.submit_selector)
+            self.fill(s.code_selector, code)
+            self.click(s.submit_selector)
         self._page.wait_for_load_state("load", timeout=s.timeout_ms)
         deadline = s.timeout_ms / 1000
         waited = 0.0
@@ -255,29 +284,61 @@ class ReplayBrowser:
         start = time.monotonic()
         advanced = False
         while True:
-            try:
-                self._page.wait_for_selector(s.user_selector, timeout=2000)
+            if self._first_match(s.user_selector, s.wait_ms) is not None:
                 return
-            except Exception:  # noqa: BLE001 — the describe decides the branch
-                pass
+            if s.dismiss_selectors:
+                # consent walls re-appear; every pass takes one (measured at
+                # ngc: sharing the advance list let the banner eat the
+                # click). SHORT per-selector budget: these are opportunistic,
+                # and six absent selectors at the full 20 s actionability
+                # timeout each starved the whole patience cap (measured 12-18
+                # drive 5 — the banner never fell because the pass never
+                # finished).
+                click_any(self, s.dismiss_selectors, timeout_ms=5000)
             elapsed = time.monotonic() - start
             desc = self.describe_page().lower()
             challenged = any(marker in desc for marker in _BOTCHECK_MARKERS)
-            if challenged and elapsed < s.timeout_ms / 1000 + 45:
+            # patience while challenged: 2x the timeout plus a minute — the
+            # measured Contabo redirect tail ("Verification successful.
+            # Waiting for … to respond") outlasted the old timeout+45 cap
+            if challenged and elapsed < s.timeout_ms / 1000 * 2 + 60:
                 continue
-            if (
-                not advanced
-                and s.advance_selectors
-                and elapsed < s.timeout_ms / 1000
-                and click_any(self, s.advance_selectors)
-            ):
+            # no elapsed gate on the advance itself (measured 12-18 drive 5:
+            # a legitimate dismiss pass — nine optional selectors — outlasts
+            # the timeout window and the one advance attempt would be lost);
+            # the ONE-SHOT rule is `not advanced`, and the bot-check
+            # patience below still caps the whole wait.
+            if not advanced and s.advance_selectors and click_any(self, s.advance_selectors):
                 self._log("clicked the page's own sign-in link — waiting for the form…")
                 advanced = True
+                continue
+            if advanced and self._adopt_new_page():
+                # measured 12-18 local drive: ngc's "Sign In / Sign Up" opens
+                # the form in a NEW TAB; the old page sits on the landing
+                # wall forever ("links: Organization, Catalog, Sign In /
+                # Sign Up"), so the drive that never follows the popup can
+                # only ever refuse. Adopt the newest page and keep waiting.
+                self._log("the sign-in opened a new tab — following it")
                 continue
             raise BrowserLaneError(
                 f"the provider's sign-in page never showed a username field — it said: "
                 f"{self.describe_page()}"
             )
+
+    def _adopt_new_page(self) -> bool:
+        """Switch to the newest tab if the browser opened one (returns
+        whether it did). Later logins/POSTs ride this page's origin jar the
+        same way; the context-wide storage is what the harvest reads."""
+        pages = self._context.pages
+        if len(pages) > 1 and pages[-1] is not self._page:
+            cand = pages[-1]
+            try:
+                cand.wait_for_load_state("domcontentloaded", timeout=5000)
+            except Exception:  # noqa: BLE001 — best effort, then re-check
+                pass
+            self._page = cand
+            return True
+        return False
 
     def goto(self, url: str) -> None:
         if not any(url.startswith(origin) for origin in self._script.origins):
@@ -287,11 +348,45 @@ class ReplayBrowser:
     def page_text(self) -> str:
         return str(self._page.evaluate("() => document.body ? document.body.innerText : ''"))
 
-    def click(self, selector: str) -> None:
-        self._page.click(selector, timeout=self._script.timeout_ms)
+    def click(self, selector: str, timeout_ms: int | None = None) -> None:
+        target = self._first_match(selector, timeout_ms or self._script.timeout_ms)
+        if target is None:
+            raise BrowserLaneError(
+                f"click target never appeared: {selector} — {self.describe_page()}"
+            )
+        target.click(timeout=self._script.timeout_ms)
 
     def fill(self, selector: str, value: str) -> None:
-        self._page.fill(selector, value, timeout=self._script.timeout_ms)
+        target = self._first_match(selector, self._script.timeout_ms)
+        if target is None:
+            raise BrowserLaneError(
+                f"fill target never appeared: {selector} — {self.describe_page()}"
+            )
+        target.fill(value)
+
+    def _visible(self, selector: str) -> bool:
+        """One frame-aware existence+visibility pass (no waiting)."""
+        return self._first_match(selector, 0) is not None
+
+    def _first_match(self, selector: str, timeout_ms: int) -> Any:
+        """Playwright's page-level ops do NOT cross iframe boundaries — and
+        NVIDIA's step-2 form is a cross-origin IFRAME (login.nvgs.nvidia.com,
+        measured 12-18: main-frame email fills, everything after Continue is
+        invisible to page.fill). This is the one selector resolver the lane
+        uses: page first, then every child frame, polling until visible or
+        the budget dies. Returns the Locator (first match) or None."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            for frame in self._page.frames:
+                try:
+                    loc = frame.locator(selector)
+                    if loc.count() and loc.first.is_visible():
+                        return loc.first
+                except Exception:  # noqa: BLE001 — a frame mid-navigation
+                    pass
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
 
     def fetch_json(
         self, method: str, url: str, body: dict[str, Any] | None = None
@@ -465,13 +560,18 @@ def ensure_signed_in(
     )
 
 
-def click_any(browser: ReplayBrowserApi, selectors: tuple[str, ...]) -> bool:
+def click_any(
+    browser: ReplayBrowserApi, selectors: tuple[str, ...], timeout_ms: int | None = None
+) -> bool:
     """First selector that matches gets clicked; none matching is not an error
     (the reveal/create affordances differ per account state — the harvest
     re-reads the page after and the failure message carries the truth)."""
     for selector in selectors:
         try:
-            browser.click(selector)
+            if timeout_ms:
+                browser.click(selector, timeout_ms)
+            else:
+                browser.click(selector)
             return True
         except Exception:  # noqa: BLE001 — try the next shape, the page decides
             continue

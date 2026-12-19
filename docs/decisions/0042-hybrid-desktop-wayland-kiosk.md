@@ -154,3 +154,94 @@ open() that never reaches the kernel's permission checks. `runArgs` gains
 `--device-cgroup-rule=c 226:* rwm` (DRM's major). The wall chain is now, in
 order, all measured: **allocator (vkms) → seat (seatd, root daemon + 666
 socket) → cgroup (device rule) →** socket probe → output name (hyprctl).
+
+**Fourth wall, and the TODO-MEASURE list dies (same local boot, minutes
+later):** seatd answered and *still* refused every open —
+`Could open device: client is not active`. Its seat is **VT-bound**, and a
+container has no `/dev/tty0`: the client can never activate, so seat
+arbitration deadlocks. noble's seatd (0.8.0) has no `--disable-vt`. The
+answer was already inside libseat: the **`noop` backend**
+(`LIBSEAT_BACKEND=noop`) — direct opens, no daemon, no VT; the
+device-cgroup rule is the guard. `seatd` and `xorg-xwayland`/`xwayland`
+leave the apt set. The wall chain, complete and measured:
+**allocator (vkms) → cgroup (226 rule) → seat (noop)**.
+
+Every remaining TODO-MEASURE fell as data in the same session:
+
+- **HIS is minted, not settable:** Hyprland 0.57.2 ignores an inherited
+  `HYPRLAND_INSTANCE_SIGNATURE` (hash-form signature dirs). boot.sh does
+  `ls -t $XDG_RUNTIME_DIR/hypr | head -1` after the socket appears.
+- **Socket layout:** wayland socket at `$XDG_RUNTIME_DIR/wayland-1`; IPC at
+  `$XDG_RUNTIME_DIR/hypr/<sig>/.socket.sock`.
+- **Output name:** `hyprctl monitors` answers **`Virtual-1`** — vkms' own
+  connector (the DRM backend is alive on the virtual card, so no
+  HEADLESS-1). A guessed name would have blinded wayvnc.
+- **wayvnc 0.7.2 CLI:** no bare output positional — `-o`. The positional
+  parsed as the BIND ADDRESS and died in getaddrinfo ("No address
+  associated with hostname" for `HEADLESS-1` — the error message was the
+  output NAME). Newer wayvnc takes it positionally; the `-o` shape is
+  right on both.
+- **Xwayland is lazy and untriggered** (never started in a headless boot),
+  and a config `exec = sh -c '…'` is word-shredded by Hyprland's parser
+  (single quotes are not quoting there). Both moot: the seat goes
+  **Wayland-only** and the browsers go **ozone-native**
+  (`--ozone-platform=wayland`, added by `_launch_args` only when
+  WAYLAND_DISPLAY exists and DISPLAY does not — X11 lanes and CI
+  untouched). `/tmp/hypr-xenv` is written by boot.sh, not by a config-exec.
+- **EGL refuses software rendering on a leaked hardware card:** a local
+  container sees the host's GPU in sysfs; mknod-ing every node let
+  aquamarine pick the (driver-less) NVIDIA card and llvmpipe was denied.
+  boot.sh now mknods **only vkms'** nodes — no node, no KMS device, no
+  temptation; a Codespaces VM has no GPU anyway.
+- **The sudo-HOME trap:** `sudo playwright install` files the browser under
+  `/root/.cache` and the kiosk (user) never finds it. Browsers install as
+  the remote user; only `install-deps` takes sudo. And the test container
+  keeps its venv out of the repo (`DW_VENV`, since the mounted worktree's
+  `.venv` belongs to the host interpreter).
+
+The kiosk now paints, both ports answer, and the door lanes inherit the
+same seat (browser.py pin covers the ozone arg).
+
+## Addendum (2026-12-18, drive 5) — the doors get driven, and NVIDIA's real
+shape falls out
+
+The hybrid container is the first environment that ever GRADED the sign-in
+doors end to end (the fluxbox boxes never booted with them). Three dummy
+drives, then one DOM probe per refusal, all measured here:
+
+- **Contabo (residential network)**: the Cloudflare pass AUTO-SOLVED —
+  "Verification successful. Waiting for my.contabo.com to respond" — and the
+  refusal snapshot was simply that redirect tail. Consequence: the
+  bot-check patience set now includes "verification successful"/"waiting
+  for" (a page mid-redirect is WORKING, not refusing), and the cap is 2×
+  timeout + 60 s. The box's cloud IP keeps the checkbox wall (rung 4) —
+  that branch is a Codespaces measurement, not a local one.
+- **OpenCode**: lands Google's identifier page, fills it, and (for a
+  nonexistent email) Google never shows a password field. The magic-link
+  naming is the honest data path for a fake account; a real Gmail rides
+  Passwd. No code change.
+- **NVIDIA — three new walls, all now pinned**: (1) the consent wall is not
+  one-shot — OneTrust banners re-appear and, at ngc, accepting can slide
+  the PREFERENCE PANEL open; consent dismissal is now a per-iteration
+  action (`SessionScript.dismiss_selectors`, short budgets), never a member
+  of the one-shot advance list (click_any returns on FIRST match — the
+  shared list let the banner eat the Sign In click twice). (2) The
+  advance-click budget: an opportunistic selector that silently exists in
+  an unloaded state burns the full actionability timeout, so nine optional
+  dismissals at 20 s each starved the entire patience window — optional
+  clicks now get 5 s. (3) **Step 2 is a cross-origin IFRAME**
+  (login.nvgs.nvidia.com `/v1/create-account`, inputs `#emailAddress`,
+  `#registration_password`, buttons Cancel / Create Account / Log In tab):
+  Playwright's page-level ops do not cross frames, so `ReplayBrowser`
+  gained `_first_match` — the one selector resolver, page + every child
+  frame, poll until visible. For an unknown email the drive now reaches the
+  create-account view and clicks its own Log In tab (the honest rung for a
+  real account: same round trip, password form instead of the tab). The
+  submit list carries all measured shapes: type=submit, Continue,
+  button[name=login], 'Log In'.
+
+The local drive also graded the LADDER as designed: each refusal embedded
+the page's own words, every fix was one line, and nothing wedged silently —
+boot log, lane log, and the noVNC screenshot of the door window on the
+Hyprland seat (rung 4 made visible by the same boot that runs the doors
+headlessly).

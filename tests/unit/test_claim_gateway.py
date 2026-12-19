@@ -1023,7 +1023,7 @@ class _FakeBrowser:
         self._reads += 1
         return self.texts[index]
 
-    def click(self, selector: str) -> None:
+    def click(self, selector: str, timeout_ms: int | None = None) -> None:
         self.clicked.append(selector)
 
     def fill(self, selector: str, value: str) -> None:
@@ -1328,6 +1328,44 @@ def test_measured_oauth_and_two_step_origins_are_pinned() -> None:
     assert "Next" in OPENCODE_SCRIPT.submit_selector  # Google's identifier button
 
 
+def test_consent_walls_are_DISMISS_not_advance() -> None:
+    """Drive-5 lesson: click_any returns on the FIRST match, so a OneTrust
+    button at the head of advance_selectors ate the one advance click every
+    time the banner was up — the Sign In press never happened. Consent
+    dismissal is a per-iteration action (dismiss_selectors); the advance
+    list is navigation only."""
+    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT, OPENCODE_SCRIPT
+
+    for script in (NVIDIA_SCRIPT, OPENCODE_SCRIPT):
+        assert any("onetrust" in s for s in script.dismiss_selectors)
+        assert all("onetrust" not in s and "Accept" not in s for s in script.advance_selectors)
+    assert NVIDIA_SCRIPT.user_selector and NVIDIA_SCRIPT.advance_selectors
+    assert OPENCODE_SCRIPT.advance_selectors
+
+
+def test_the_driver_is_frame_aware_because_nvidia_step2_is_an_iframe() -> None:
+    """Playwright page ops do not cross frames; NVIDIA's password step lives
+    on login.nvgs.nvidia.com INSIDE an iframe. The lane's one selector
+    resolver must therefore poll page + every child frame (and the origin
+    list must name the SSO host)."""
+    from dokploy_wizard.claim_gateway import browser as brw
+    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT
+
+    assert hasattr(brw.ReplayBrowser, "_first_match")
+    assert any("login.nvgs.nvidia.com" in o for o in NVIDIA_SCRIPT.origins)
+
+
+def test_nvidia_submit_shapes_are_measured() -> None:
+    """Drive 5 reached the NVIDIA account page: its password step submits
+    on a button NAMED login (text 'Log In'), not a type=submit - the
+    email-first loop needs every measured shape or it names a magic-link
+    flow that does not exist."""
+    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT
+
+    for shape in ("button[type=submit]", "Continue", "button[name=login]", "Log In"):
+        assert shape in NVIDIA_SCRIPT.submit_selector
+
+
 def test_measured_shells_get_an_advance_affordance() -> None:
     # drive-3 measurements (12-18): org.ngc renders a Sign In LINK around the
     # Okta form (which idents as #identifier); console.opencode gates its
@@ -1342,3 +1380,38 @@ def test_measured_shells_get_an_advance_affordance() -> None:
     assert any(
         "Continue with email" in s for s in OPENCODE_SCRIPT.advance_selectors
     )
+
+
+def test_drive5_the_redirect_phrase_and_the_new_tab_are_not_refusals() -> None:
+    """The local hybrid drive (12-18, ADR 0042) taught two one-line lessons.
+
+    (1) Cloudflare's PASS is an interstitial too: "Verification successful.
+    Waiting for <site> to respond" holds for seconds before the redirect —
+    the botcheck patience set must include it or the drive refuses at the
+    moment of success. (2) ngc's "Sign In / Sign Up" opens a NEW TAB: a
+    driver that never adopts the popup waits on the landing wall forever,
+    so _await_login_form follows the newest page once it has advanced."""
+    from dokploy_wizard.claim_gateway import browser as b
+    from dokploy_wizard.claim_gateway.browser import _BOTCHECK_MARKERS
+
+    assert "verification successful" in _BOTCHECK_MARKERS
+    assert "waiting for" in _BOTCHECK_MARKERS
+    assert hasattr(b.ReplayBrowser, "_adopt_new_page")
+    # the hybrid seat has no X: the doors add the ozone flag iff a Wayland
+    # display exists AND DISPLAY does not (X11 lanes and CI unaffected)
+    old_wl, old_x = os.environ.get("WAYLAND_DISPLAY"), os.environ.get("DISPLAY")
+    try:
+        os.environ["WAYLAND_DISPLAY"] = "wayland-1"
+        os.environ.pop("DISPLAY", None)
+        assert "--ozone-platform=wayland" in b._launch_args()
+        os.environ["DISPLAY"] = ":1"
+        assert "--ozone-platform=wayland" not in b._launch_args()
+        os.environ.pop("WAYLAND_DISPLAY")
+        assert "--ozone-platform=wayland" not in b._launch_args()
+    finally:
+        if old_wl is not None:
+            os.environ["WAYLAND_DISPLAY"] = old_wl
+        else:
+            os.environ.pop("WAYLAND_DISPLAY", None)
+        if old_x is not None:
+            os.environ["DISPLAY"] = old_x

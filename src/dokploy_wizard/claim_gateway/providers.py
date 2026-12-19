@@ -383,6 +383,9 @@ NVIDIA_SCRIPT = SessionScript(
         "https://ngc.nvidia.com",
         "https://login.nvidia.com",
         "https://api.nvidia.in",
+        # measured 12-18 (drive 5): step 2 is a cross-origin IFRAME on the
+        # account SSO host — email/password/Log In all live inside it
+        "https://login.nvgs.nvidia.com",
     ),
     login_url="https://org.ngc.nvidia.com/login",
     probe_url="https://org.ngc.nvidia.com/account/api-keys",
@@ -393,12 +396,35 @@ NVIDIA_SCRIPT = SessionScript(
     # on email-input + a CONTINUE button — no password on page one.
     user_selector="input[name=email], input#email, #identifier, #username",
     pass_selector="input[name=password], input#password",
-    submit_selector="button[type=submit], button:has-text('Continue')",
+    # measured 12-18 (drive 5, the door's own login): ngc step one is a
+    # Continue press; the email then rides to an Auth0-style "Sign in with
+    # NVIDIA" page whose password form is behind a button NAMED login (text
+    # 'Log In') - email-first needs all three submit shapes.
+    submit_selector=(
+        "button[type=submit], button:has-text('Continue'),"
+        " button[name=login], button:has-text('Log In')"
+    ),
     code_selector="input[name=otp], input#totp",
-    advance_selectors=(
+    # measured 12-18 (drive 5): the ngc banner falls and the Sign In press
+    # lands NVIDIA's own SSO — the "NVIDIA Preference Center" cookie wall —
+    # whose buttons are the company's own shapes. All consents are
+    # dismiss-never-advance: every pass takes one down.
+    dismiss_selectors=(
         "#onetrust-accept-btn-handler",
         "button:has-text('Accept All')",
         "button:has-text('Reject Optional')",
+        "button:has-text('Allow All')",
+        "button:has-text('Allow Selection')",
+        "a:has-text('Allow All')",
+        # measured 12-18 (probe): accepting at org.ngc slides the OneTrust
+        # PREFERENCE PANEL open (vendor checkboxes on screen) and the panel
+        # keeps the foreground — its own close handlers must go down too,
+        # per iteration, before anything under it is clickable
+        "#close-pc-btn-handler",
+        ".ot-close-icon",
+        "button:has-text('Back Button')",
+    ),
+    advance_selectors=(
         "a:has-text('Sign In')",
         "button:has-text('Sign In')",
         "a:has-text('Sign In / Sign Up')",
@@ -428,10 +454,12 @@ OPENCODE_SCRIPT = SessionScript(
     pass_selector="input[name=Passwd], input#Passwd, input[type=password]",
     submit_selector="button[type=submit], button:has-text('Continue'), button:has-text('Next')",
     code_selector="input[name=totp], input#totp, input[name=otp]",
-    advance_selectors=(
+    dismiss_selectors=(
         "#onetrust-accept-btn-handler",
         "button:has-text('Accept All')",
         "button:has-text('Reject Optional')",
+    ),
+    advance_selectors=(
         "button:has-text('Continue with email')",
         "a:has-text('Continue with email')",
     ),

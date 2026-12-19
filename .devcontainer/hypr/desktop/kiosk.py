@@ -27,21 +27,38 @@ ARGS = [
     "--no-first-run",
     "--no-sandbox",
     "--disable-session-crashed-bubble",
+    # the hybrid seat is Wayland-only (no Xwayland — ADR 0042): ozone
+    # native, same choice the claim doors make on this box
+    "--ozone-platform=wayland",
 ]
 
 
 def ensure_browser() -> None:
+    """Browser + system libs, the same two repairs the doors run (ADR 0041).
+
+    Measured on the local hybrid: the binary self-install fired correctly
+    but the launch then died 127 on libnspr4 — a kiosk with no LIBS repair
+    is a black desktop. install-deps takes sudo -n (the daemon user may not
+    be root); a denied sudo is a warning, not a death, exactly like the
+    devcontainer's updateContent pass.
+    """
     from playwright.sync_api import sync_playwright
 
+    need_browser = False
     with sync_playwright() as pw:
         try:
-            pw.chromium.executable_path
-            return
+            need_browser = not pathlib.Path(pw.chromium.executable_path).exists()
         except Exception:  # noqa: BLE001 — any "not installed" shape
-            pass
-    print("kiosk: no chromium yet — installing the pinned browser…", flush=True)
-    subprocess.run(  # noqa: S603 — repo venv, fixed argv
-        [sys.executable, "-m", "playwright", "install", "chromium"],
+            need_browser = True
+    if need_browser:
+        print("kiosk: no chromium yet — installing the pinned browser…", flush=True)
+        subprocess.run(  # noqa: S603 — repo venv, fixed argv
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+            check=False,
+        )
+    print("kiosk: ensuring chromium system libraries…", flush=True)
+    subprocess.run(  # noqa: S603
+        ["sudo", "-n", sys.executable, "-m", "playwright", "install-deps", "chromium"],
         check=False,
     )
 
@@ -53,9 +70,14 @@ def main() -> int:
     PROFILE.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         while True:
-            ctx = pw.chromium.launch_persistent_context(
-                str(PROFILE), headless=False, args=ARGS
-            )
+            try:
+                ctx = pw.chromium.launch_persistent_context(
+                    str(PROFILE), headless=False, args=ARGS
+                )
+            except Exception as exc:  # noqa: BLE001 — retry a black desktop
+                print(f"kiosk: launch failed ({exc}); retrying in 10s", flush=True)
+                time.sleep(10)
+                continue
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             while True:
                 try:

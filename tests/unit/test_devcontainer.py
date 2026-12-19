@@ -153,9 +153,13 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     assert cfg["remoteUser"] == "vscode"
     post_create = str(cfg["postCreateCommand"])
     assert "ppa:cppiber/hyprland" in post_create  # the VERIFIED slug
-    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xwayland", "kmod",
-                "dbus-x11", "seatd", "libgl1-mesa-dri"):
+    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "kmod",
+                "dbus-x11", "libgl1-mesa-dri"):
         assert pkg in post_create
+    # no X server, no seat daemon: libseat noop + ozone-wayland browsers
+    # (measured: seatd's VT-bound seat never activates without /dev/tty0)
+    for gone in ("xwayland", "seatd"):
+        assert not re.search(rf"apt-get install [^&]*\b{gone}\b", post_create)
     # vkms needs the module cap and the VM's module tree (see ADR 0042)
     run_args = cfg["runArgs"]
     assert isinstance(run_args, list)
@@ -183,35 +187,47 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # $USER is unset in non-login shells (first local boot died on it)
     assert 'RUNTIME_USER="$(id -un)"' in boot and "runtime-$USER" not in boot
     assert "Hyprland --config" in boot
-    # software GL + explicit headless backend: no GPU, no /dev/dri in the
-    # box or the container (local boot died in CBackend::create() otherwise)
+    # software GL: no GPU in the box or the container
     assert "LIBGL_ALWAYS_SOFTWARE=1" in boot and "GALLIUM_DRIVER=llvmpipe" in boot
-    # libseat needs A seat service; containers have none (no logind). Measured:
-    # seatd-launch as a plain user cannot bind /run/seatd.sock, so the daemon
-    # runs via sudo (root) and the socket goes 666; the client joins by env.
-    assert "sudo -n seatd -g video" in boot and "LIBSEAT_BACKEND=seatd" in boot
-    assert 'chmod 666 /run/seatd.sock' in boot
+    # the seat is libseat's NOOP backend: containers have no logind, and
+    # seatd's seat is VT-bound — with no /dev/tty0 the client never becomes
+    # active and EVERY device open answers EPERM from the daemon (measured)
+    assert "LIBSEAT_BACKEND=noop" in boot and "sudo -n seatd" not in boot
     # a compositor that never publishes a socket must fail LOUD
-    assert "wayland socket never appeared" in boot or "never published a wayland socket" in boot
-    # the output name is READ from the compositor (HEADLESS-1 vs VKMS-1
-    # was a TODO-MEASURE; no more guessing)
-    assert "hyprctl monitors" in boot and 'wayvnc -r "$OUT"' in boot
-    # vkms: the no-GPU DRM card the GBM allocator demands
+    assert "never published a wayland socket" in boot
+    # the output name is READ from the compositor (HEADLESS-1 vs VKMS-1 was
+    # a TODO-MEASURE) AND passed as -o: wayvnc 0.7.2 parses a bare
+    # positional as the BIND ADDRESS (measured getaddrinfo failure)
+    assert "hyprctl monitors" in boot and 'wayvnc -r -o "$OUT"' in boot
+    # vkms: the no-GPU DRM card the GBM allocator demands — and ONLY vkms
+    # nodes get mknod-ed (a leaked host GPU makes EGL refuse llvmpipe)
     assert "modprobe vkms" in boot and "mknod \"/dev/dri/" in boot
+    assert "vkms/drm/card" in boot
     assert "--web=/usr/share/novnc" in boot
     # the unbounded kiosk waiter carries over (ADR 0040 correction)
     assert "while ! curl" in boot
+    # the X leg is gone: Wayland-only seat, no DISPLAY/XAUTHORITY anywhere
+    assert "XAUTHORITY" not in boot
+    assert "WAYLAND_DISPLAY" in boot
     # the web daemon joins the seat — the doors' visibility depends on it
-    assert "DISPLAY=" in boot and "-m dokploy_wizard web" in boot
+    assert "-m dokploy_wizard web" in boot
     assert "hypruse" in boot  # the MCP registration for the box-side agent
+    # the signature is DISCOVERED (Hyprland 0.57 ignores a preset HIS) and
+    # the handoff file is boot.sh's job, not a config-exec line
+    assert "ls -t" in boot and "/tmp/hypr-xenv" in boot
 
-    conf = (ROOT / ".devcontainer" / "hypr" / "desktop" / "hyprland.conf").read_text(
+    # HYPRLAND 0.57.2 PARSES CONFIGS WITH THE LUA LEXER (measured: hyprlang
+    # syntax dies with "unexpected symbol near '#'"; the legacy conversion
+    # lives in start-hyprland, which direct compositor launches bypass) —
+    # so the lane config is native Lua (hl.* DSL).
+    conf = (ROOT / ".devcontainer" / "hypr" / "desktop" / "hyprland.lua").read_text(
         encoding="utf-8"
     )
-    assert "monitor = headless,1920x1080@60,auto,1" in conf
-    assert "SUPER SHIFT, BACKSPACE, exit" in conf  # the panic bind
-    # the seat handoff that lets postStart shells find the display
-    assert "/tmp/hypr-xenv" in conf
+    assert "hl.monitor" in conf
+    # measured output name (vkms connector), not a guessed HEADLESS-1
+    assert 'output   = "Virtual-1"' in conf
+    assert 'mode     = "1920x1080@60"' in conf
+    assert 'hl.bind("SUPER + SHIFT + BACKSPACE", hl.dsp.exit())' in conf  # panic bind
 
     kiosk = (ROOT / ".devcontainer" / "hypr" / "desktop" / "kiosk.py").read_text(
         encoding="utf-8"
