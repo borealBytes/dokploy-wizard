@@ -154,12 +154,14 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     post_create = str(cfg["postCreateCommand"])
     assert "ppa:cppiber/hyprland" in post_create  # the VERIFIED slug
     for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xwayland", "kmod",
-                "dbus-x11", "seatd", "seatd-launch", "libgl1-mesa-dri"):
+                "dbus-x11", "seatd", "libgl1-mesa-dri"):
         assert pkg in post_create
     # vkms needs the module cap and the VM's module tree (see ADR 0042)
     run_args = cfg["runArgs"]
     assert isinstance(run_args, list)
     assert "--cap-add=SYS_MODULE" in run_args and "/lib/modules:/lib/modules:ro" in run_args
+    # the device cgroup, not file perms, is what denies DRM opens (EPERM 666)
+    assert "--device-cgroup-rule=c 226:* rwm" in run_args
     # the snap trap: Ubuntu's chromium deb cannot run in a container, so the
     # lane must NOT apt-install it — the kiosk uses the project's Playwright
     assert not re.search(r"apt-get install[^&]*\bchromium\b", post_create)
@@ -184,8 +186,11 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # software GL + explicit headless backend: no GPU, no /dev/dri in the
     # box or the container (local boot died in CBackend::create() otherwise)
     assert "LIBGL_ALWAYS_SOFTWARE=1" in boot and "GALLIUM_DRIVER=llvmpipe" in boot
-    # libseat needs A seat; a container has no logind — seatd-launch
-    assert "seatd-launch -- Hyprland" in boot
+    # libseat needs A seat service; containers have none (no logind). Measured:
+    # seatd-launch as a plain user cannot bind /run/seatd.sock, so the daemon
+    # runs via sudo (root) and the socket goes 666; the client joins by env.
+    assert "sudo -n seatd -g video" in boot and "LIBSEAT_BACKEND=seatd" in boot
+    assert 'chmod 666 /run/seatd.sock' in boot
     # a compositor that never publishes a socket must fail LOUD
     assert "wayland socket never appeared" in boot or "never published a wayland socket" in boot
     # the output name is READ from the compositor (HEADLESS-1 vs VKMS-1

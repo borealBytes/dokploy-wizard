@@ -19,8 +19,12 @@ REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
 # even before the headless monitor gets to exist. The kernel's vkms is the
 # no-GPU answer: a virtual card + llvmpipe renders everything. The lane
 # therefore carries runArgs --cap-add=SYS_MODULE and the VM's /lib/modules
-# (ro); udev never runs in a container, so the nodes are mknod-ed by hand.
-if [ -z "$(ls -A /dev/dri 2>/dev/null)" ]; then
+# (ro); udev never runs in a container, so the nodes are mknod-ed by hand —
+# UNCONDITIONALLY and idempotently (measured: when /dev already carried
+# stale cards the gated pass skipped, and the vkms card0 that appeared
+# later had no node — "Couldn't open device /dev/dri/card0"). EEXIST
+# skips; no udevd owns permissions, so nodes go 666.
+if true; then
     sudo -n modprobe vkms enable_overlay=1 2>/dev/null \
         || log "WARNING: vkms modprobe failed (needs cap SYS_MODULE + /lib/modules) — Hyprland will crash on backend"
     if [ -d /sys/class/drm ]; then
@@ -52,10 +56,20 @@ export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 Hypr_conf="$REPO/.devcontainer/hypr/desktop/hyprland.conf"
 # aquamarine opens DRM cards through libseat — and a container has no
 # logind to answer (measured: "libseat: Couldn't open device" on every
-# card even with 666 nodes). seatd-launch supplies a private seatd when no
-# system one runs, which is exactly the container case.
-setsid nohup dbus-run-session -- env HYPRLAND_NO_SD_SESSION=1 \
-    seatd-launch -- Hyprland --config "$Hypr_conf" > /tmp/hypr-boot.log 2>&1 &
+# card even with 666 nodes). seatd answers; seatd-launch as a plain user
+# cannot bind /run/seatd.sock (measured: "Could not bind socket: Permission
+# denied"), so the daemon runs via sudo, group-accessible, and Hyprland
+# joins by env. The container carries --group-add=video (runArgs).
+if [ ! -S /run/seatd.sock ]; then
+    # daemon stays ROOT (it opens DRM nodes on clients' behalf); only the
+    # socket's access is widened — measured: 0660 root:video and docker-exec
+    # sessions do not reliably carry the supplementary group.
+    setsid nohup sudo -n seatd -g video > /tmp/hypr-seatd.log 2>&1 &
+    for _ in 1 2 3 4 5; do [ -S /run/seatd.sock ] && break; sleep 1; done
+    sudo -n chmod 666 /run/seatd.sock 2>/dev/null || true
+fi
+setsid nohup dbus-run-session -- env HYPRLAND_NO_SD_SESSION=1 LIBSEAT_BACKEND=seatd \
+    Hyprland --config "$Hypr_conf" > /tmp/hypr-boot.log 2>&1 &
 
 # wait for the compositor's own socket — bounded here (a dead Hyprland must
 # fail LOUD into the creation log, not hang the lane forever)

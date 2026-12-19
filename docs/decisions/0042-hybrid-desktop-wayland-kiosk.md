@@ -141,7 +141,16 @@ real host cards leaked in for the local test) aquamarine STILL could not
 open them — `libseat: Couldn't open device` on every card. libseat is a
 client protocol; the container has no logind and no seatd, so there is no
 seat SERVICE at all. The lane now launches Hyprland under `seatd-launch`
-(spins a private seatd when no system one runs), and `seatd`/
-`seatd-launch`/`kmod` join the apt set. Chain of custody for the wall, in
+(spins a private seatd when no system one runs), and `seatd` (whose binaries include
+seatd-launch) and `kmod` join the apt set. Chain of custody for the wall, in
 order, all measured: allocator (vkms) → seat (seatd) → socket (probe) →
 output name (hyprctl).
+
+**Third wall (same boot):** with vkms card0 present at 0666 and seatd
+answering, the open STILL failed — `EPERM` from `os.open` as **root**. That
+is not DAC: docker's device cgroup denies every character device the
+container is not given, and a hand-made node under a denied major is an
+open() that never reaches the kernel's permission checks. `runArgs` gains
+`--device-cgroup-rule=c 226:* rwm` (DRM's major). The wall chain is now, in
+order, all measured: **allocator (vkms) → seat (seatd, root daemon + 666
+socket) → cgroup (device rule) →** socket probe → output name (hyprctl).

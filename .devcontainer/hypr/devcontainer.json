@@ -41,7 +41,11 @@
   "runArgs": [
     "--cap-add=SYS_MODULE",
     "-v",
-    "/lib/modules:/lib/modules:ro"
+    "/lib/modules:/lib/modules:ro",
+    // mknod + chmod are not enough: docker's device cgroup denies EVERY DRM
+    // open (EPERM on a 666 node, even as root — measured 12-18). The rule
+    // whitelists character major 226 (DRM) for the container.
+    "--device-cgroup-rule=c 226:* rwm"
   ],
   // sshd for gh codespace ssh / logs (needs the admin:public_key token
   // scope — an open operator to-do). NO desktop-lite: this lane owns its
@@ -60,7 +64,7 @@
   // because the VM has no GPU. NO chromium apt package: on noble it is a
   // snap stub (measured on the distro), and the kiosk runs the project's
   // own Playwright browser instead — same pin as the doors.
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends software-properties-common python3-pip python3-venv && sudo add-apt-repository -y ppa:cppiber/hyprland && sudo apt-get update && sudo apt-get install -y --no-install-recommends hyprland wayvnc novnc websockify xwayland kmod seatd seatd-launch dbus dbus-x11 libgl1-mesa-dri mesa-utils fonts-dejavu-core && python3 -m pip install --user --break-system-packages 'uv>=0.5' && ~/.local/bin/uv tool install hypruse",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends software-properties-common python3-pip python3-venv && sudo add-apt-repository -y ppa:cppiber/hyprland && sudo apt-get update && sudo apt-get install -y --no-install-recommends hyprland wayvnc novnc websockify xwayland kmod seatd dbus dbus-x11 libgl1-mesa-dri mesa-utils fonts-dejavu-core && python3 -m pip install --user --break-system-packages 'uv>=0.5' && ~/.local/bin/uv tool install hypruse",
   // same bootstrap as the trunk (ADR 0040/0041): claim extras + the chromium
   // system libs, with the door's self-repair as the fallback for a failed
   // apt pass.
