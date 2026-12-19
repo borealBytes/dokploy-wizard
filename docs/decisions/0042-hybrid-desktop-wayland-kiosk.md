@@ -418,3 +418,26 @@ unchanged in behavior: 8765 installer (silent), 6080 noVNC (the one auto
 tab, passwordless), 8766 evidence (silent). ADR 0040's desktop stack is
 superseded by this one; everything 0040 proved about ports, gates, and the
 bundle carries over untouched.
+
+## Obituary V (2026-12-19) — box #6, the re-exec'd worker that died at birth
+
+The first DEFAULT-lane box (`hypr-default-1`, no `--devcontainer-path`)
+proved the move healthy — stages rc=0, heartbeat, evidence bound, orchestrator
+up, banner — and then the seat pass printed **nothing, ever**: installer
+502 for its whole 35-minute watch. The one-line-earlier detached PYTHON
+server survived its probes the entire time; only the detached
+`bash "$0" --seat` re-exec died at birth. It lived under a plain local
+`bash -c` with the identical command string (full container simulation,
+kiosk and all) — the real runner's exec context differs in a way the
+transcript cannot show, because the dying thing never got to write.
+
+Fix does not need the mystery: **the boot runs inline** (seat pass included
+— apt minutes are fine for a lifecycle command; Codespaces tolerates
+minutes-long stages, as the desktop-lite era proved for years). Every
+long-lived child is an inline-quoted `bash -c` setsid detach needing no
+script path, and the script itself dying on return is harmless when its
+work — detached daemons and a written verdict — is done. `bash "$0"` is
+pinned out of the script; the kernel line now prints twice (pre-apt, then
+full forensics) so the verdict exists even if apt dies; the degraded
+banner-note returned with the inline structure (a DEGRADED boot says so in
+plain text at the end of the transcript, pointing at the forensics above).

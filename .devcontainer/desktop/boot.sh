@@ -18,11 +18,16 @@
 # is now fetchable with nothing but the codespace token, from any state the
 # rest of the lane ends up in.
 #
-# Two acts: this script (orchestrator) binds the build server, prints kernel
-# forensics, and detaches the SEAT WORKER (this file, `--seat`), which owns
-# the compositor story and starts the daemon with the right display env.
-# Everything detaches with setsid: the lifecycle runner kills the postStart
-# process GROUP on return (ADR 0040, measured).
+# ONE ACT, run inline (obituary V, box #6 12-19): an earlier shape detached
+# a seat worker as `setsid nohup bash "$0" --seat` and returned — the worker
+# printed NOTHING on the real Codespaces runner (it lived under a plain
+# `bash -c` locally; the detached re-exec of the script's own path died at
+# birth there and the transcript never learned why, while the python server
+# detached one line earlier survived its probes for 35 minutes). Every
+# long-lived child here is an inline `bash -c` setsid detach that needs no
+# script path at all, so the whole re-exec class is structurally gone: the
+# script runs the seat itself (apt minutes included — Codespaces tolerates
+# minutes-long lifecycle commands), and dies happy when done.
 set -u
 log() { printf '[hypr-boot] %s\n' "$*"; }
 
@@ -109,7 +114,10 @@ apt_desktop_set() {
 
 seat_worker() {
     PREFIX='[hypr-seat]'
-    log "seat worker up"
+    log "seat pass up (inline)"
+    # kernel truth BEFORE anything that can eat minutes (doctrine: the
+    # transcript must carry the verdict even if the next command dies)
+    log "kernel: $(uname -r) (pre-apt; module trees follow the apt pass)"
     apt_desktop_set
     forensics
 
@@ -237,11 +245,7 @@ print(f"hypruse mcp registered -> {tool}")
 PY
 }
 
-# ---------------- orchestrator (postStart proper) ----------------
-if [ "${1:-}" = "--seat" ]; then
-    seat_worker
-    exit 0
-fi
+# ---------------- postStart proper (INLINE — no re-exec, obituary V) ----------------
 mkdir -p "$BUILDLOG_DIR"
 if ! curl -s -o /dev/null --max-time 1 http://127.0.0.1:8766/ 2>/dev/null; then
     # the page-truth server, bound BEFORE anything else can die. Plain
@@ -251,8 +255,13 @@ if ! curl -s -o /dev/null --max-time 1 http://127.0.0.1:8766/ 2>/dev/null; then
         >> "$BUILDLOG_DIR/access.log" 2>&1 &
 fi
 exec >> "$BUILDLOG" 2>&1
-log "orchestrator up (seat worker detaching)"
-setsid nohup bash "$0" --seat >> "$BUILDLOG" 2>&1 &
+log "boot up (evidence bound; seat pass inline)"
+seat_worker
+if [ "${SEAT:-0}" = 0 ]; then
+    echo "DEGRADED: no compositor this boot — the installer serves and the"
+    echo "  claim doors run HEADLESS; noVNC is offline. Kernel/vkms forensics"
+    echo "  are in the transcript above (this file)."
+fi
 
 CS="${CODESPACE_NAME:-local}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
 VNC="${CODESPACE_NAME:-local}-6080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
