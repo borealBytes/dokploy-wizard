@@ -183,6 +183,14 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # it — the ordering is pinned here because the failure is a silent
     # postStart death (bash: no such file), which is this whole file's genre
     assert "mkdir -p /tmp/dw-bootlog" in post_start
+    # SYNCHRONOUS, and pinned as such (box #4): an earlier shape backgrounded
+    # the wrapper (… &), and the runner's process-group kill on return ate
+    # boot.sh before setsid detached it. Detaching is boot.sh's job.
+    assert not re.search(r"boot\.sh[^;&]*&", post_start)
+    assert "bash .devcontainer/hypr/desktop/boot.sh; }" in post_start
+    # dated heartbeat as the stage's first act: if the stage ran, the
+    # evidence page proves it
+    assert "[hypr-poststart]" in post_start
     assert str(cfg["postAttachCommand"]).endswith("tools/codespace-attach.sh")
 
     boot = (ROOT / ".devcontainer" / "hypr" / "desktop" / "boot.sh").read_text(

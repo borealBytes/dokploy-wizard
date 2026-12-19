@@ -353,3 +353,31 @@ chromium libs, and the boot completes behind it. The failure mode the last
 three boxes taught is now structurally gone: from the first command of the
 first custom stage onward, every state of this lane answers
 `GET :8766/build.log`.
+
+## Obituary IV (2026-12-19) — box #4, the backgrounded postStart, and the heartbeat
+
+Box #4 answered the evidence page (200 — the self-instrumentation held) and
+registered its ports (502, not 404), but the transcript stopped after the
+two lifecycle stages: **no orchestrator line at all — postStart never ran
+to effect**. The wrapper's own shape was the crime: `mkdir && setsid bash
+boot.sh > log &` **backgrounds the entire command list**, and the lifecycle
+runner kills the postStart process GROUP when the command returns — the
+kill landed before `setsid` could detach boot.sh. This is ADR 0040's own
+measured lesson, walked into again two months later by backgrounding the
+wrapper instead of detaching from inside the script.
+
+Fix, same commit: **postStart is synchronous** (boot.sh already returns in
+seconds — it setsid-detaches every daemon itself), its whole transcript
+appends into the served build.log, and the stage's FIRST ACT is a dated
+heartbeat (`[hypr-poststart] <ISO8601> uid=… cwd=…`) so "did the stage run"
+is answerable from the evidence page in every future variant of this
+failure. Pinned: no `&` on the boot.sh call, heartbeat present, boot.sh
+dispatch present; the shape re-verified through the container lifecycle
+simulation (banner now expands `${CODESPACE_NAME}` too — the echo had been
+single-quoted).
+
+Box #4 also proved the account/lane healthy end to date: update-content
+apt-bootstrapped python3 in production, uv synced, chromium libs landed,
+both stages exited 0 — the obituary III fix works on a real VM. What
+remains unmeasured there: the vkms verdict on the Codespaces kernel (the
+worker never ran), and the three door drives.

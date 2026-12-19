@@ -71,16 +71,14 @@
   // system libs, with the door's self-repair as the fallback for a failed
   // apt pass.
   "updateContentCommand": "bash .devcontainer/hypr/desktop/lifecycle.sh update-content",
-  // the whole boot lives in boot.sh (the idempotent desktop-set pass, vkms
-  // forensics, Hyprland, wayvnc, websockify, web daemon on the seat, the
-  // unbounded kiosk waiter, the hypruse MCP registration, the banner). Its
-  // ENTIRE transcript goes to /tmp/dw-bootlog/build.log, served on :8766
-  // from the first second — the creation-log truth, fetchable with only
-  // the codespace token, whatever else this boot fails to do. setsid again
-  // because the lifecycle runner kills the process GROUP on return
-  // (measured, ADR 0040) — boot.sh detaches its own children, so this
-  // wrapper only needs to keep the script itself out of the runner's group.
-  "postStartCommand": "mkdir -p /tmp/dw-bootlog && setsid nohup bash .devcontainer/hypr/desktop/boot.sh > /tmp/dw-bootlog/wrapper.log 2>&1 < /dev/null & echo 'hypr desktop booting: watch https://${CODESPACE_NAME}-8766.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/build.log from any client'",
+  // SYNCHRONOUS (measured, box #4): an earlier shape backgrounded the whole
+  // wrapper (`mkdir && setsid bash … &`) — and the lifecycle runner kills
+  // the postStart process GROUP when the command returns, which it did
+  // BEFORE setsid had detached boot.sh. ADR 0040's own lesson, re-learned:
+  // detach from INSIDE the script (every daemon here is setsid nohup'd by
+  // boot.sh itself), keep the COMMAND synchronous, and let the heartbeat
+  // line prove the stage ran at all.
+  "postStartCommand": "mkdir -p /tmp/dw-bootlog && { echo \"[hypr-poststart] $(date -Is) uid=$(id -u) cwd=$(pwd)\"; bash .devcontainer/hypr/desktop/boot.sh; } >> /tmp/dw-bootlog/build.log 2>&1; echo \"hypr desktop booting: watch https://${CODESPACE_NAME:-BOX}-8766.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/build.log from any client\"",
   "postAttachCommand": "bash tools/codespace-attach.sh",
   "forwardPorts": [8765, 6080, 8766],
   "portsAttributes": {
