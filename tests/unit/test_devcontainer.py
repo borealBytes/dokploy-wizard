@@ -149,11 +149,11 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # Ubuntu 24.04 because the PPA (slug measured against Launchpad; noble
     # published; hyprland 0.57.2 = the hyprmasq pin) carries hyprland there,
     # and the bookworm-based python image carries nothing
-    assert cfg["image"] == "ghcr.io/devcontainers/base:ubuntu-24.04"
+    assert cfg["image"] == "mcr.microsoft.com/devcontainers/base:ubuntu-24.04"
     assert cfg["remoteUser"] == "vscode"
     post_create = str(cfg["postCreateCommand"])
     assert "ppa:cppiber/hyprland" in post_create  # the VERIFIED slug
-    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xorg-xwayland",
+    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xwayland",
                 "dbus-x11", "libgl1-mesa-dri"):
         assert pkg in post_create
     # the snap trap: Ubuntu's chromium deb cannot run in a container, so the

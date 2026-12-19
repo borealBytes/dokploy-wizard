@@ -61,6 +61,21 @@ deterministic page driver — every selector, receipt, and self-repair in ADR
 outside any Playwright context — the CF checkbox first). The noVNC human is
 the fallback for both, not a permanent step.
 
+## Local-build verification (pre-boot, docker)
+
+The lane was first run through `@devcontainers/cli up` on the operator
+machine: the original image ref (`ghcr.io/devcontainers/base`) DOES NOT
+EXIST — anonymous pull answers DENIED, and the first Codespaces attempt
+wedged its lifecycle silently on the typo (`state=Available` while the
+build was dead: Codespaces does not surface build failure in the box
+state). Corrected to `mcr.microsoft.com/devcontainers/base:ubuntu-24.04`
+(manifest 200, pulled, booted). The apt set was then install-simulated
+inside the base: `xorg-xwayland` is the Debian spelling; noble ships it as
+**`xwayland`**. Verified candidates on noble: hyprland **0.57.2-1ppa3**
+(PPA), wayvnc **0.7.2**, noVNC **1.3.0**, websockify **0.10** — the handoff
+asked for noVNC 1.7.0; 1.3.0 is what noble carries (same upgrade slot as
+wayvnc; apt keeps the lane to distro+PPA only, which is the point).
+
 ## Base-image flip
 
 The lane moves base `mcr.microsoft.com/devcontainers/python:3.12` (Debian

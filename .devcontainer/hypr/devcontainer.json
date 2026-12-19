@@ -24,7 +24,12 @@
   // there. remoteUser stays `vscode` (passwordless sudo); noble's own
   // python3 IS 3.12, so the uv bootstrap carries over unchanged.
   "name": "dokploy-wizard (hypr)",
-  "image": "ghcr.io/devcontainers/base:ubuntu-24.04",
+  // mcr, NOT ghcr: ghcr.io/devcontainers/base does not exist (anonymous pull
+  // answers DENIED), and the first spork box wedged its lifecycle silently
+  // on exactly that typo — Codespaces reported state=Available while the
+  // build had died. mcr.microsoft.com/devcontainers/base:ubuntu-24.04 is
+  // the published ref (manifest 200, pulled and booted locally 12-18).
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "remoteUser": "vscode",
   // sshd for gh codespace ssh / logs (needs the admin:public_key token
   // scope — an open operator to-do). NO desktop-lite: this lane owns its
@@ -38,12 +43,12 @@
   // hyprland/hyprcursor 0.57.x for noble; wayvnc + noVNC + websockify come
   // from noble's own universe (wayvnc 0.7.2: older than the handoff's 0.10,
   // fine for seat view+input — noted in ADR 0042 as an upgrade slot);
-  // xorg-xwayland + dbus-x11 for the X side of the seat and the session bus
+  // xwayland (Ubuntu's name; Debian spells it xorg-xwayland) + dbus-x11 for the X side of the seat and the session bus
   // Hyprland wants in a systemd-free container; mesa software GL (llvmpipe)
   // because the VM has no GPU. NO chromium apt package: on noble it is a
   // snap stub (measured on the distro), and the kiosk runs the project's
   // own Playwright browser instead — same pin as the doors.
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends software-properties-common python3-pip python3-venv && sudo add-apt-repository -y ppa:cppiber/hyprland && sudo apt-get update && sudo apt-get install -y --no-install-recommends hyprland wayvnc novnc websockify xorg-xwayland dbus dbus-x11 libgl1-mesa-dri mesa-utils fonts-dejavu-core && python3 -m pip install --user --break-system-packages 'uv>=0.5' && ~/.local/bin/uv tool install hypruse",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends software-properties-common python3-pip python3-venv && sudo add-apt-repository -y ppa:cppiber/hyprland && sudo apt-get update && sudo apt-get install -y --no-install-recommends hyprland wayvnc novnc websockify xwayland dbus dbus-x11 libgl1-mesa-dri mesa-utils fonts-dejavu-core && python3 -m pip install --user --break-system-packages 'uv>=0.5' && ~/.local/bin/uv tool install hypruse",
   // same bootstrap as the trunk (ADR 0040/0041): claim extras + the chromium
   // system libs, with the door's self-repair as the fallback for a failed
   // apt pass.
