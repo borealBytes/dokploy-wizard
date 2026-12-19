@@ -491,3 +491,19 @@ whoever got there outside the lock (an older boot's kiosk): the repair path
 re-installs under the lock and retries with a growing settle (5 → 15 → 45 s).
 Container-proven with the box shape — kiosk install + two doors launched
 simultaneously on a wiped cache: one install, two waits, zero refusals.
+
+### Drive 8 closed the same day (box `hypr-default-4`)
+
+The lock worked exactly as designed on a fresh box: all three doors logged
+`signing in at the provider's own page…` with NO install line and NO
+ETXTBSY — the kiosk's boot-time install had finished first, and the doors
+took the lock, re-checked, found the binary, and launched (the dedupe path;
+an unguarded sibling would still land in the settle loop). The seat
+screenshot shows the installer fully painted through wayvnc — Config
+dropdown, Portable-bundle block, server-side cursor and all. Contabo held
+its wall for the full window (~4 min observed inflight), refused with the
+page's own words only after nobody ticked, NVIDIA reached the real
+`Sign in with NVIDIA` page past the inert form (a no-such-account signup
+shape on the dummy address — the real drive will tell), OpenCode named the
+Google wall honestly. The default lane is CONFIRMED end to end; ADR 0042
+closes here pending only a real-credential harvest.
