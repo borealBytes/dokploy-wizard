@@ -112,3 +112,26 @@ marker). `remoteUser` stays `vscode`.
   (`$XDG_RUNTIME_DIR/wayland-1` vs `hypr/` subdir), wayvnc HEADLESS-1 output
   name, websockify static route, hyprland env-export format. Any fix is one
   line in the lane's files; the boot fails loud, never wedges quietly.
+
+## Addendum (2026-12-18, first local boot) — the allocator wall and vkms
+
+The local lifecycle (plain docker, no CLI) booted the real packages clean —
+hyprland 0.57.2-1ppa3, wayvnc 0.7.2, noVNC 1.3.0, hypruse — and then Hyprland
+died in `CBackend::create()`. The source chain, measured on aquamarine 0.16:
+
+- `CBackend` builds its **GBM allocator from the first backend with a DRM
+  fd**; the headless backend reports `drmFD() == -1`, and Hyprland 0.57.2
+  never requests the one allocator-free backend (Null).
+- No DRM fd ⇒ `CRIT: Cannot open backend: no allocator available` ⇒ crash —
+  **even for a pure-headless compositor**. `HYPRLAND_BACKEND=headless` is a
+  no-op here; the headless-first ordering is compiled in.
+
+The fix the ecosystem uses for GPU-less VMs: the kernel's **vkms** virtual
+card, which gives GBM a (software, llvmpipe-backed) render path. The lane
+ships it: `runArgs` gains `--cap-add=SYS_MODULE` and the VM's
+`/lib/modules:/lib/modules:ro`; boot.sh modprobes vkms, then `mknod`s the
+card/render nodes by hand (no udevd runs inside a container), and picks the
+wayvnc output from `hyprctl monitors` instead of guessing HEADLESS-1 — the
+last TODO-MEASURE falls as measured data. The ADR's TODO-MEASURE list
+shrinks to: does the Codespaces VM kernel load vkms (the same question the
+box answers; local kernel 7.0 ships vkms.ko.zst, verified present).

@@ -153,9 +153,13 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     assert cfg["remoteUser"] == "vscode"
     post_create = str(cfg["postCreateCommand"])
     assert "ppa:cppiber/hyprland" in post_create  # the VERIFIED slug
-    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xwayland",
+    for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xwayland", "kmod",
                 "dbus-x11", "libgl1-mesa-dri"):
         assert pkg in post_create
+    # vkms needs the module cap and the VM's module tree (see ADR 0042)
+    run_args = cfg["runArgs"]
+    assert isinstance(run_args, list)
+    assert "--cap-add=SYS_MODULE" in run_args and "/lib/modules:/lib/modules:ro" in run_args
     # the snap trap: Ubuntu's chromium deb cannot run in a container, so the
     # lane must NOT apt-install it — the kiosk uses the project's Playwright
     assert not re.search(r"apt-get install[^&]*\bchromium\b", post_create)
@@ -174,12 +178,20 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     )
     # every daemon detaches (the process-group kill lesson, ADR 0040)
     assert boot.count("setsid nohup") >= 4
+    # $USER is unset in non-login shells (first local boot died on it)
+    assert 'RUNTIME_USER="$(id -un)"' in boot and "runtime-$USER" not in boot
     assert "Hyprland --config" in boot
-    # software GL: no GPU in the VM
+    # software GL + explicit headless backend: no GPU, no /dev/dri in the
+    # box or the container (local boot died in CBackend::create() otherwise)
     assert "LIBGL_ALWAYS_SOFTWARE=1" in boot and "GALLIUM_DRIVER=llvmpipe" in boot
+    assert "HYPRLAND_BACKEND=headless" in boot
     # a compositor that never publishes a socket must fail LOUD
     assert "wayland socket never appeared" in boot or "never published a wayland socket" in boot
-    assert "wayvnc -r HEADLESS-1 127.0.0.1 5900" in boot
+    # the output name is READ from the compositor (HEADLESS-1 vs VKMS-1
+    # was a TODO-MEASURE; no more guessing)
+    assert "hyprctl monitors" in boot and 'wayvnc -r "$OUT"' in boot
+    # vkms: the no-GPU DRM card the GBM allocator demands
+    assert "modprobe vkms" in boot and "mknod \"/dev/dri/" in boot
     assert "--web=/usr/share/novnc" in boot
     # the unbounded kiosk waiter carries over (ADR 0040 correction)
     assert "while ! curl" in boot

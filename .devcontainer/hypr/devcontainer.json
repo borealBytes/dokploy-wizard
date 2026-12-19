@@ -31,6 +31,18 @@
   // the published ref (manifest 200, pulled and booted locally 12-18).
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "remoteUser": "vscode",
+  // ADR 0042 root-cause (measured locally): aquamarine 0.16 demands a GBM
+  // allocator, GBM demands a DRM fd, and the headless backend offers neither
+  // — Hyprland dies in CBackend::create() without a card, GPU or no GPU.
+  // The fix is the kernel's vkms (virtual KMS + llvmpipe = software card):
+  // the container gets CAP_SYS_MODULE to load it and the VM's own
+  // /lib/modules mounted read-only to find it. /dev/dri nodes are mknod-ed
+  // by boot.sh (no udevd in a container).
+  "runArgs": [
+    "--cap-add=SYS_MODULE",
+    "-v",
+    "/lib/modules:/lib/modules:ro"
+  ],
   // sshd for gh codespace ssh / logs (needs the admin:public_key token
   // scope — an open operator to-do). NO desktop-lite: this lane owns its
   // desktop below, and desktop-lite's browser/VM assumptions (real Xvnc,
@@ -48,7 +60,7 @@
   // because the VM has no GPU. NO chromium apt package: on noble it is a
   // snap stub (measured on the distro), and the kiosk runs the project's
   // own Playwright browser instead — same pin as the doors.
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends software-properties-common python3-pip python3-venv && sudo add-apt-repository -y ppa:cppiber/hyprland && sudo apt-get update && sudo apt-get install -y --no-install-recommends hyprland wayvnc novnc websockify xwayland dbus dbus-x11 libgl1-mesa-dri mesa-utils fonts-dejavu-core && python3 -m pip install --user --break-system-packages 'uv>=0.5' && ~/.local/bin/uv tool install hypruse",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends software-properties-common python3-pip python3-venv && sudo add-apt-repository -y ppa:cppiber/hyprland && sudo apt-get update && sudo apt-get install -y --no-install-recommends hyprland wayvnc novnc websockify xwayland kmod dbus dbus-x11 libgl1-mesa-dri mesa-utils fonts-dejavu-core && python3 -m pip install --user --break-system-packages 'uv>=0.5' && ~/.local/bin/uv tool install hypruse",
   // same bootstrap as the trunk (ADR 0040/0041): claim extras + the chromium
   // system libs, with the door's self-repair as the fallback for a failed
   // apt pass.

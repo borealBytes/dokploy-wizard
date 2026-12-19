@@ -11,10 +11,44 @@ set -u
 log() { printf '[hypr-boot] %s\n' "$*"; }
 
 REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-$USER}"
+
+# ---- DRM for the allocator: no GPU, no /dev/dri ----
+# Measured (aquamarine 0.16 source + local boot): CBackend needs a GBM
+# allocator, GBM needs a DRM fd, and the headless backend has no render node
+# to offer — "Cannot open backend: no allocator available" kills Hyprland
+# even before the headless monitor gets to exist. The kernel's vkms is the
+# no-GPU answer: a virtual card + llvmpipe renders everything. The lane
+# therefore carries runArgs --cap-add=SYS_MODULE and the VM's /lib/modules
+# (ro); udev never runs in a container, so the nodes are mknod-ed by hand.
+if [ -z "$(ls -A /dev/dri 2>/dev/null)" ]; then
+    sudo -n modprobe vkms enable_overlay=1 2>/dev/null \
+        || log "WARNING: vkms modprobe failed (needs cap SYS_MODULE + /lib/modules) — Hyprland will crash on backend"
+    if [ -d /sys/class/drm ]; then
+        sudo -n mkdir -p /dev/dri
+        for d in /sys/class/drm/card* /sys/class/drm/renderD*; do
+            [ -e "$d/dev" ] || continue
+            nm=$(basename "$d")
+            majmin=$(cat "$d/dev")
+            sudo -n mknod "/dev/dri/$nm" c "${majmin%:*}" "${majmin#*:}" 2>/dev/null || true
+            sudo -n chmod 666 "/dev/dri/$nm" 2>/dev/null || true
+        done
+    fi
+    ls /dev/dri 2>/dev/null | sed 's/^/[hypr-boot] dri node: /' || true
+fi
+
+# $USER is an illusion in non-login shells (docker exec AND the devcontainer
+# lifecycle both hand us a bare env — measured 12-18 first local boot:
+# "USER: unbound variable" under set -u). id -un always answers.
+RUNTIME_USER="$(id -un)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-$RUNTIME_USER}"
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 export HYPRLAND_INSTANCE_SIGNATURE=hypr
-# no GPU in the VM: force llvmpipe everywhere and hide the logo nag
+# no GPU AND no /dev/dri in a container or a Codespaces VM: Hyprland's DRM/
+# aquamarine backend dies in CBackend::create() (measured 12-18 local boot:
+# crash report + "lspci not found"). The documented escape is the explicit
+# headless backend; the headless MONITOR below is then the only output.
+export HYPRLAND_BACKEND=headless
+# software GL: force llvmpipe everywhere and hide the logo nag
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 
 Hypr_conf="$REPO/.devcontainer/hypr/desktop/hyprland.conf"
@@ -38,12 +72,20 @@ fi
 # wayvnc resolves its parent through the env, not the path we probed
 export WAYLAND_DISPLAY="$(basename "$SOCK")"
 log "compositor up on $WAYLAND_DISPLAY"
+# ground truth for the wayvnc output name (HEADLESS-1 vs VKMS-1 depends on
+# which backend owns the headless monitor — this line settles it per boot)
+command -v hyprctl >/dev/null 2>&1 && hyprctl monitors 2>&1 | sed 's/^/[hypr-boot] /' || true
 
 # human view: wayvnc (no password — GitHub's private-port auth is the gate,
 # ADR 0040's passwordless decision carries over) fronted by websockify on the
 # SAME 6080 with the SAME /vnc.html path; -r renders the cursor server-side
-# so noVNC viewers and hypruse screenshots agree on where it is.
-setsid nohup wayvnc -r HEADLESS-1 127.0.0.1 5900 \
+# so noVNC viewers and hypruse screenshots agree on where it is. The output
+# name is read from the compositor itself — HEADLESS-1 vs VKMS-1 depends on
+# which backend owns it, and that spelling was a TODO-MEASURE.
+OUT=$(hyprctl monitors 2>/dev/null | awk '/^Monitor/{print $2; exit}')
+[ -n "$OUT" ] || OUT=HEADLESS-1
+log "wayvnc output: $OUT"
+setsid nohup wayvnc -r "$OUT" 127.0.0.1 5900 \
     > /tmp/hypr-wayvnc.log 2>&1 &
 setsid nohup websockify 6080 127.0.0.1:5900 --web=/usr/share/novnc \
     > /tmp/hypr-websockify.log 2>&1 &
