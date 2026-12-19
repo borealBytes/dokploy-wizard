@@ -145,7 +145,12 @@ def test_default_config_is_the_wayland_hybrid_kiosk() -> None:
     # :8766 FROM THE FIRST SECOND — the truth is fetchable with only the
     # codespace token, whatever else the boot fails to do
     assert "http.server 8766" in boot and 'exec >> "$BUILDLOG"' in boot
-    assert "seat_worker" in boot and 'bash "$0"' not in boot  # no re-exec (V)
+    # no re-exec (obituary V) — checked against EXECUTABLE lines, since the
+    # header comment must be allowed to name the dead pattern it replaced
+    code = "\n".join(
+        line for line in boot.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "seat_worker" in code and 'bash "$0"' not in code
     # kernel forensics come FIRST: the creation log is the only witness a
     # deleted box leaves, so it must carry the module-tree truth at the top
     assert 'log "kernel: $(uname -r)"' in boot and "modules tree" in boot
