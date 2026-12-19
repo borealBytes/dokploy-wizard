@@ -112,7 +112,8 @@ a login email) into the form; the wizard replays it at the provider's own
 pages **on the Codespace** (Playwright is `--extra claim` there; the build
 pre-installs chromium's system libs, the binary self-installs on first door use
 with progress lines, and a libs-missing launch self-repairs via
-`playwright install-deps`), harvests the
+`playwright install-deps`; the install is serialized against the kiosk's own
+through one shared flock, `browser_profile.install_lock` (ADR 0042 drive 8)), harvests the
 credential from the logged-in session — Contabo READS the client pair off
 the API Access card and sets the API password on the card's own form,
 NVIDIA/OpenCode harvest past masked rows clicking the page's own create
