@@ -441,3 +441,28 @@ pinned out of the script; the kernel line now prints twice (pre-apt, then
 full forensics) so the verdict exists even if apt dies; the degraded
 banner-note returned with the inline structure (a DEGRADED boot says so in
 plain text at the end of the transcript, pointing at the forensics above).
+
+## Drive 7 (2026-12-19) — the default lane is green; the desktop's last race
+
+`hypr-default-2` (created with NO `--devcontainer-path` — exactly what any
+fork gets) booted the whole inline chain to installer-200 in ~3 minutes:
+heartbeat, pre-apt kernel line, azure-kernel no-vkms verdict, host-DRM
+fallback, compositor up, doors all driven. The wall-hold was measured doing
+its job — Contabo held the checkbox page open for the full window with the
+noVNC URL in the log line, then refused with the page's own words (nobody
+was at the desk to tick; that's the design working, not failing). NVIDIA
+got DEEPER after the inert strip: the email filled and the real
+"Sign in with NVIDIA" form answered; the magic-link-shaped refusal on a
+DUMMY address may just be "no account" — the real drive will tell.
+
+One race closed the same day (found because the reporter screenshots the
+seat, not just the HTTP codes): the IPC socket appears a beat AFTER the
+runtime directory Hyprland creates, and a single `hyprctl monitors` attempt
+raced it on the box — the fallback named the output HEADLESS-1, wayvnc
+attached to nothing, and noVNC painted "Failed to connect" over a perfectly
+healthy seat. The output name now reads through a 30 s readiness loop (and
+re-selects the newest instance signature per pass, so the already-running
+compositor reuse path can't pin a stale one either). The lesson generalizes:
+the socket PROBE in the seat verdict waits, the name READ did not — a
+compositor you can talk to about its socket is not yet a compositor you can
+talk to about its monitors.

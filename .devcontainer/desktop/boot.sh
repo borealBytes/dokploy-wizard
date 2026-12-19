@@ -200,7 +200,24 @@ seat_worker() {
     # noVNC client; -r renders the cursor server-side. NOTE the 0.7.2
     # (noble) CLI shape: the output is -o, NOT a positional — a bare "$OUT"
     # parses as the BIND ADDRESS (measured getaddrinfo failure).
-    OUT=$(hyprctl monitors 2>/dev/null | awk '/^Monitor/{print $2; exit}')
+    # The OUTPUT NAME needs a readiness loop: the IPC socket appears a beat
+    # AFTER the runtime dir Hyprland creates, and one hyprctl attempt raced
+    # it (box #7: "Couldn't connect … .socket.sock (4)" → fallback
+    # HEADLESS-1 → wayvnc exited on a name the compositor never had → noVNC
+    # "Failed to connect"). The fallback stays for a compositor with no
+    # aquamarine at all — it must not paper over THIS race, hence the wait.
+    OUT=""
+    for _ in $(seq 1 30); do
+        # re-select the newest signature each pass too: the REUSE path (a
+        # compositor already up) must not trust a SIG minted before it
+        if [ -d "$XDG_RUNTIME_DIR/hypr" ]; then
+            SIG2=$(ls -t "$XDG_RUNTIME_DIR/hypr" | head -1)
+            [ -n "$SIG2" ] && export HYPRLAND_INSTANCE_SIGNATURE="$SIG2"
+        fi
+        OUT=$(hyprctl monitors 2>/dev/null | awk '/^Monitor/{print $2; exit}')
+        [ -n "$OUT" ] && break
+        sleep 1
+    done
     [ -n "$OUT" ] || OUT=HEADLESS-1
     log "wayvnc output: $OUT"
     setsid nohup wayvnc -r -o "$OUT" 127.0.0.1 5900 \

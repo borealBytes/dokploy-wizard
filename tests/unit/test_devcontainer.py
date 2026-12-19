@@ -164,6 +164,13 @@ def test_default_config_is_the_wayland_hybrid_kiosk() -> None:
     # a TODO-MEASURE) AND passed as -o: wayvnc 0.7.2 parses a bare
     # positional as the BIND ADDRESS (measured getaddrinfo failure)
     assert "hyprctl monitors" in boot and 'wayvnc -r -o "$OUT"' in boot
+    # the output name is read through a READINESS LOOP (box #7: the IPC
+    # socket lands a beat after the runtime dir, one hyprctl attempt raced
+    # it, and the HEADLESS-1 fallback shipped a dead desktop — noVNC said
+    # "Failed to connect"); the newest SIG is re-selected per pass so the
+    # reuse path cannot pin a stale signature
+    assert "readiness loop" in boot and 'for _ in $(seq 1 30); do' in boot
+    assert 'wayvnc -r -o "$OUT"' in boot
     # vkms: the no-GPU DRM card the GBM allocator demands — and ONLY vkms
     # nodes get mknod-ed (a leaked host GPU makes EGL refuse llvmpipe)
     assert "modprobe vkms" in boot and "mknod \"/dev/dri/" in boot
