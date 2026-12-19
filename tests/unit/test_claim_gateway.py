@@ -1462,3 +1462,82 @@ def test_drive6_the_cloud_ip_wall_holds_a_window_and_inert_is_not_a_deadlock(
         assert "_clear_inert" in src and "describe_page()" in src
     inert_src = inspect.getsource(b.ReplayBrowser._clear_inert)
     assert "closest('[inert]')" in inert_src  # inherited: strip the ANCESTOR
+
+
+def test_drive8_the_install_is_locked_not_looped(tmp_path: Path) -> None:
+    """Box hypr-default-3 (12-19): the kiosk's one-time `playwright install
+    chromium` and the three doors' launches boot together and share
+    ~/.cache/ms-playwright — the one who execs mid-unzip gets ``spawn
+    ETXTBSY`` and (then) all three doors refused with it. The kiosk absorbed
+    the same race on its retry loop (that's why the screenshot showed a
+    spinner where the doors showed refusals), so the fix is shared
+    MUTUAL EXCLUSION, not more retries: one flock around install+first
+    launch, plus ETXTBSY in the repair vocabulary as the backstop."""
+    import fcntl
+    import inspect
+    import os
+
+    from dokploy_wizard import browser_profile
+    from dokploy_wizard.claim_gateway import browser as b
+
+    saved_home = os.environ.get("HOME")
+    os.environ["HOME"] = str(tmp_path)  # Path.home() follows $HOME on posix
+
+    def _restore() -> None:
+        if saved_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = saved_home
+
+    try:
+        # held lock: a fresh open-file-description sees it contested
+        lock_file = tmp_path / ".dokploy-wizard" / "browser-install.lock"
+        with browser_profile.install_lock(timeout_s=5.0):
+            assert lock_file.exists()
+            with open(lock_file, "a+") as probe:  # noqa: SIM115 — fresh fd
+                started = time.monotonic()
+                with pytest.raises(OSError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert time.monotonic() - started < 1.0  # NON-BLOCKING probe
+        # released: re-acquiring is immediate
+        started = time.monotonic()
+        with browser_profile.install_lock(timeout_s=5.0):
+            pass
+        assert time.monotonic() - started < 1.0
+
+        # wedged lock (a crashed sibling could not, but a hostile holder
+        # can): a short timeout YIELDS UNLOCKED — the lock must never become
+        # the outage the race wasn't
+        with open(lock_file, "a+") as hog:
+            fcntl.flock(hog, fcntl.LOCK_EX)
+            started = time.monotonic()
+            with browser_profile.install_lock(timeout_s=0.5):
+                pass
+            waited = time.monotonic() - started
+            assert 0.4 < waited < 5.0  # waited its timeout, then proceeded
+    finally:
+        _restore()
+
+    # unwritable home degrades to a no-op context, never a crash
+    os.environ["HOME"] = "/nonexistent-home-dw"
+    try:
+        with browser_profile.install_lock(timeout_s=0.1):
+            pass
+    finally:
+        _restore()
+
+    # the door lane takes the lock around BOTH the launch and its repair,
+    # and the kiosk's ensure_browser holds the same lock around its install
+    init_src = inspect.getsource(b.ReplayBrowser.__init__)
+    assert "browser_profile.install_lock()" in init_src
+    kiosk = (
+        Path(__file__).parents[2] / ".devcontainer" / "desktop" / "kiosk.py"
+    ).read_text(encoding="utf-8")
+    assert "browser_profile.install_lock()" in kiosk
+
+    # the repair vocabulary knows the race: ETXTBSY means "a sibling is
+    # mid-write" — wait it out (settle loop), never refuse on it
+    assert b._wants_browser_install(RuntimeError("spawn ETXTBSY"))
+    assert b._wants_browser_install(RuntimeError("BrowserType.launch: spawn ETXTBSY"))
+    repair_src = inspect.getsource(b.ReplayBrowser._launch_after_repair)
+    assert "settle" in repair_src and "sibling is still installing" in repair_src

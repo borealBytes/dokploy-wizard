@@ -182,23 +182,30 @@ class ReplayBrowser:
         profile.mkdir(parents=True, exist_ok=True)
         profile.chmod(0o700)
         browser_profile.refuse_a_held_profile(profile, error_cls=BrowserLaneError)
-        self._playwright = sync_playwright().start()
-        kwargs: dict[str, Any] = {
-            "user_data_dir": str(profile),
-            "headless": headless,
-            # measured 12-18 first drive: the headless-shell flavor of the
-            # browser gets sat-challenged by Contabo's Cloudflare gate; the
-            # native-headless full build plus the classic automation flag is
-            # the lane that passes managed challenges (Playwright channel
-            # "chromium" = --headless=new on the same installed binary)
-            "channel": "chromium",
-            "args": _launch_args(),
-        }
-        try:
-            self._context = self._playwright.chromium.launch_persistent_context(**kwargs)
-        except Exception as exc:
-            self._playwright.stop()
-            self._context = self._launch_after_repair(kwargs, exc)
+        # The one shared install lock (ADR 0042, drive 8): the kiosk and
+        # sibling doors boot together, and launching chromium while a
+        # sibling is mid-`playwright install` answers spawn ETXTBSY. The
+        # lock covers install AND first launch, so the window is closed at
+        # the root; the ETXTBSY vocabulary in _wants_browser_install is the
+        # backstop for whoever ran without the lock.
+        with browser_profile.install_lock():
+            self._playwright = sync_playwright().start()
+            kwargs: dict[str, Any] = {
+                "user_data_dir": str(profile),
+                "headless": headless,
+                # measured 12-18 first drive: the headless-shell flavor of the
+                # browser gets sat-challenged by Contabo's Cloudflare gate; the
+                # native-headless full build plus the classic automation flag is
+                # the lane that passes managed challenges (Playwright channel
+                # "chromium" = --headless=new on the same installed binary)
+                "channel": "chromium",
+                "args": _launch_args(),
+            }
+            try:
+                self._context = self._playwright.chromium.launch_persistent_context(**kwargs)
+            except Exception as exc:
+                self._playwright.stop()
+                self._context = self._launch_after_repair(kwargs, exc)
         self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
 
     def _launch_after_repair(self, kwargs: dict[str, Any], first: Exception) -> Any:
@@ -208,18 +215,41 @@ class ReplayBrowser:
         python:3.12 (Debian slim) has no chromium shared libs — launch died
         exitCode=127 naming libatk. So: no binary → install; no libs →
         install-deps (sudo -n where we are not root); either repair retries
-        the launch ONCE, and a still-failing launch refuses with the driver's
+        the launch, and a still-failing launch refuses with the driver's
         single decisive line, never the whole call log.
+
+        Drive 8 (box hypr-default-3) added the third shape: ``spawn ETXTBSY``
+        — a sibling (the kiosk) is UNZIPPING the same binary right now. The
+        install lock around this whole path is the root fix; the retry loop
+        below (settle grows 5 → 15 → 45 s) is the backstop for whoever got
+        there first outside the lock. Same refusal as a one-off download
+        race, so the doors never refuse on a sibling's success.
         """
         if not (_wants_browser_install(first) or _wants_deps(first)):
             raise BrowserLaneError(f"chromium would not start: {_driver_error(first)}") from first
-        self._log("no chromium yet — installing the pinned browser (one-time, ~1 min)…")
+        if "etxtbsy" in str(first).lower():
+            self._log("a sibling is still installing the browser — waiting it out…")
+        else:
+            self._log("no chromium yet — installing the pinned browser (one-time, ~1 min)…")
         _install_chromium(self._log)
-        try:
-            return self._retry_launch(kwargs)
-        except Exception as exc:
-            if not _wants_deps(exc):
-                raise BrowserLaneError(f"chromium would not start: {_driver_error(exc)}") from exc
+        settle = 5.0
+        retry_exc: Exception = first
+        for attempt in (1, 2, 3):
+            try:
+                return self._retry_launch(kwargs, settle_s=settle)
+            except Exception as exc:
+                retry_exc = exc
+                if _wants_deps(exc):
+                    break  # real repair below
+                if not _wants_browser_install(exc) or attempt == 3:
+                    raise BrowserLaneError(
+                        f"chromium would not start: {_driver_error(exc)}"
+                    ) from exc
+                settle *= 3  # sibling still writing: wait longer next pass
+        # the loop only falls through on a deps error (break); the guard is
+        # defensive — reaching it with anything else is still a named refusal
+        if not _wants_deps(retry_exc):
+            raise BrowserLaneError(f"chromium would not start: {_driver_error(retry_exc)}")
         self._log("chromium needs system libraries — installing them (one-time)…")
         _install_deps(self._log)
         try:
@@ -227,11 +257,15 @@ class ReplayBrowser:
         except Exception as exc:
             raise BrowserLaneError(f"chromium would not start: {_driver_error(exc)}") from exc
         self._log("system libraries in place — chromium will remember this login")
-        return context
 
-    def _retry_launch(self, kwargs: dict[str, Any]) -> Any:
+    def _retry_launch(self, kwargs: dict[str, Any], *, settle_s: float = 0.0) -> Any:
         from playwright.sync_api import sync_playwright
 
+        # the driver was stopped before the repair; restart it. A nonzero
+        # settle is the ETXTBSY backstop: the binary may still be mid-write
+        # by a sibling that got there outside the install lock.
+        if settle_s:
+            time.sleep(settle_s)
         self._playwright = sync_playwright().start()
         return self._playwright.chromium.launch_persistent_context(**kwargs)
 
@@ -524,7 +558,18 @@ def _describe(page: Any) -> str:
 
 def _wants_browser_install(exc: Exception) -> bool:
     text = str(exc)
-    return "Executable doesn't exist" in text or "playwright install" in text
+    low = text.lower()
+    # ETXTBSY (drive 8, box hypr-default-3): the kiosk's one-time install
+    # and the doors' launches are boot-time siblings sharing
+    # ~/.cache/ms-playwright — launching mid-unzip is "text file busy", not
+    # a refusal. The install lock closes the window; this vocabulary makes
+    # the repair path (re-install + pause + retry) the handler for whoever
+    # still lands in it.
+    return (
+        "Executable doesn't exist" in text
+        or "playwright install" in low
+        or "etxtbsy" in low
+    )
 
 
 def _wants_deps(exc: Exception) -> bool:

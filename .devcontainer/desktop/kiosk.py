@@ -39,33 +39,45 @@ ARGS = [
 
 
 def ensure_browser() -> None:
-    """Browser + system libs, the same two repairs the doors run (ADR 0041).
+    """Browser + system libs, the same two repairs the doors run (ADR 0041),
+    under the SHARED install lock (drive 8, box hypr-default-3).
 
     Measured on the local hybrid: the binary self-install fired correctly
     but the launch then died 127 on libnspr4 — a kiosk with no LIBS repair
     is a black desktop. install-deps takes sudo -n (the daemon user may not
     be root); a denied sudo is a warning, not a death, exactly like the
     devcontainer's updateContent pass.
+
+    The lock matters because the kiosk and the claim doors boot TOGETHER:
+    whoever execs chromium while the other is still unzipping it gets
+    ``spawn ETXTBSY``. Inside the lock the existence re-check is the dedupe
+    — a kiosk that waited behind a door's install skips the download whole.
     """
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))  # launched as a script: cwd is not sys.path
     from playwright.sync_api import sync_playwright
 
-    need_browser = False
-    with sync_playwright() as pw:
-        try:
-            need_browser = not pathlib.Path(pw.chromium.executable_path).exists()
-        except Exception:  # noqa: BLE001 — any "not installed" shape
-            need_browser = True
-    if need_browser:
-        print("kiosk: no chromium yet — installing the pinned browser…", flush=True)
-        subprocess.run(  # noqa: S603 — repo venv, fixed argv
-            [sys.executable, "-m", "playwright", "install", "chromium"],
+    from dokploy_wizard import browser_profile
+
+    with browser_profile.install_lock():
+        need_browser = False
+        with sync_playwright() as pw:
+            try:
+                need_browser = not pathlib.Path(pw.chromium.executable_path).exists()
+            except Exception:  # noqa: BLE001 — any "not installed" shape
+                need_browser = True
+        if need_browser:
+            print("kiosk: no chromium yet — installing the pinned browser…", flush=True)
+            subprocess.run(  # noqa: S603 — repo venv, fixed argv
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                check=False,
+            )
+        print("kiosk: ensuring chromium system libraries…", flush=True)
+        subprocess.run(  # noqa: S603
+            ["sudo", "-n", sys.executable, "-m", "playwright", "install-deps", "chromium"],
             check=False,
         )
-    print("kiosk: ensuring chromium system libraries…", flush=True)
-    subprocess.run(  # noqa: S603
-        ["sudo", "-n", sys.executable, "-m", "playwright", "install-deps", "chromium"],
-        check=False,
-    )
 
 
 def main() -> int:

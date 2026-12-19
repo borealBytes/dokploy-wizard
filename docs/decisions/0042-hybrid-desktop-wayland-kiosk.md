@@ -466,3 +466,28 @@ compositor reuse path can't pin a stale one either). The lesson generalizes:
 the socket PROBE in the seat verdict waits, the name READ did not — a
 compositor you can talk to about its socket is not yet a compositor you can
 talk to about its monitors.
+
+## Drive 8 (2026-12-19) — ETXTBSY: the seat paints, the doors refuse
+
+`hypr-default-3` confirmed the readiness loop (`wayvnc output: Virtual-1`,
+and the noVNC screenshot shows the Hyprland desktop with the chromeless
+installer painting — the seat arc closes here). The doors then fell to the
+boot's own success: all three refused with `spawn ETXTBSY`. The kiosk's
+one-time `playwright install chromium` and the doors' launches are unsyn-
+chronized siblings sharing `~/.cache/ms-playwright`, and whoever execs the
+binary mid-unzip gets *text file busy*. The kiosk survives that silently on
+its retry loop (it's the spinner in the screenshot); a door must not refuse
+because a sibling was downloading the browser it wanted anyway.
+
+Fix at the root, not with more loops: **one flock** —
+`browser_profile.install_lock()` (`~/.dokploy-wizard/browser-install.lock`,
+300 s deadline, yields UNLOCKED past it and on an unwritable home: a lock
+must never become the outage the race wasn't). Every browser lane in the
+project takes it around install+first-launch: `ReplayBrowser.__init__` and
+`kiosk.ensure_browser` (whose existence re-check inside the lock is the
+dedupe — a kiosk that waited behind a door's install skips the download
+whole). The ETXTBSY word joins the repair vocabulary as the backstop for
+whoever got there outside the lock (an older boot's kiosk): the repair path
+re-installs under the lock and retries with a growing settle (5 → 15 → 45 s).
+Container-proven with the box shape — kiosk install + two doors launched
+simultaneously on a wiped cache: one install, two waits, zero refusals.

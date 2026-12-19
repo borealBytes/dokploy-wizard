@@ -18,10 +18,19 @@ Tailscale module; each caller raises its own domain error via ``error_cls``.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TypeVar
+
+_fcntl: object
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows keeps the no-op lock
+    _fcntl = None  # windows: the lane still runs, it just cannot serialize
 
 PROFILE_LOCK = "SingletonLock"
 
@@ -87,3 +96,57 @@ def has_display() -> bool:
     if platform.startswith("linux"):
         return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     return platform in {"darwin", "win32"}
+
+
+def install_lock(timeout_s: float = 300.0) -> AbstractContextManager[object]:
+    """Cross-PROCESS mutual exclusion around `playwright install chromium`
+    and the FIRST launch of that binary.
+
+    Measured 12-19 on the box (hypr-default-3): the kiosk waiter and the
+    claim doors boot together, and whoever execs chromium while a sibling
+    is still UNZIPPING it gets ``spawn ETXTBSY`` (text file busy — the
+    binary is mid-write). The kiosk absorbs that on its retry loop; a door
+    must not REFUSE because a sibling was mid-download. Every browser lane
+    in the project therefore takes this one lock around install+launch
+    (claim_gateway/browser.py, .devcontainer/desktop/kiosk.py).
+
+    flock rides process death (a crashed installer cannot wedge the lane),
+    and a timeout yields ANYWAY, unlocked: the ETXTBSY retry vocabulary is
+    the backstop, and a lock must never become the new outage.
+    """
+    flock = getattr(_fcntl, "flock", None)
+    lock_ex = getattr(_fcntl, "LOCK_EX", 0)
+    lock_nb = getattr(_fcntl, "LOCK_NB", 0)
+    lock_un = getattr(_fcntl, "LOCK_UN", 0)
+    lock_dir = Path.home() / ".dokploy-wizard"
+    if flock is None:  # windows: no lock, keep the ETXTBSY backstop
+        return contextlib.nullcontext(None)
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        handle = (lock_dir / "browser-install.lock").open("a+")
+    except OSError:  # unwritable home: no lock, no outage
+        return contextlib.nullcontext(None)
+
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            flock(handle, lock_ex | lock_nb)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                break  # best effort: run unlocked rather than wedge the lane
+            time.sleep(0.5)
+
+    @contextlib.contextmanager
+    def _held() -> Iterator[object]:
+        try:
+            yield handle
+        finally:
+            with contextlib.suppress(OSError):
+                flock(handle, lock_un)
+            with contextlib.suppress(OSError):
+                handle.close()
+
+    return _held()
