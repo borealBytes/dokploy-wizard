@@ -595,13 +595,15 @@ def make_opencode_flow(
         slug="opencode",
         title="OpenCode Go API key",
         blurb=(
-            "Two doors in. The LOG-IN door: type your console login (or paste the "
-            "magic link from its email) — the wizard signs in on OpenCode's own page "
-            "and takes a working oc_sk_ key off YOUR api-keys settings, proves it "
-            "against the Zen endpoint, and writes the config. The manual door still "
-            "verifies any pasted key: OpenCode's API mints no personal key by design "
-            "(\"no API key can create or revoke personal API keys\"), so the "
-            "door reads your session, not a mint endpoint."
+            "Two doors in. The LOG-IN door: type your console login — measured "
+            "12-18: OpenCode's email panel rides Google, so that is your Google "
+            "password (app password under 2FA); the wizard signs in on the "
+            "provider's own pages and takes a working oc_sk_ key off YOUR "
+            "api-keys settings, proves it against the Zen endpoint, and writes "
+            "the config. The manual door still verifies any pasted key: "
+            "OpenCode's API mints no personal key by design (\"no API key can "
+            "create or revoke personal API keys\"), so the door reads your "
+            "session, not a mint endpoint."
         ),
         fields=(
             FormField(
