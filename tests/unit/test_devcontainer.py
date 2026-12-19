@@ -154,7 +154,7 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     post_create = str(cfg["postCreateCommand"])
     assert "ppa:cppiber/hyprland" in post_create  # the VERIFIED slug
     for pkg in ("hyprland", "wayvnc", "novnc", "websockify", "xwayland", "kmod",
-                "dbus-x11", "libgl1-mesa-dri"):
+                "dbus-x11", "seatd", "seatd-launch", "libgl1-mesa-dri"):
         assert pkg in post_create
     # vkms needs the module cap and the VM's module tree (see ADR 0042)
     run_args = cfg["runArgs"]
@@ -184,7 +184,8 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # software GL + explicit headless backend: no GPU, no /dev/dri in the
     # box or the container (local boot died in CBackend::create() otherwise)
     assert "LIBGL_ALWAYS_SOFTWARE=1" in boot and "GALLIUM_DRIVER=llvmpipe" in boot
-    assert "HYPRLAND_BACKEND=headless" in boot
+    # libseat needs A seat; a container has no logind — seatd-launch
+    assert "seatd-launch -- Hyprland" in boot
     # a compositor that never publishes a socket must fail LOUD
     assert "wayland socket never appeared" in boot or "never published a wayland socket" in boot
     # the output name is READ from the compositor (HEADLESS-1 vs VKMS-1

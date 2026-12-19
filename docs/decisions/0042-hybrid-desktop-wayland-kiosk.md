@@ -135,3 +135,13 @@ wayvnc output from `hyprctl monitors` instead of guessing HEADLESS-1 — the
 last TODO-MEASURE falls as measured data. The ADR's TODO-MEASURE list
 shrinks to: does the Codespaces VM kernel load vkms (the same question the
 box answers; local kernel 7.0 ships vkms.ko.zst, verified present).
+
+**Second wall (same boot, minutes later):** with DRM nodes present (666, the
+real host cards leaked in for the local test) aquamarine STILL could not
+open them — `libseat: Couldn't open device` on every card. libseat is a
+client protocol; the container has no logind and no seatd, so there is no
+seat SERVICE at all. The lane now launches Hyprland under `seatd-launch`
+(spins a private seatd when no system one runs), and `seatd`/
+`seatd-launch`/`kmod` join the apt set. Chain of custody for the wall, in
+order, all measured: allocator (vkms) → seat (seatd) → socket (probe) →
+output name (hyprctl).

@@ -43,17 +43,19 @@ RUNTIME_USER="$(id -un)"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-$RUNTIME_USER}"
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 export HYPRLAND_INSTANCE_SIGNATURE=hypr
-# no GPU AND no /dev/dri in a container or a Codespaces VM: Hyprland's DRM/
-# aquamarine backend dies in CBackend::create() (measured 12-18 local boot:
-# crash report + "lspci not found"). The documented escape is the explicit
-# headless backend; the headless MONITOR below is then the only output.
-export HYPRLAND_BACKEND=headless
+# no GPU AND usually no /dev/dri in a container or a Codespaces VM: see the
+# vkms block above (the DRM/GBM allocator wall — HYPRLAND_BACKEND is a no-op
+# here, the headless-first ordering is compiled into 0.57.2).
 # software GL: force llvmpipe everywhere and hide the logo nag
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 
 Hypr_conf="$REPO/.devcontainer/hypr/desktop/hyprland.conf"
+# aquamarine opens DRM cards through libseat — and a container has no
+# logind to answer (measured: "libseat: Couldn't open device" on every
+# card even with 666 nodes). seatd-launch supplies a private seatd when no
+# system one runs, which is exactly the container case.
 setsid nohup dbus-run-session -- env HYPRLAND_NO_SD_SESSION=1 \
-    Hyprland --config "$Hypr_conf" > /tmp/hypr-boot.log 2>&1 &
+    seatd-launch -- Hyprland --config "$Hypr_conf" > /tmp/hypr-boot.log 2>&1 &
 
 # wait for the compositor's own socket — bounded here (a dead Hyprland must
 # fail LOUD into the creation log, not hang the lane forever)
