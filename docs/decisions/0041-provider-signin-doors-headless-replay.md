@@ -201,3 +201,32 @@ live web:
 The drive also proved the hub's concurrency shape for free: three doors,
 three worker threads, three profiles, one lane log, every progress line
 slug-prefixed and every outcome recorded independently.
+
+## Addendum (2026-12-18, drive 4) — the real login pages, measured at the DOM
+
+Headless DOM probes (local profile, same pinned browser) resolved both
+remaining refusals into data:
+
+- **NVIDIA**: `/login`'s Sign In BUTTON exists but OneTrust's cookie wall
+  swallows the click (the "advance never happened" mystery — actionability
+  timeouts, not missing selectors). After `#onetrust-accept-btn-handler`,
+  Sign In lands **`ngc.nvidia.com/signin`** (NEW origin — allow-list grew)
+  on a `<button>Sign In</button>` flow whose email form is again one step
+  deeper. The door's `advance_selectors` now dismiss OneTrust first, then
+  click Sign In; the origin list carries ngc.nvidia.com.
+- **OpenCode**: the console login (`https://opencode.ai/console/login` —
+  console.opencode.ai redirects there; allow-list corrected) shows email +
+  Google/GitHub buttons; **"Continue with email" is not a magic link** —
+  entering an email and submitting rides **accounts.google.com** OAuth
+  (client 131418603332-…, callback `opencode.ai/console/auth/social/google/callback`).
+  So the OpenCode door is a Google login: origins grew `accounts.google.com`,
+  the selectors carry Google's `identifierId`/`Passwd` shapes, and the
+  submit list includes Google's `Next`. The password lives at Google —
+  users type their Google password (app password where 2FA demands); the
+  magic-link hatch stays for providers that really do email-only links.
+
+`login()` learned the **email-first two-step** as a mechanism (Google's and
+ngc's shared shape): if no password field is present after the email fill,
+click the page's own submit, re-wait for the password field, and only then
+call it a magic-link flow. Cookie walls are listed as first-class
+`advance_selectors` (OneTrust measured) — the same one-click discipline.

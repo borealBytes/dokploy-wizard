@@ -197,14 +197,31 @@ class ReplayBrowser:
         self._await_login_form(s)
         self._page.fill(s.user_selector, user)
         if self._page.locator(s.pass_selector).count() == 0:
-            # measured shape at console.opencode.ai: the email door sends a
-            # magic link — there IS no password field. Name the flow, and
-            # the profile means the resubmit is link-only.
-            raise BrowserLaneError(
-                "the sign-in page has no password field — it is a magic-link flow: "
-                "check the inbox for that address and resubmit with the link pasted "
-                f"(the login session is remembered; page said: {self.describe_page()})"
-            )
+            # Email-first portals (measured 12-18 at Google and ngc): email
+            # on page one, password one submit later — and Google RE-ASKS
+            # the email on its own identifier page. So: submit, re-wait for
+            # the password, and if the page wants the email again, give it
+            # again (bounded). Only a page that still shows no password
+            # after that is a magic-link flow — name it, and the profile
+            # means the resubmit is link-only.
+            for _ in range(3):
+                try:
+                    self._page.click(s.submit_selector, timeout=5000)
+                except Exception:  # noqa: BLE001 — the re-check decides
+                    pass
+                try:
+                    self._page.wait_for_selector(s.pass_selector, timeout=8000)
+                    break
+                except Exception:  # noqa: BLE001 — next round or refusal
+                    if self._page.locator(s.user_selector).count():
+                        self._page.fill(s.user_selector, user)
+            else:
+                raise BrowserLaneError(
+                    "the sign-in page has no password field — it is a magic-link "
+                    "flow: check the inbox for that address and resubmit with the "
+                    "link pasted (the login session is remembered; page said: "
+                    f"{self.describe_page()})"
+                )
         self._page.fill(s.pass_selector, password)
         self._page.click(s.submit_selector)
         if s.code_selector and self._page.locator(s.code_selector).count() > 0:

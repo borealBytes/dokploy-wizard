@@ -1313,6 +1313,21 @@ def test_the_botcheck_vocabulary_is_the_measured_one() -> None:
     assert "security check" in browser_module._BOTCHECK_MARKERS
 
 
+def test_measured_oauth_and_two_step_origins_are_pinned() -> None:
+    # drive-4 DOM probes (12-18): OpenCode's email door rides Google OAuth
+    # (accounts.google.com identifier page), and NVIDIA's Sign In button
+    # lands on ngc.nvidia.com (not org.) — both origins must be allowed or
+    # the doors refuse as off-limits mid-flow; both password pages arrive
+    # one submit later, so the submit selectors carry the real buttons.
+    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT, OPENCODE_SCRIPT
+
+    assert "https://accounts.google.com" in OPENCODE_SCRIPT.origins
+    assert "https://opencode.ai" in OPENCODE_SCRIPT.origins
+    assert "https://ngc.nvidia.com" in NVIDIA_SCRIPT.origins
+    assert "Continue" in NVIDIA_SCRIPT.submit_selector
+    assert "Next" in OPENCODE_SCRIPT.submit_selector  # Google's identifier button
+
+
 def test_measured_shells_get_an_advance_affordance() -> None:
     # drive-3 measurements (12-18): org.ngc renders a Sign In LINK around the
     # Okta form (which idents as #identifier); console.opencode gates its

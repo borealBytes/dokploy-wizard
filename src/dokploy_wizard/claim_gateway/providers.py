@@ -380,19 +380,25 @@ NVIDIA_SCRIPT = SessionScript(
     slug="nvidia",
     origins=(
         "https://org.ngc.nvidia.com",
+        "https://ngc.nvidia.com",
         "https://login.nvidia.com",
         "https://api.nvidia.in",
     ),
     login_url="https://org.ngc.nvidia.com/login",
     probe_url="https://org.ngc.nvidia.com/account/api-keys",
-    # measured 12-18 (drive 3): /login renders the SPA shell — the form lives
-    # behind the Sign In link (Okta at login.nvidia.com), so the wait advances
-    # through the affordance; #identifier is Okta's field id
-    user_selector="#identifier, input[name=email], input#email, #username",
-    pass_selector="#password, input[name=password]",
-    submit_selector="button[type=submit]",
+    # measured 12-18 (drives 3+4, DOM probe): /login is an SPA shell — the
+    # Sign In BUTTON exists but OneTrust's cookie wall blocks the click
+    # (actionability timeouts were the "advance never happened" mystery);
+    # behind Accept All the flow lands ngc.nvidia.com/signin (new origin!)
+    # on email-input + a CONTINUE button — no password on page one.
+    user_selector="input[name=email], input#email, #identifier, #username",
+    pass_selector="input[name=password], input#password",
+    submit_selector="button[type=submit], button:has-text('Continue')",
     code_selector="input[name=otp], input#totp",
     advance_selectors=(
+        "#onetrust-accept-btn-handler",
+        "button:has-text('Accept All')",
+        "button:has-text('Reject Optional')",
         "a:has-text('Sign In')",
         "button:has-text('Sign In')",
         "a:has-text('Sign In / Sign Up')",
@@ -404,21 +410,28 @@ _RE_NVIDIA_KEY = r"nvapi-[A-Za-z0-9_-]{20,}"  # masked rows carry dots — canno
 OPENCODE_SCRIPT = SessionScript(
     slug="opencode",
     origins=(
+        "https://opencode.ai",
         "https://console.opencode.ai",
+        "https://accounts.google.com",
         "https://app.opencode.ai",
-        "https://auth.opencode.ai",
     ),
-    login_url="https://console.opencode.ai/login",
+    login_url="https://opencode.ai/console/login",
     probe_url="https://app.opencode.ai/settings/api-keys",
-    # measured 12-18 (drive 3): the login page is real — heading "Sign in to
-    # OpenCode Console" behind Google/GitHub/email buttons; the wait advances
-    # through the email button, and a no-password-field page is then named
-    # as the magic-link flow the door's link field already answers
-    user_selector="input[name=email], input#email",
-    pass_selector="input[name=password], input#password",
-    submit_selector="button[type=submit]",
-    code_selector="input[name=otp], input#totp",
+    # measured 12-18 (drives 3-4 + DOM probe): console.opencode.ai redirects
+    # to opencode.ai/console/login — email panel (placeholder
+    # "hello@domain.com") behind "Continue with email" — and submitting an
+    # email rides Google OAuth (accounts.google.com identifierId/Next, then
+    # Passwd). So this door is a Google login at rung 2; users type their
+    # Google password (app password under 2FA). OneTrust-style walls get
+    # dismissed first; the email panel's own button is the advance.
+    user_selector="input[type=email], input[name=email], #identifierId, #username",
+    pass_selector="input[name=Passwd], input#Passwd, input[type=password]",
+    submit_selector="button[type=submit], button:has-text('Continue'), button:has-text('Next')",
+    code_selector="input[name=totp], input#totp, input[name=otp]",
     advance_selectors=(
+        "#onetrust-accept-btn-handler",
+        "button:has-text('Accept All')",
+        "button:has-text('Reject Optional')",
         "button:has-text('Continue with email')",
         "a:has-text('Continue with email')",
     ),
