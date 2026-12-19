@@ -245,10 +245,10 @@ fi
 mkdir -p "$BUILDLOG_DIR"
 if ! curl -s -o /dev/null --max-time 1 http://127.0.0.1:8766/ 2>/dev/null; then
     # the page-truth server, bound BEFORE anything else can die. Plain
-    # stdlib http on /tmp/dw-bootlog: build.log, xenv — whatever the lane
-    # knows, the token-holding operator can fetch.
+    # stdlib http on /tmp/dw-bootlog: build.log, xenv, access.log — whatever
+    # the lane knows, the token-holding operator can fetch.
     setsid nohup python3 -m http.server 8766 --bind 0.0.0.0 --directory "$BUILDLOG_DIR" \
-        >> "$BUILDLOG" 2>&1 &
+        >> "$BUILDLOG_DIR/access.log" 2>&1 &
 fi
 exec >> "$BUILDLOG" 2>&1
 log "orchestrator up (seat worker detaching)"

@@ -203,6 +203,9 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # delivers python3), and the python stack comes from plain archives —
     # the PPA may never touch a stage that can leave the box silent
     assert "http.server 8766" in life and "/tmp/dw-bootlog/build.log" in life
+    # the server's own access lines go to access.log, never back into the
+    # transcript they pollute (box #4: 90% of build.log was self-polling)
+    assert "access.log" in life and "--access-log" not in life  # 3.12 has no flag
     assert "python3 python3-pip python3-venv" in life
     assert "uv>=0.5" in life and 'sync \\' in life
     assert "--extra dev --extra claim" in life

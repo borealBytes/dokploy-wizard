@@ -16,6 +16,11 @@
 # Every stage ends exit 0: the box survives every failure and serves its
 # own transcript on :8766 (/tmp/dw-bootlog/build.log).
 set -u
+# the codespace filesystem splits uv's cache from the venv, so hardlinking
+# fails noisily on every sync (measured box #4 transcript: "Failed to
+# hardlink files; falling back to full copy") — copy mode is the honest
+# shape there and keeps the transcript about REAL problems
+export UV_LINK_MODE=copy
 log() { printf '[hypr-life] %s\n' "$*"; }
 mkdir -p /tmp/dw-bootlog
 chmod 777 /tmp/dw-bootlog 2>/dev/null || true
@@ -30,8 +35,10 @@ case "$VENV" in /*) VENV_ABS="$VENV";; *) VENV_ABS="$PWD/$VENV";; esac
 bind_evidence() {
     command -v python3 >/dev/null 2>&1 || return 0
     curl -s -o /dev/null --max-time 1 http://127.0.0.1:8766/ 2>/dev/null && return 0
+    # http.server prints access lines to STDERR, so both streams go to
+    # the access file (build.log stays about real events)
     setsid nohup python3 -m http.server 8766 --bind 0.0.0.0 --directory /tmp/dw-bootlog \
-        >> /tmp/dw-bootlog/build.log 2>&1 &
+        >> /tmp/dw-bootlog/access.log 2>&1 &
     log "evidence server bound (:8766 serves /tmp/dw-bootlog)"
 }
 bind_evidence  # if the image ever grows a python, the page is live NOW
