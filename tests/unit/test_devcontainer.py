@@ -193,8 +193,19 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     # seatd's seat is VT-bound — with no /dev/tty0 the client never becomes
     # active and EVERY device open answers EPERM from the daemon (measured)
     assert "LIBSEAT_BACKEND=noop" in boot and "sudo -n seatd" not in boot
-    # a compositor that never publishes a socket must fail LOUD
-    assert "never published a wayland socket" in boot
+    # a compositor that never publishes a socket is LOUD — and the lane
+    # DEGRADES, it does not die: the first confirmation box exit-1'd here,
+    # GitHub read the failed postStart as a provisioning failure, and the
+    # box was gone before its creation log could be read (12-18). The
+    # degraded daemon (no display env) still serves the installer, and the
+    # doors fall back to headless via browser_profile.has_display.
+    assert "never published a wayland socket" in boot and "DEGRADED" in boot
+    assert "exit 1" not in boot  # nothing in this script kills the lane
+    assert 'SEAT=0' in boot and 'if [ "$SEAT" = 1 ]' in boot
+    # kernel forensics come FIRST: the creation log is the only witness a
+    # deleted box leaves, so it must carry the module-tree truth at the top
+    assert 'log "kernel: $(uname -r)"' in boot and "modules tree" in boot
+    assert "modinfo -n vkms" in boot  # names the missing module, if missing
     # the output name is READ from the compositor (HEADLESS-1 vs VKMS-1 was
     # a TODO-MEASURE) AND passed as -o: wayvnc 0.7.2 parses a bare
     # positional as the BIND ADDRESS (measured getaddrinfo failure)

@@ -252,3 +252,26 @@ noVNC screenshot shows the strip and omnibox over the installer. App mode
 does: `--app=<installer url>` opens a chromeless window and the dwindle
 layout tiles it across the whole output (measured: noVNC screenshot is now
 pure page). The kiosk pin carries `--app=`, not `--kiosk`.
+
+## Obituary (2026-12-18) — the first confirmation box, and the degrade rule
+
+`hypr-confirm-1218` (basicLinux32gb, the hypr path at `6175c72`) answered
+404 at the installer port for its whole life and was GONE (~34 min, API 404)
+before its creation log could be read. The prime suspect is this lane's own
+fail-loud: boot.sh **exit 1** when Hyprland never published a socket → the
+postStart fails → GitHub treats the box as a failed provisioning and
+reaps it. The VM kernel is a different animal from any docker host (the
+local box's vkms rode a pre-loaded HOST module; a Codespaces VM loads its
+own), so seat-up is a hypothesis there, not a fact — and a hypothesis must
+never cost the box.
+
+**The degrade rule (same commit):** boot.sh now prints kernel forensics
+FIRST (`uname -r`, the `/lib/modules` trees, `modinfo -n vkms` on failure —
+the creation log is the only witness a deleted box leaves), and a dead
+compositor DEGRADES, never kills: `SEAT=0` skips wayvnc/websockify/kiosk,
+the installer daemon starts anyway carrying **no display env** (the doors
+fall back to headless via `browser_profile.has_display`, and the PIN gate,
+forms, and run lanes are unaffected), `/tmp/hypr-xenv` is written with an
+empty `WAYLAND_DISPLAY` (always safe to source), and the banner names the
+degraded state. `exit 1` is pinned out of the script. The seat is a
+niceety; the daemon must outlive it.

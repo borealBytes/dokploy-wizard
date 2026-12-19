@@ -39,8 +39,16 @@ case "$VENV" in /*) VENV_ABS="$VENV";; *) VENV_ABS="$REPO/$VENV";; esac
 # for aquamarine, so the software stack is deterministic on any host. If
 # vkms did not load, fall back to exposing every card (a real GPU box
 # should use its GPU).
-sudo -n modprobe vkms enable_overlay=1 2>/dev/null \
-    || log "WARNING: vkms modprobe failed (needs cap SYS_MODULE + /lib/modules) — Hyprland will crash on backend"
+# Kernel forensics FIRST (measured 12-18: the first Codespaces confirmation
+# box died with exactly this much ambiguity — the VM kernel may not carry
+# vkms at all, and these lines settle which wall we are at; log() lands in
+# the creation log).
+log "kernel: $(uname -r)"
+ls /lib/modules 2>/dev/null | sed 's/^/[hypr-boot] modules tree: /' \
+    || log "no /lib/modules (runArgs -v missing?)"
+if ! sudo -n modprobe vkms enable_overlay=1 2>/dev/null; then
+    log "WARNING: vkms modprobe failed (cap SYS_MODULE + /lib/modules); modinfo: $(modinfo -n vkms 2>&1 | head -1)"
+fi
 sudo -n mkdir -p /dev/dri
 VKMS_NODES=$(find /sys/devices -maxdepth 6 -path "*vkms/drm/card*" -name dev 2>/dev/null || true)
 if [ -n "$VKMS_NODES" ]; then
@@ -90,8 +98,14 @@ else
         Hyprland --config "$Hypr_conf" > /tmp/hypr-boot.log 2>&1 &
 fi
 
-# wait for the compositor's own socket — bounded here (a dead Hyprland must
-# fail LOUD into the creation log, not hang the lane forever)
+# wait for the compositor's own socket — bounded, LOUD, and NON-FATAL
+# (measured 12-18: the first confirmation box exit-1'd at this very wait,
+# GitHub read the postStart failure as a provisioning failure and DELETED a
+# box whose installer would otherwise have served — the seat is a nicety,
+# the daemon must outlive it). Degraded: installer serves, doors run
+# headless (browser_profile.has_display answers the call), noVNC waits for
+# a good boot.
+SEAT=1
 SOCK=""
 for _ in $(seq 1 60); do
     for cand in "$XDG_RUNTIME_DIR/wayland-1" "$XDG_RUNTIME_DIR/hypr/wayland-1"; do
@@ -100,10 +114,16 @@ for _ in $(seq 1 60); do
     sleep 1
 done
 if [ -z "$SOCK" ]; then
-    log "Hyprland never published a wayland socket — creation log follows:"
+    SEAT=0
+    log "DEGRADED: Hyprland never published a wayland socket — boot log follows:"
     tail -n 40 /tmp/hypr-boot.log || true
-    exit 1
+    CRASH=$(ls -t "${HOME:-/tmp}"/.cache/hyprland/hyprlandCrashReport*.txt 2>/dev/null | head -1 || true)
+    if [ -n "$CRASH" ]; then
+        log "crash report $CRASH:"
+        grep -E 'ERR|CRIT' "$CRASH" | head -12 || true
+    fi
 fi
+if [ "$SEAT" = 1 ]; then
 # wayvnc resolves its parent through the env, not the path we probed
 export WAYLAND_DISPLAY="$(basename "$SOCK")"
 log "compositor up on $WAYLAND_DISPLAY"
@@ -116,15 +136,6 @@ if [ -d "$XDG_RUNTIME_DIR/hypr" ]; then
     SIG="$(ls -t "$XDG_RUNTIME_DIR/hypr" | head -1)"
 fi
 [ -n "$SIG" ] && export HYPRLAND_INSTANCE_SIGNATURE="$SIG"
-# Seat handoff for later shells (postStart inherits nothing; the daemon's
-# children and any operator docker-exec source this file). X variables are
-# gone on purpose — the seat is Wayland-only and the browsers go native
-# ozone (Xwayland is lazy and untriggered; a config exec with single quotes
-# dies in Hyprland's own parser, both measured 12-18).
-umask 077
-printf 'export XDG_RUNTIME_DIR=%s WAYLAND_DISPLAY=%s HYPRLAND_INSTANCE_SIGNATURE=%s\n' \
-    "$XDG_RUNTIME_DIR" "$WAYLAND_DISPLAY" "${HYPRLAND_INSTANCE_SIGNATURE:-}" > /tmp/hypr-xenv
-umask 022
 # ground truth for the wayvnc output name (HEADLESS-1 vs VKMS-1 depends on
 # which backend owns the headless monitor — this line settles it per boot)
 command -v hyprctl >/dev/null 2>&1 && hyprctl monitors 2>&1 | sed 's/^/[hypr-boot] /' || true
@@ -143,19 +154,39 @@ setsid nohup wayvnc -r -o "$OUT" 127.0.0.1 5900 \
     > /tmp/hypr-wayvnc.log 2>&1 &
 setsid nohup websockify 6080 127.0.0.1:5900 --web=/usr/share/novnc \
     > /tmp/hypr-websockify.log 2>&1 &
+fi
 
-# the installer daemon, on the seat so the doors run visible (setsid or the
-# lifecycle runner's process-group kill eats it when postStart returns).
-# Wayland-only: no DISPLAY — the doors add --ozone-platform=wayland (ADR 0042).
-setsid nohup bash -c "cd '$REPO' && exec env \
-    WAYLAND_DISPLAY='$WAYLAND_DISPLAY' HYPRLAND_INSTANCE_SIGNATURE='${HYPRLAND_INSTANCE_SIGNATURE:-}' \
+# Seat handoff for later shells (postStart inherits nothing; the daemon's
+# children and any operator docker-exec source this file). X variables are
+# gone on purpose — the seat is Wayland-only and the browsers go native
+# ozone (Xwayland is lazy and untriggered; a config exec with single quotes
+# dies in Hyprland's own parser, both measured 12-18).
+umask 077
+printf 'export XDG_RUNTIME_DIR=%s WAYLAND_DISPLAY=%s HYPRLAND_INSTANCE_SIGNATURE=%s\n' \
+    "$XDG_RUNTIME_DIR" "${WAYLAND_DISPLAY:-}" "${HYPRLAND_INSTANCE_SIGNATURE:-}" > /tmp/hypr-xenv
+umask 022
+
+# (a degraded boot writes the same file with an empty WAYLAND_DISPLAY, so
+# sourcing it is always safe)
+# the installer daemon — ALWAYS starts (the degrade rule). On the seat the
+# doors run visible; with no seat the daemon carries no display env and the
+# doors fall back to headless (ADR 0041's ladder). setsid or the lifecycle
+# runner's process-group kill eats it when postStart returns.
+SEAT_ENV=""
+if [ "$SEAT" = 1 ]; then
+    SEAT_ENV="WAYLAND_DISPLAY='$WAYLAND_DISPLAY' HYPRLAND_INSTANCE_SIGNATURE='${HYPRLAND_INSTANCE_SIGNATURE:-}'"
+fi
+setsid nohup bash -c "cd '$REPO' && exec env $SEAT_ENV \
     '$VENV_ABS/bin/python' -m dokploy_wizard web --env-file .install.env --port 8765 --bind 0.0.0.0" \
     > /tmp/hypr-web.log 2>&1 &
 
 # kiosk: the unbounded waiter (ADR 0040 — a capped budget once painted a
-# frozen error wall), then the project's own chromium on the compositor
-setsid nohup bash -c "while ! curl -sf -o /dev/null http://127.0.0.1:8765/; do sleep 5; done; cd '$REPO' && exec '$VENV_ABS/bin/python' .devcontainer/hypr/desktop/kiosk.py" \
-    > /tmp/hypr-kiosk.log 2>&1 &
+# frozen error wall), then the project's own chromium on the compositor.
+# Seat-only: a windowed browser with no compositor is a crash loop.
+if [ "$SEAT" = 1 ]; then
+    setsid nohup bash -c "while ! curl -sf -o /dev/null http://127.0.0.1:8765/; do sleep 5; done; cd '$REPO' && exec '$VENV_ABS/bin/python' .devcontainer/hypr/desktop/kiosk.py" \
+        > /tmp/hypr-kiosk.log 2>&1 &
+fi
 
 # register hypruse for the box-side opencode (pip-tools of this repo already
 # ship uv; the binary lives in ~/.local/bin from postCreate)
@@ -196,6 +227,10 @@ for _ in 1 2 3 4 5 6; do
     [ "$code" != 000 ] && break
 done
 echo "installer probe: $code (kiosk waiter starts the browser whenever it binds)"
+if [ "$SEAT" = 0 ]; then
+    echo "DEGRADED: no compositor this boot — installer serves and doors run HEADLESS;"
+    echo "  noVNC/seat offline. Kernel/vkms forensics are at the top of this log."
+fi
 echo "installer: https://${CODESPACE_NAME}-8765.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/"
 echo "desktop:   https://${CODESPACE_NAME}-6080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}/ (noVNC on Hyprland, no password)"
 exit 0
