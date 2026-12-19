@@ -23,7 +23,12 @@ REPO = pathlib.Path(__file__).resolve().parents[3]
 PROFILE = pathlib.Path.home() / ".dokploy-wizard" / "kiosk-profile"
 URL = "http://127.0.0.1:8765/"
 ARGS = [
-    "--kiosk",
+    # measured 12-18 (noVNC screenshot): --kiosk does NOT strip the tab
+    # strip on the persistent-context window this build opens, but APP
+    # MODE does — the installer opens as a chromeless app window, and
+    # Hyprland's dwindle layout tiles it across the whole output anyway.
+    f"--app={URL}",
+    "--start-fullscreen",
     "--no-first-run",
     "--no-sandbox",
     "--disable-session-crashed-bubble",

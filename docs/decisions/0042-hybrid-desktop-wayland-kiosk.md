@@ -245,3 +245,10 @@ the page's own words, every fix was one line, and nothing wedged silently —
 boot log, lane log, and the noVNC screenshot of the door window on the
 Hyprland seat (rung 4 made visible by the same boot that runs the doors
 headlessly).
+
+**Kiosk chrome (same box, minutes later):** `--kiosk` does NOT strip the tab
+strip on the persistent-context window this Playwright build opens — the
+noVNC screenshot shows the strip and omnibox over the installer. App mode
+does: `--app=<installer url>` opens a chromeless window and the dwindle
+layout tiles it across the whole output (measured: noVNC screenshot is now
+pure page). The kiosk pin carries `--app=`, not `--kiosk`.

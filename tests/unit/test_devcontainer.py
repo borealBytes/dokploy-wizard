@@ -232,7 +232,9 @@ def test_the_hybrid_lane_boots_the_wayland_hybrid_desktop() -> None:
     kiosk = (ROOT / ".devcontainer" / "hypr" / "desktop" / "kiosk.py").read_text(
         encoding="utf-8"
     )
-    assert '"--kiosk"' in kiosk
+    # app mode, NOT --kiosk: measured on the seat (noVNC screenshot) that
+    # the flag leaves the tab strip on Playwright's persistent-context window
+    assert '--app=' in kiosk and '"--kiosk",' not in kiosk
     assert "launch_persistent_context" in kiosk  # the tick must survive restarts
     assert "kiosk-profile" in kiosk
 
