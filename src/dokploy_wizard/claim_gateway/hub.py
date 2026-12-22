@@ -9,7 +9,10 @@ nothing else (there is no directory and no way to list what is not registered).
 
 Stdlib only (http.server + urllib form parsing — deliberately not ``cgi``,
 removed in newer Pythons). Every dynamic string is HTML-escaped; submitted
-secret fields are never echoed back into any page or receipt line.
+secret fields are never echoed back into any page or receipt line. The
+ADR 0041 sign-in doors that once lived here were rolled back by ADR 0043;
+what remains is the paste lane, the OpenRouter OAuth hand-off, and the
+walkthroughs that tell a human exactly where each value is minted.
 """
 
 from __future__ import annotations
@@ -25,9 +28,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlencode
 
-from dokploy_wizard.claim_gateway.browser import BrowserLaneError
+from dokploy_wizard.claim_gateway.walkthroughs import WALKTHROUGH_DIR, WALKTHROUGHS
 
-Status = str  # "pending" | "running" | "done" | "failed"
+Status = str  # "pending" | "done" | "failed"
 
 
 @dataclass(frozen=True)
@@ -55,9 +58,9 @@ class FormField:
             typ = "text"
         hint = f"<small>{html.escape(self.help)}</small>" if self.help else ""
         prefill = (
-            f" value=\"{value}\" autocomplete=current-password"
+            f' value="{value}" autocomplete=current-password'
             if self.kind == "password"
-            else f" value=\"{value}\""
+            else f' value="{value}"'
         )
         return (
             "<label class=row>"
@@ -105,26 +108,8 @@ class PkceLane:
 
 
 @dataclass(frozen=True)
-class BrowserFlow:
-    """Headless sign-in door (ADR 0041).
-
-    The human's half: a login form (email/username, password, optional 2FA
-    code, optional pasted magic-link). Everything after is ``run``: it drives
-    the provider's REAL pages through the browser seam and returns the same
-    ClaimOutcome the paste lanes return, so write-back, receipts, and the
-    one-shot rule are unchanged. ``run`` gets a log callback for progress
-    lines ("installing chromium…", "signed in — reading your key…"), which
-    ride the gateway lane log like every other claim.
-    """
-
-    fields: tuple[FormField, ...]
-    run: Callable[[Mapping[str, str], Callable[[str], None]], ClaimOutcome]
-    button: str = "Log in — we fetch the rest"
-
-
-@dataclass(frozen=True)
 class ProviderFlow:
-    """One provider's browser half: fields to collect, then headless drive.
+    """One provider's claim half: fields to collect, then the handler.
 
     A flow with ``pkce`` gains the hub's sign-in lane: POSTing the form with
     ``lane=signin`` starts the OAuth round (the provider mints the key at its
@@ -133,9 +118,11 @@ class ProviderFlow:
     textarea. ``lane=verify`` (or no lane field at all) keeps the plain
     paste semantics, so programmatic callers never trip an OAuth round.
 
-    A flow with ``browser`` gains the ADR 0041 sign-in door: ``lane=browser``
-    starts the headless replay on a worker thread (status runs until the
-    outcome lands; the dialog rides a meta-refresh while it works).
+    Every flow's slug may carry a walkthrough (ADR 0043): the hub renders
+    ``walkthroughs.WALKTHROUGHS[slug]`` as a numbered "How to get these
+    values" section under the fields, with step pictures served from the
+    hub's own ``/assets/`` lane (so the same relative paths work on the
+    published tunnel and the installer mount).
     """
 
     slug: str
@@ -144,7 +131,6 @@ class ProviderFlow:
     fields: tuple[FormField, ...]
     handler: Callable[[Mapping[str, str]], ClaimOutcome]
     pkce: PkceLane | None = None
-    browser: BrowserFlow | None = None
 
 
 _PAGE_CSS = (
@@ -157,6 +143,10 @@ _PAGE_CSS = (
     ".done{background:#d8f5dd}.failed{background:#fde0e0}.btn{background:#1a1a1a;color:#fff;"
     "border:0;border-radius:.4rem;padding:.5rem 1.1rem;cursor:pointer}"
     "small{display:block;color:#666}ol{padding-left:1.2rem}"
+    "fieldset.wt{border:1px solid #ddd;border-radius:.5rem;margin:.8rem 0;padding:.6rem 1rem}"
+    "fieldset.wt legend{font-size:.85rem;color:#444;padding:0 .35rem}"
+    "fieldset.wt img{display:block;max-width:100%;border:1px solid #ddd;"
+    "border-radius:.4rem;margin:.4rem 0}"
 )
 
 
@@ -174,8 +164,8 @@ def _index_page(flows: tuple[ProviderFlow, ...], statuses: Mapping[str, str]) ->
         status = statuses.get(flow.slug, "pending")
         cls = {"done": "done", "failed": "failed"}.get(status, "")
         cards.append(
-            "<div class=card><a href=\"./{slug}/\"><b>{title}</b></a>"
-            " <span class=\"badge {cls}\">{status}</span>"
+            '<div class=card><a href="./{slug}/"><b>{title}</b></a>'
+            ' <span class="badge {cls}">{status}</span>'
             "<p>{blurb}</p></div>".format(
                 slug=html.escape(flow.slug, quote=True),
                 title=html.escape(flow.title),
@@ -186,10 +176,40 @@ def _index_page(flows: tuple[ProviderFlow, ...], statuses: Mapping[str, str]) ->
         )
     return _page(
         "dokploy-wizard claim gateway",
-        "<p>Sign-in lanes available over this PIN-gated tunnel:</p>"
+        "<p>Claim lanes available over this PIN-gated tunnel:</p>"
         + "".join(cards)
-        + "<p><small>The wizard is listening on the other end; each lane finishes"
-        " headlessly once you submit.</small></p>",
+        + "<p><small>The wizard is listening on the other end; every key is proven"
+        " at the provider's own API before a single config line is written.</small></p>",
+    )
+
+
+def _walkthrough_html(flow: ProviderFlow) -> str:
+    """The ADR 0043 guidance section: numbered steps, the provider URL as a
+    real anchor, and the (optional) redacted picture served from /assets/.
+    Relative asset paths keep working on the published tunnel and on the
+    installer's /gateway/ mount alike, because the form's own URL is the
+    directory that resolves them."""
+    w = WALKTHROUGHS.get(flow.slug)
+    if w is None:
+        return ""
+    items: list[str] = []
+    for step in w.steps:
+        text = html.escape(step.text)
+        if step.url:
+            label = html.escape(step.link_label or step.url)
+            link = (
+                f'<a href="{html.escape(step.url, quote=True)}"'
+                f" target=_blank rel=noopener>{label}</a>"
+            )
+            text = text.replace("LINK", f" {link} ", 1) if "LINK" in step.text else f"{text} {link}"
+        img = ""
+        if step.image:
+            src = html.escape(f"assets/{flow.slug}/{step.image}", quote=True)
+            img = f'<img src="{src}" alt="" loading="lazy">'
+        items.append(f"<li>{text}{img}</li>")
+    return (
+        f"<fieldset class=wt><legend>{html.escape(w.title)}</legend>"
+        f"<p>{html.escape(w.intro)}</p><ol>" + "".join(items) + "</ol></fieldset>"
     )
 
 
@@ -197,64 +217,32 @@ def _form_page(flow: ProviderFlow, error: str = "") -> bytes:
     banner = f"<p class=card>⚠️ {html.escape(error)}</p>" if error else ""
     rows = "".join(f.render() for f in flow.fields)
     # one explicit door per capability the flow declares; a lone Continue
-    # remains for flows with neither (programmatic lanes included). Attribute
-    # values stay unquoted — they are the three fixed lane words, never data.
-    buttons: list[tuple[str, str]] = []
+    # remains for flows without an OAuth lane (programmatic lanes included).
+    # Attribute values stay unquoted — they are the two fixed lane words,
+    # never data.
     if flow.pkce is not None:
         name = html.escape(flow.pkce.provider_label or flow.title)
-        buttons.append(("signin", f"Sign in to {name}"))
-        buttons.append(("verify", "Verify a pasted key"))
-    if flow.browser is not None:
-        buttons.append(("browser", html.escape(flow.browser.button)))
-        if flow.pkce is None:
-            # the paste door must stay clickable: a browser-only flow would
-            # otherwise leave the manual fields with no button to run them
-            # (the pre-door Continue silently WAS the handler — 12-18 pin)
-            buttons.append(("manual", "Verify the pasted values"))
-    if buttons:
         submit = (
             "<p>"
-            + " ".join(
-                f"<button class=btn type=submit name=lane value={value}>{label}</button>"
-                for value, label in buttons
-            )
-            + "</p>"
+            f"<button class=btn type=submit name=lane value=signin>Sign in to {name}</button> "
+            "<button class=btn type=submit name=lane value=verify>Verify a pasted key</button>"
+            "</p>"
         )
     else:
         submit = "<p><button class=btn type=submit>Continue</button></p>"
-    browser_rows = ""
-    if flow.browser is not None:
-        browser_rows = (
-            "<hr><p><b>Log in, and the wizard fetches the rest.</b> Your password goes"
-            " only into the provider's own page; a 2FA code (or the link from their"
-            " login email) has an optional field below. Nothing is read except the"
-            " credential this form is about.</p>"
-            + "".join(f.render() for f in flow.browser.fields)
-        )
     return _page(
         flow.title,
         f"<p>{html.escape(flow.blurb)}</p>{banner}"
-        f"<form method=post action=./>{rows}{browser_rows}{submit}</form>"
+        f"<form method=post action=./>{rows}{_walkthrough_html(flow)}{submit}</form>"
         "<p><small>Over TLS to the Cloudflare edge and an encrypted tunnel to the"
         " wizard; the PIN gate already proved who you are.</small></p>",
-    )
-
-
-def _inflight_page(flow: ProviderFlow) -> bytes:
-    # the dialog iframe rides this refresh until the worker thread records
-    return (
-        "<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=3>"
-        f"<title>{html.escape(flow.title)}</title><style>{_PAGE_CSS}</style>"
-        f"<h1>{html.escape(flow.title)}</h1>"
-        "<p>⏳ The sign-in lane is working — this page reloads itself. Progress:"
-        " the installer's claim lane prints every step.</p>".encode()
     )
 
 
 def _done_page(flow: ProviderFlow, outcome: ClaimOutcome) -> bytes:
     lines = "".join(f"<li>{html.escape(line)}</li>" for line in outcome.receipts)
     again = (
-        "<p><a href=\"./restart\">Use this lane again</a> — e.g. to mint the second "
+        '<p><a href="./restart">Use this lane again</a> — e.g. to mint the second '
         "(CLI) key. The first key stays written wherever it landed.</p>"
         if flow.pkce is not None
         else ""
@@ -297,8 +285,11 @@ def mount_from_headers(headers: Any, *, suffix: str = "") -> str:
     if not host:
         return ""
     proto = (
-        headers.get("x-forwarded-proto") or headers.get("X-Forwarded-Proto") or ""
-    ).split(",", 1)[0].strip().lower()
+        (headers.get("x-forwarded-proto") or headers.get("X-Forwarded-Proto") or "")
+        .split(",", 1)[0]
+        .strip()
+        .lower()
+    )
     if proto not in ("http", "https"):
         loopback = {"127.0.0.1", "localhost", "::1", "[::1]"}
         proto = "http" if host.split(":")[0] in loopback else "https"
@@ -318,13 +309,11 @@ class ClaimHub:
         flows: tuple[ProviderFlow, ...],
         *,
         on_outcome: Callable[[str, ClaimOutcome], None] | None = None,
-        on_progress: Callable[[str, str], None] | None = None,
     ) -> None:
         if not flows:
             raise ValueError("claim hub needs at least one provider flow")
         self.flows = {flow.slug: flow for flow in flows}
         self._on_outcome = on_outcome
-        self._on_progress = on_progress
         self._events = {slug: threading.Event() for slug in self.flows}
         self._lock = threading.Lock()
         self._statuses: dict[str, str] = {slug: "pending" for slug in self.flows}
@@ -423,6 +412,8 @@ class ClaimHub:
         path = path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             return 200, _index_page(tuple(self.flows.values()), self.statuses())
+        if path.startswith("/assets/"):
+            return self._asset(path)
         slug, _, rest = path.lstrip("/").partition("/")
         flow = self.flows.get(slug)
         if flow is None:
@@ -447,11 +438,9 @@ class ClaimHub:
             lane = (values.get("lane") or "").strip()
             # a pressed door always wins; a raw POST without a lane field keeps
             # the old paste semantics, so programmatic callers cannot trip an
-            # OAuth round or a browser lane by accident
+            # OAuth round by accident
             if lane == "signin" and flow.pkce is not None:
                 return self._pkce_start(flow, values, mount)
-            if lane == "browser" and flow.browser is not None:
-                return self._browser_start(flow, values)
             try:
                 outcome = flow.handler(values)
             except Exception as exc:  # noqa: BLE001 - the request thread must answer
@@ -466,50 +455,9 @@ class ClaimHub:
             done = self._outcomes.get(slug)
         if status == "done" and done is not None:
             return 200, _done_page(flow, done)
-        if status == "running":
-            return 200, _inflight_page(flow)
         if status == "failed":
             return 200, _form_page(flow, error or "the last attempt was refused")
         return 200, _form_page(flow)
-
-    # -- browser door (ADR 0041) ----------------------------------------------------
-
-    def _browser_start(self, flow: ProviderFlow, values: Mapping[str, str]) -> tuple[int, bytes]:
-        """Claim the slug, then drive the door on a worker thread.
-
-        The claim is under the hub lock, so a double-click answers the
-        in-flight page instead of opening a second Chromium. The thread owns
-        exactly one outcome: whatever it returns (or raises) is the record,
-        and the GET refresh picks it up.
-        """
-        browser = flow.browser
-        assert browser is not None
-        with self._lock:
-            if self._statuses[flow.slug] == "running":
-                return 200, _inflight_page(flow)
-            self._statuses[flow.slug] = "running"
-            self._errors.pop(flow.slug, None)
-
-        def worker() -> None:
-            try:
-                outcome = browser.run(values, lambda line: self._progress(flow.slug, line))
-            except Exception as exc:  # noqa: BLE001 - the request thread must answer
-                outcome = ClaimOutcome(
-                    ok=False,
-                    error=str(exc) if isinstance(exc, BrowserLaneError)
-                    else f"{type(exc).__name__}: {exc}",
-                )
-            self._record(flow.slug, outcome)
-
-        threading.Thread(
-            target=worker, name=f"dokploy-wizard-door-{flow.slug}", daemon=True
-        ).start()
-        return 200, _inflight_page(flow)
-
-    def _progress(self, slug: str, line: str) -> None:
-        """One door-progress line; the mount owner decides where it goes."""
-        if self._on_progress is not None:
-            self._on_progress(slug, line)
 
     # -- PKCE lane (ADR 0038 OpenRouter addendum) ------------------------------------
 
@@ -519,9 +467,11 @@ class ClaimHub:
         pkce = flow.pkce
         assert pkce is not None
         verifier = secrets.token_urlsafe(32)
-        challenge = base64.urlsafe_b64encode(
-            hashlib.sha256(verifier.encode()).digest()
-        ).rstrip(b"=").decode()
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .rstrip(b"=")
+            .decode()
+        )
         state = secrets.token_urlsafe(16)
         label = (values.get(pkce.label_field) or "").strip() or pkce.label_default
         wants_cli = bool((values.get(pkce.cli_field) or "").strip())
@@ -571,16 +521,53 @@ class ClaimHub:
         self._record(flow.slug, outcome)
         return 200, _done_page(flow, outcome)
 
+    def _asset(self, path: str) -> tuple[int, bytes]:
+        """GET /assets/<slug>/<file.png> — walkthrough pictures only.
+
+        The surface is deliberately tiny: the slug must be a registered flow
+        with a walkthrough, the name must be a bare .png, and the file must
+        resolve UNDER the package's walkthrough/<slug>/ directory (the
+        traversal guard is a resolve-and-compare, not a regex trust). PNG is
+        the only media type because the studio emits PNG; adding another
+        means adding the type HERE, not trusting a suffix blob.
+        """
+        import re as _re
+
+        rel = path.removeprefix("/assets/")
+        slug, _, name = rel.partition("/")
+        if (
+            slug not in WALKTHROUGHS
+            or slug not in self.flows
+            or not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.png", name)
+        ):
+            return 404, _page("Not found", "<p>No such asset.</p>")
+        root = (WALKTHROUGH_DIR / slug).resolve()
+        target = (root / name).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            return 404, _page("Not found", "<p>No such asset.</p>")
+        return 200, target.read_bytes()
+
     def _route(self, request: BaseHTTPRequestHandler, body: str | None) -> None:
         code, payload = self.handle(
             request.command, request.path, body, mount=mount_from_headers(request.headers)
         )
-        self._send(request, code, payload)
+        kind = (
+            "image/png"
+            if request.path.split("?", 1)[0].startswith("/assets/")
+            else ("text/html; charset=utf-8")
+        )
+        self._send(request, code, payload, content_type=kind)
 
     @staticmethod
-    def _send(request: BaseHTTPRequestHandler, code: int, payload: bytes) -> None:
+    def _send(
+        request: BaseHTTPRequestHandler,
+        code: int,
+        payload: bytes,
+        *,
+        content_type: str = "text/html; charset=utf-8",
+    ) -> None:
         request.send_response(code)
-        request.send_header("Content-Type", "text/html; charset=utf-8")
+        request.send_header("Content-Type", content_type)
         request.send_header("Content-Length", str(len(payload)))
         request.send_header("Cache-Control", "no-store")
         request.end_headers()

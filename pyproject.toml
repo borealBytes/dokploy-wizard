@@ -51,7 +51,12 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-dokploy_wizard = ["litellm/*.json"]
+dokploy_wizard = [
+    "litellm/*.json",
+    # ADR 0043 walkthrough pictures (redacted captures, PNG only — the hub's
+    # /assets/ lane serves exactly this type).
+    "claim_gateway/walkthrough/**/*.png",
+]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

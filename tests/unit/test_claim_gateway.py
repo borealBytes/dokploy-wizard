@@ -8,33 +8,24 @@ from __future__ import annotations
 
 import html
 import json
-import os
 import re
 import shutil
-import subprocess
-import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from dokploy_wizard.claim_gateway import browser as browser_module
 from dokploy_wizard.claim_gateway import cfpin
-from dokploy_wizard.claim_gateway.browser import (
-    BrowserLaneError,
-    _driver_error,
-    _wants_deps,
-)
 from dokploy_wizard.claim_gateway.cfpin import CfPinError
 from dokploy_wizard.claim_gateway.contabo import API_ACCESS_URL, make_contabo_flow
 from dokploy_wizard.claim_gateway.hub import (
-    BrowserFlow,
     ClaimHub,
     ClaimOutcome,
     FormField,
@@ -64,6 +55,7 @@ from dokploy_wizard.claim_gateway.vendored import (
     script_path,
     verify_vendor_manifest,
 )
+from dokploy_wizard.claim_gateway.walkthroughs import WALKTHROUGHS
 from dokploy_wizard.operator_keys import OPERATOR_ONLY_ENV_KEYS
 
 PASSWORD = "dw-contabo-api-password"
@@ -249,11 +241,15 @@ class _HubClient:
         self.base = f"http://127.0.0.1:{port}"
 
     def get(self, path: str) -> tuple[int, str]:
+        code, raw = self.get_raw(path)
+        return code, raw.decode()
+
+    def get_raw(self, path: str) -> tuple[int, bytes]:
         try:
             with urllib.request.urlopen(self.base + path, timeout=5) as response:
-                return response.status, response.read().decode()
+                return response.status, response.read()
         except urllib.error.HTTPError as error:
-            return error.code, error.read().decode()
+            return error.code, error.read()
 
     def post(self, path: str, form: dict[str, str]) -> tuple[int, str]:
         body = urllib.parse.urlencode(form).encode()
@@ -985,559 +981,148 @@ def test_openrouter_signin_form_carries_the_cli_checkbox_and_label_field() -> No
     assert b"name=label" in body  # key_label prefill source
 
 
-# ---------------------------------------------- ADR 0041 sign-in doors
+# ------------------------------------------- ADR 0043 walkthrough guidance
 
 
-class _FakeBrowser:
-    """ReplayBrowserApi double: a queue of page texts, fill/click recorders."""
-
-    def __init__(
-        self,
-        *,
-        session: bool = False,
-        texts: "list[str] | None" = None,
-        fill_raises: bool = False,
-    ) -> None:
-        self.session = session
-        self.texts = texts or [""]
-        self.fill_raises = fill_raises
-        self.gone: list[str] = []
-        self.filled: list[tuple[str, str]] = []
-        self.clicked: list[str] = []
-        self.logins: list[tuple[str, str, str]] = []
-        self.closed = False
-        self._reads = 0
-
-    def logged_in(self) -> bool:
-        return self.session
-
-    def login(self, user: str, password: str, code: str = "") -> None:
-        self.logins.append((user, password, code))
-        self.session = True
-
-    def goto(self, url: str) -> None:
-        self.gone.append(url)
-
-    def page_text(self) -> str:
-        index = min(self._reads, len(self.texts) - 1)
-        self._reads += 1
-        return self.texts[index]
-
-    def click(self, selector: str, timeout_ms: int | None = None) -> None:
-        self.clicked.append(selector)
-
-    def fill(self, selector: str, value: str) -> None:
-        if self.fill_raises:
-            raise RuntimeError("no such input")
-        self.filled.append((selector, value))
-
-    def fetch_json(self, method, url, body=None):  # type: ignore[no-untyped-def]
-        return 200, {}
-
-    def describe_page(self) -> str:
-        return "(fake page: headings=API Access, buttons=Save)"
-
-    def close(self) -> None:
-        self.closed = True
+def test_every_claim_lane_ships_a_walkthrough() -> None:
+    """One guidance source, zero orphans: every overlay provider has exactly
+    one walkthrough, and no walkthrough exists for a lane we no longer run."""
+    assert set(WALKTHROUGHS) == set(OVERLAY_PROVIDERS)
+    for slug, walkthrough in WALKTHROUGHS.items():
+        assert walkthrough.title, slug
+        assert len(walkthrough.steps) >= 3, slug
+        for step in walkthrough.steps:
+            assert step.text.strip(), slug
+            # a step that carries a link either spells LINK in the sentence
+            # or lets the renderer trail the URL — never a silent dead page
+            if step.url:
+                assert step.url.startswith("https://"), slug
 
 
-CONTABO_CARD = (
-    "API Access\n"
-    "Client ID: 6ba7b810-9dad-11d1-80b4-00c04fd430c8\n"
-    "Client secret: abc0123456789def0123456789ABCDEF\n"
-    "API User: ops@example.invalid\n"
-)
+def test_walkthrough_text_numbers_steps_and_spells_urls() -> None:
+    # A terminal cannot render an anchor, so as_text must inline every URL
+    # (the LINK sentinel replaced, not left dangling) and number the steps.
+    for walkthrough in WALKTHROUGHS.values():
+        lines = walkthrough.as_text()
+        assert lines[0] == walkthrough.title
+        steps = lines[2:]
+        assert steps[0].startswith("1. ")
+        assert steps[-1].startswith(f"{len(walkthrough.steps)}. ")
+        for step, line in zip(walkthrough.steps, steps):
+            assert "LINK" not in line
+            if step.url:
+                assert step.url in line
 
 
-def _contabo_door(
-    browser: _FakeBrowser,
-    panel: FakePanel,
-    values: dict[str, str],
-    env: dict[str, str] | None = None,
-    logs: "list[str] | None" = None,
-) -> ClaimOutcome:
-    flow = make_contabo_flow(
-        env or ENV_VALUES, panel=panel, browser_factory=lambda _log: browser
-    )
-    assert flow.browser is not None
-    return _run_door(flow, values, logs)
+def test_walkthrough_copy_is_beginner_grade() -> None:
+    """The audience barely knows what an API key is: every guide must open by
+    explaining the thing being pasted, and the shared opener is what does
+    that on all four lanes."""
+    for slug, walkthrough in WALKTHROUGHS.items():
+        assert "API key" in walkthrough.intro, slug
+        assert "password" in walkthrough.intro.lower(), slug
+    # the Contabo two-password trap is the single most common failure; the
+    # copy must name it in BOTH the steps and the intro
+    contabo = WALKTHROUGHS["contabo"]
+    body = contabo.intro + " ".join(step.text for step in contabo.steps)
+    assert "TWO passwords" in body
 
 
-def _run_door(
-    flow: ProviderFlow, values: dict[str, str], logs: "list[str] | None"
-) -> ClaimOutcome:
-    """Run the door the way the hub worker does: a named refusal lands as a
-    failed outcome, never a trace."""
-    assert flow.browser is not None
-    sink = logs if logs is not None else []
+def test_hub_form_carries_the_walkthrough_with_real_anchors() -> None:
+    flow = make_contabo_flow(ENV_VALUES, panel=FakePanel())
+    server = ClaimHub((_flow([], ), flow))
+    port = server.start()
     try:
-        return flow.browser.run(values, sink.append)
-    except BrowserLaneError as exc:
-        return ClaimOutcome(ok=False, error=str(exc))
-
-
-def test_door_requires_a_login_or_a_session_or_a_link() -> None:
-    browser = _FakeBrowser()  # no session, no credentials
-    outcome = _contabo_door(browser, FakePanel(), {})
-    assert not outcome.ok and "fill the login" in outcome.error
-    assert browser.closed  # the refusal path still packs the browser away
-
-
-def test_contabo_door_reads_the_card_and_writes_the_quartet() -> None:
-    browser = _FakeBrowser(texts=[CONTABO_CARD])
-    panel = FakePanel()
-    logs: list[str] = []
-    outcome = _contabo_door(
-        browser,
-        panel,
-        {"login_user": "ops@example.invalid", "login_password": "panel-pw"},
-        logs=logs,
-    )
-    assert outcome.ok, outcome.error
-    assert browser.logins == [("ops@example.invalid", "panel-pw", "")]
-    assert browser.gone[-1] == API_ACCESS_URL
-    # the password FORM on the card got a fresh wizard-minted API password
-    assert len(browser.filled) == 2 and all(
-        value.startswith("dw-") for _, value in browser.filled
-    )
-    client_id, secret, user, password = panel.token_calls[0]
-    assert client_id == "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
-    assert secret == "abc0123456789def0123456789ABCDEF"
-    assert user == "ops@example.invalid" and password.startswith("dw-")
-    assert outcome.env_updates == {
-        "CONTABO_API_CLIENT_ID": client_id,
-        "CONTABO_API_CLIENT_SECRET": secret,
-        "CONTABO_API_USERNAME": user,
-        "CONTABO_API_PASSWORD": password,
-    }
-    assert "FRESH API password" in str(outcome.receipts)  # the durable record says so
-    assert any("fresh API password" in line for line in logs)  # and the lane saw it live
-    # receipts are shapes, never the panel password
-    assert "panel-pw" not in str(outcome.receipts)
-
-
-def test_contabo_door_keeps_the_saved_password_when_the_form_is_absent() -> None:
-    browser = _FakeBrowser(texts=[CONTABO_CARD], fill_raises=True)
-    panel = FakePanel()
-    outcome = _contabo_door(
-        browser,
-        panel,
-        {"login_user": "ops@example.invalid", "login_password": "x"},
-        env=ENV_VALUES,
-    )
-    assert outcome.ok, outcome.error
-    assert panel.token_calls[0][3] == PASSWORD  # the env file's current one
-    assert outcome.env_updates["CONTABO_API_PASSWORD"] == PASSWORD
-
-
-def test_contabo_door_refuses_loudly_when_the_token_endpoint_disagrees() -> None:
-    browser = _FakeBrowser(texts=[CONTABO_CARD])
-    outcome = _contabo_door(
-        browser,
-        FakePanel(fail_token="invalid_client"),
-        {"login_user": "ops@example.invalid", "login_password": "x"},
-        env=ENV_VALUES,
-    )
-    assert not outcome.ok
-    assert "invalid_client" in outcome.error and "token endpoint" in outcome.error
-
-
-def test_contabo_door_names_the_card_when_it_yields_no_pair() -> None:
-    browser = _FakeBrowser(texts=["Nothing here yet."])
-    outcome = _contabo_door(
-        browser,
-        FakePanel(),
-        {"login_user": "ops@example.invalid", "login_password": "x"},
-        env=ENV_VALUES,
-    )
-    assert not outcome.ok
-    assert "did not give up its client pair" in outcome.error
-    assert "headings=API Access" in outcome.error  # the page's own words ride along
-
-
-def _door_flow(run: Any) -> ProviderFlow:
-    return ProviderFlow(
-        slug="door",
-        title="Door lane",
-        blurb="b",
-        fields=(),
-        handler=lambda values: ClaimOutcome(ok=False, error="paste lane refused"),
-        browser=BrowserFlow(
-            fields=(FormField("login_user", "Login", "email"),),
-            run=run,
-            button="Log in to Door",
-        ),
-    )
-
-
-def test_hub_door_runs_on_a_worker_thread_and_streams_progress() -> None:
-    release = threading.Event()
-    done = threading.Event()
-
-    def slow_run(values: Mapping[str, str], log: Any) -> ClaimOutcome:
-        log("opening the keys page")
-        assert release.wait(5)
-        return ClaimOutcome(ok=True, receipts=("landed",), env_updates={"K": "V"})
-
-    progress: list[tuple[str, str]] = []
-    hub = ClaimHub(
-        (_door_flow(slow_run),),
-        on_progress=lambda slug, line: progress.append((slug, line)),
-    )
-    status, body = hub.handle("POST", "/door/", "lane=browser", mount="https://x.invalid")
-    assert status == 200 and b"http-equiv=refresh" in body
-    assert hub.statuses()["door"] == "running"
-    # a second click while the door works answers the SAME inflight page —
-    # no second Chromium, no double claim
-    assert b"http-equiv=refresh" in hub.handle("POST", "/door/", "lane=browser")[1]
-    release.set()
-    assert hub.wait("door", timeout=5)
-    assert ("door", "opening the keys page") in progress
-    assert hub.statuses()["door"] == "done"
-    assert b"landed" in hub.handle("GET", "/door/", None)[1]
-    del done
-
-
-def test_hub_door_failure_is_a_named_banner_not_a_trace() -> None:
-    def wall(values: Mapping[str, str], log: Any) -> ClaimOutcome:
-        raise BrowserLaneError("Google bot-gated the replay")
-
-    hub = ClaimHub((_door_flow(wall),))
-    hub.handle("POST", "/door/", "lane=browser")
-
-    def settled() -> bool:
-        return hub.statuses()["door"] != "running"
-
-    deadline = time.time() + 5
-    while time.time() < deadline and not settled():
-        time.sleep(0.02)
-    assert settled()
-    assert hub.statuses()["door"] == "failed"
-    _, body = hub.handle("GET", "/door/", None)
-    assert b"Google bot-gated the replay" in body
-
-
-def test_hub_form_shows_the_door_button_and_its_fields() -> None:
-    hub = ClaimHub((_door_flow(lambda v, log: ClaimOutcome(ok=True)),))
-    _, body = hub.handle("GET", "/door/", None)
-    assert b"name=lane value=browser" in body
-    assert b"name=login_user" in body  # the door's own small login form
-    assert b"Log in, and the wizard fetches the rest" in body
-    # the live-page catch: a browser-only flow must STILL carry its manual
-    # door as a clickable button — the fields above the <hr> had none
-    assert b"name=lane value=manual" in body
-
-
-def test_hub_manual_button_reaches_the_paste_handler() -> None:
-    hub = ClaimHub((_door_flow(lambda v, log: ClaimOutcome(ok=True)),))
-    _, body = hub.handle("POST", "/door/", "lane=manual&login_user=u@example.invalid")
-    # the stub handler answers its own refusal — proof the manual button IS
-    # the paste door (any lane the router doesn't claim reaches the handler)
-    assert b"paste lane refused" in body
-    assert hub.statuses()["door"] == "failed"
-
-
-def test_nvidia_door_harvests_past_masked_rows_past_the_create_button() -> None:
-    http = _http(200, {"object": "list", "data": []})
-    browser = _FakeBrowser(
-        session=True,
-        texts=[
-            "API Keys\nnvapi-abcDEF...XYZ123 (yesterday)\n",  # masked: cannot match
-            "New API Key Generated\nnvapi-REALkeyabcdefghijklmnopqrstuvwxyz01\n",
-        ],
-    )
-    flow = make_nvidia_flow({}, http=http, browser_factory=lambda _log: browser)
-    outcome = _run_door(flow, {"login_user": "me@example.invalid", "login_password": "p"}, [])
-    assert outcome.ok, outcome.error
-    assert outcome.env_updates["LITELLM_NVIDIA_API_KEY"] == (
-        "nvapi-REALkeyabcdefghijklmnopqrstuvwxyz01"
-    )
-    assert any("Add Key" in sel or "Generate" in sel for sel in browser.clicked)
-    # the harvested key rode the SAME verification the paste lane uses
-    assert http.seen and http.seen[0][1]["authorization"] == (
-        "Bearer nvapi-REALkeyabcdefghijklmnopqrstuvwxyz01"
-    )
-
-
-def test_opencode_door_names_the_page_when_it_yields_no_key() -> None:
-    http = _http(200, {"object": "list", "data": []})
-    browser = _FakeBrowser(session=True, texts=["Settings\nno keys listed\n"])
-    flow = make_opencode_flow({}, http=http, browser_factory=lambda _log: browser)
-    outcome = _run_door(flow, {"login_user": "u@example.invalid", "login_password": "p"}, [])
-    assert not outcome.ok
-    assert "gave up no key" in outcome.error
-    assert "headings=API Access" in outcome.error  # describe_page rode along
-
-
-def test_the_driver_dump_is_trimmed_to_the_line_that_names_the_cause() -> None:
-    # measured 12-18 first drive: a 4 kB argv dump hid the one-lib verdict
-    dump = (
-        "TargetClosedError: BrowserType.launch_persistent_context: ... closed\n"
-        "Browser logs:\n<launching> /home/vscode/.cache/.../chrome-headless-shell ...\n"
-        "  - [pid=536][err] .../chrome-headless-shell: error while loading shared "
-        "libraries: libatk-1.0.so.0: cannot open shared object file: No such file "
-        "or directory\n  - [pid=536] <kill>\n"
-    )
-    err = RuntimeError(dump)
-    assert _wants_deps(err)
-    message = _driver_error(err)
-    assert "libatk-1.0.so.0" in message
-    assert "<launching>" not in message and len(message) < 320
-
-
-def test_the_deps_install_asks_for_sudo_off_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
-
-    class _P:
-        returncode, stdout, stderr = 0, "", ""
-
-    def fake_run(cmd: "list[str]", **kwargs: object) -> _P:
-        seen["cmd"] = cmd
-        seen["timeout"] = kwargs["timeout"]
-        return _P()
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    monkeypatch.setattr(os, "geteuid", lambda: 1000)
-    logs: list[str] = []
-    browser_module._install_deps(logs.append)
-    assert seen["cmd"][:2] == ["sudo", "-n"]
-    assert seen["cmd"][2:] == [
-        sys.executable, "-m", "playwright", "install-deps", "chromium"
-    ]
-
-
-def test_the_botcheck_vocabulary_is_the_measured_one() -> None:
-    # pinned from the 12-18 second drive at my.contabo.com: title "Just a
-    # moment...", heading "Security check" — the wait extends on these words
-    assert "just a moment" in browser_module._BOTCHECK_MARKERS
-    assert "security check" in browser_module._BOTCHECK_MARKERS
-
-
-def test_measured_oauth_and_two_step_origins_are_pinned() -> None:
-    # drive-4 DOM probes (12-18): OpenCode's email door rides Google OAuth
-    # (accounts.google.com identifier page), and NVIDIA's Sign In button
-    # lands on ngc.nvidia.com (not org.) — both origins must be allowed or
-    # the doors refuse as off-limits mid-flow; both password pages arrive
-    # one submit later, so the submit selectors carry the real buttons.
-    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT, OPENCODE_SCRIPT
-
-    assert "https://accounts.google.com" in OPENCODE_SCRIPT.origins
-    assert "https://opencode.ai" in OPENCODE_SCRIPT.origins
-    assert "https://ngc.nvidia.com" in NVIDIA_SCRIPT.origins
-    assert "Continue" in NVIDIA_SCRIPT.submit_selector
-    assert "Next" in OPENCODE_SCRIPT.submit_selector  # Google's identifier button
-
-
-def test_consent_walls_are_DISMISS_not_advance() -> None:
-    """Drive-5 lesson: click_any returns on the FIRST match, so a OneTrust
-    button at the head of advance_selectors ate the one advance click every
-    time the banner was up — the Sign In press never happened. Consent
-    dismissal is a per-iteration action (dismiss_selectors); the advance
-    list is navigation only."""
-    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT, OPENCODE_SCRIPT
-
-    for script in (NVIDIA_SCRIPT, OPENCODE_SCRIPT):
-        assert any("onetrust" in s for s in script.dismiss_selectors)
-        assert all("onetrust" not in s and "Accept" not in s for s in script.advance_selectors)
-    assert NVIDIA_SCRIPT.user_selector and NVIDIA_SCRIPT.advance_selectors
-    assert OPENCODE_SCRIPT.advance_selectors
-
-
-def test_the_driver_is_frame_aware_because_nvidia_step2_is_an_iframe() -> None:
-    """Playwright page ops do not cross frames; NVIDIA's password step lives
-    on login.nvgs.nvidia.com INSIDE an iframe. The lane's one selector
-    resolver must therefore poll page + every child frame (and the origin
-    list must name the SSO host)."""
-    from dokploy_wizard.claim_gateway import browser as brw
-    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT
-
-    assert hasattr(brw.ReplayBrowser, "_first_match")
-    assert any("login.nvgs.nvidia.com" in o for o in NVIDIA_SCRIPT.origins)
-
-
-def test_nvidia_submit_shapes_are_measured() -> None:
-    """Drive 5 reached the NVIDIA account page: its password step submits
-    on a button NAMED login (text 'Log In'), not a type=submit - the
-    email-first loop needs every measured shape or it names a magic-link
-    flow that does not exist."""
-    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT
-
-    for shape in ("button[type=submit]", "Continue", "button[name=login]", "Log In"):
-        assert shape in NVIDIA_SCRIPT.submit_selector
-
-
-def test_measured_shells_get_an_advance_affordance() -> None:
-    # drive-3 measurements (12-18): org.ngc renders a Sign In LINK around the
-    # Okta form (which idents as #identifier); console.opencode gates its
-    # email field behind a "Continue with email" BUTTON. The wait-data must
-    # carry the click-through for both, or the doors stall on the shell.
-    from dokploy_wizard.claim_gateway.providers import NVIDIA_SCRIPT, OPENCODE_SCRIPT
-
-    assert NVIDIA_SCRIPT.advance_selectors and any(
-        "Sign In" in s for s in NVIDIA_SCRIPT.advance_selectors
-    )
-    assert "#identifier" in NVIDIA_SCRIPT.user_selector  # Okta's field id
-    assert any(
-        "Continue with email" in s for s in OPENCODE_SCRIPT.advance_selectors
-    )
-
-
-def test_drive5_the_redirect_phrase_and_the_new_tab_are_not_refusals() -> None:
-    """The local hybrid drive (12-18, ADR 0042) taught two one-line lessons.
-
-    (1) Cloudflare's PASS is an interstitial too: "Verification successful.
-    Waiting for <site> to respond" holds for seconds before the redirect —
-    the botcheck patience set must include it or the drive refuses at the
-    moment of success. (2) ngc's "Sign In / Sign Up" opens a NEW TAB: a
-    driver that never adopts the popup waits on the landing wall forever,
-    so _await_login_form follows the newest page once it has advanced."""
-    from dokploy_wizard.claim_gateway import browser as b
-    from dokploy_wizard.claim_gateway.browser import _BOTCHECK_MARKERS
-
-    assert "verification successful" in _BOTCHECK_MARKERS
-    assert "waiting for" in _BOTCHECK_MARKERS
-    assert hasattr(b.ReplayBrowser, "_adopt_new_page")
-    # the hybrid seat has no X: the doors add the ozone flag iff a Wayland
-    # display exists AND DISPLAY does not (X11 lanes and CI unaffected)
-    old_wl, old_x = os.environ.get("WAYLAND_DISPLAY"), os.environ.get("DISPLAY")
-    try:
-        os.environ["WAYLAND_DISPLAY"] = "wayland-1"
-        os.environ.pop("DISPLAY", None)
-        assert "--ozone-platform=wayland" in b._launch_args()
-        os.environ["DISPLAY"] = ":1"
-        assert "--ozone-platform=wayland" not in b._launch_args()
-        os.environ.pop("WAYLAND_DISPLAY")
-        assert "--ozone-platform=wayland" not in b._launch_args()
+        code, page = _HubClient(port).get("/contabo/")
+        assert code == 200
+        assert "fieldset class=wt" in page
+        assert html.escape(WALKTHROUGHS["contabo"].title) in page
+        # the panel URL rides a real anchor, not escaped prose
+        assert f'href="{API_ACCESS_URL}"' in page
+        assert "my.contabo.com/account/api_access</a>" in page
     finally:
-        if old_wl is not None:
-            os.environ["WAYLAND_DISPLAY"] = old_wl
-        else:
-            os.environ.pop("WAYLAND_DISPLAY", None)
-        if old_x is not None:
-            os.environ["DISPLAY"] = old_x
+        server.stop()
 
 
-def test_drive6_the_cloud_ip_wall_holds_a_window_and_inert_is_not_a_deadlock(
-    monkeypatch: pytest.MonkeyPatch,
+def test_hub_assets_lane_is_png_only_and_guarded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Box #5 (12-19 — first green hypr boot) drove all three doors at a
-    CLOUD egress and moved two measurements into code.
+    from dokploy_wizard.claim_gateway import hub as hub_module
 
-    (1) Contabo no longer self-passes off a datacenter IP: it parks on the
-    interactive checkbox, so the ADR 0041 rung-4 hand-off must be REAL —
-    the driver HOLDS the wall page open (DW_DOOR_WALL_HOLD_S, default 240
-    s) with the noVNC URL in the log line. A refusal that CLOSES the page
-    makes "one human tick" a lie: there is nothing left to click, and the
-    cf_clearance that the tick earns lands in this very profile only if
-    this very page is still open.
-
-    (2) NVIDIA's SSO marks the email field's subtree `inert` mid-hydration
-    (the field is visible; every fill round answers "element is inert" —
-    measured: 60 silent actionability retries then a raw call log). The
-    driver strips the inherited attribute before acting, and a still-failed
-    action is NAMED with the page's own words, never a call-log dump."""
-    import inspect
-
-    from dokploy_wizard.claim_gateway import browser as b
-
-    wait_src = inspect.getsource(b.ReplayBrowser._await_login_form)
-    assert "bot-check wall" in wait_src and "holding the page open" in wait_src
-    assert "_wall_hold_s()" in wait_src and "_novnc_hint()" in inspect.getsource(
-        b.ReplayBrowser._await_login_form
+    shots = tmp_path / "contabo"
+    shots.mkdir()
+    (shots / "card.png").write_bytes(b"\x89PNG\r\n\x1a\n fake")
+    (shots / "note.html").write_text("<script>alert(1)</script>")
+    monkeypatch.setitem(
+        WALKTHROUGHS,  # the hub holds the SAME dict object it imports
+        "contabo",
+        replace(WALKTHROUGHS["contabo"], steps=(
+            replace(WALKTHROUGHS["contabo"].steps[0], image="card.png"),
+        )),
     )
-    monkeypatch.delenv("DW_DOOR_WALL_HOLD_S", raising=False)
-    assert b._wall_hold_s() == 240.0
-    monkeypatch.setenv("DW_DOOR_WALL_HOLD_S", "not-a-number")
-    assert b._wall_hold_s() == 240.0  # a broken knob does not disable the hold
-    monkeypatch.setenv("DW_DOOR_WALL_HOLD_S", "0")
-    assert b._wall_hold_s() == 0.0  # 0 is the opt-out
-    monkeypatch.setenv("CODESPACE_NAME", "test-box")
-    assert "test-box-6080.app.github.dev/vnc.html" in b._novnc_hint()
-    monkeypatch.delenv("CODESPACE_NAME")
-    assert b._novnc_hint() == ""
-    # the inert strip rides BOTH action paths, and the failure names the page
-    assert hasattr(b.ReplayBrowser, "_clear_inert")
-    for action in ("fill", "click"):
-        src = inspect.getsource(getattr(b.ReplayBrowser, action))
-        assert "_clear_inert" in src and "describe_page()" in src
-    inert_src = inspect.getsource(b.ReplayBrowser._clear_inert)
-    assert "closest('[inert]')" in inert_src  # inherited: strip the ANCESTOR
+    monkeypatch.setattr(hub_module, "WALKTHROUGH_DIR", tmp_path, raising=True)
+    server = ClaimHub((make_contabo_flow(ENV_VALUES, panel=FakePanel()),))
+    port = server.start()
+    try:
+        client = _HubClient(port)
+        # the form renders the picture by RELATIVE path so the same page
+        # works published and mounted under /gateway/
+        _, page = client.get("/contabo/")
+        assert '<img src="assets/contabo/card.png"' in page
+        code, body = client.get_raw("/assets/contabo/card.png")
+        assert code == 200 and body.startswith(b"\x89PNG")
+        assert client.get("/assets/contabo/note.html")[0] == 404  # PNG only
+        assert client.get("/assets/demo/card.png")[0] == 404  # no walkthrough
+        assert client.get("/assets/contabo/%2e%2e%2fsecrets.png")[0] == 404
+    finally:
+        server.stop()
 
 
-def test_drive8_the_install_is_locked_not_looped(tmp_path: Path) -> None:
-    """Box hypr-default-3 (12-19): the kiosk's one-time `playwright install
-    chromium` and the three doors' launches boot together and share
-    ~/.cache/ms-playwright — the one who execs mid-unzip gets ``spawn
-    ETXTBSY`` and (then) all three doors refused with it. The kiosk absorbed
-    the same race on its retry loop (that's why the screenshot showed a
-    spinner where the doors showed refusals), so the fix is shared
-    MUTUAL EXCLUSION, not more retries: one flock around install+first
-    launch, plus ETXTBSY in the repair vocabulary as the backstop."""
-    import fcntl
-    import inspect
-    import os
+# -------------------------------------- browser install mutual exclusion
 
+
+def test_the_browser_install_is_locked_not_looped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0042 drive-8 lesson, kept for every future browser lane: two
+    lanes racing `playwright install` must SERIALIZE, not both exec a
+    half-unzipped binary (spawn ETXTBSY)."""
     from dokploy_wizard import browser_profile
-    from dokploy_wizard.claim_gateway import browser as b
 
-    saved_home = os.environ.get("HOME")
-    os.environ["HOME"] = str(tmp_path)  # Path.home() follows $HOME on posix
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    order: list[str] = []
+    barrier = threading.Barrier(2)
 
-    def _restore() -> None:
-        if saved_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = saved_home
+    def worker(tag: str) -> None:
+        barrier.wait()
+        with browser_profile.install_lock():
+            order.append(f"enter {tag}")
+            time.sleep(0.2 if tag == "first" else 0.0)
+            order.append(f"leave {tag}")
 
-    try:
-        # held lock: a fresh open-file-description sees it contested
-        lock_file = tmp_path / ".dokploy-wizard" / "browser-install.lock"
-        with browser_profile.install_lock(timeout_s=5.0):
-            assert lock_file.exists()
-            with open(lock_file, "a+") as probe:  # noqa: SIM115 — fresh fd
-                started = time.monotonic()
-                with pytest.raises(OSError):
-                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                assert time.monotonic() - started < 1.0  # NON-BLOCKING probe
-        # released: re-acquiring is immediate
-        started = time.monotonic()
-        with browser_profile.install_lock(timeout_s=5.0):
-            pass
-        assert time.monotonic() - started < 1.0
+    threads = [threading.Thread(target=worker, args=(t,)) for t in ("first", "second")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert order.index("leave first") < order.index("enter second") or (
+        order.index("leave second") < order.index("enter first")
+    ), order  # whoever won, the sections never interleaved
 
-        # wedged lock (a crashed sibling could not, but a hostile holder
-        # can): a short timeout YIELDS UNLOCKED — the lock must never become
-        # the outage the race wasn't
-        with open(lock_file, "a+") as hog:
-            fcntl.flock(hog, fcntl.LOCK_EX)
-            started = time.monotonic()
-            with browser_profile.install_lock(timeout_s=0.5):
-                pass
-            waited = time.monotonic() - started
-            assert 0.4 < waited < 5.0  # waited its timeout, then proceeded
-    finally:
-        _restore()
 
-    # unwritable home degrades to a no-op context, never a crash
-    os.environ["HOME"] = "/nonexistent-home-dw"
-    try:
-        with browser_profile.install_lock(timeout_s=0.1):
-            pass
-    finally:
-        _restore()
+def test_install_lock_yields_when_contended_or_unwritable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dokploy_wizard import browser_profile
 
-    # the door lane takes the lock around BOTH the launch and its repair,
-    # and the kiosk's ensure_browser holds the same lock around its install
-    init_src = inspect.getsource(b.ReplayBrowser.__init__)
-    assert "browser_profile.install_lock()" in init_src
-    kiosk = (
-        Path(__file__).parents[2] / ".devcontainer" / "desktop" / "kiosk.py"
-    ).read_text(encoding="utf-8")
-    assert "browser_profile.install_lock()" in kiosk
-
-    # the repair vocabulary knows the race: ETXTBSY means "a sibling is
-    # mid-write" — wait it out (settle loop), never refuse on it
-    assert b._wants_browser_install(RuntimeError("spawn ETXTBSY"))
-    assert b._wants_browser_install(RuntimeError("BrowserType.launch: spawn ETXTBSY"))
-    repair_src = inspect.getsource(b.ReplayBrowser._launch_after_repair)
-    assert "settle" in repair_src and "sibling is still installing" in repair_src
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    with browser_profile.install_lock():
+        # a peer with a tiny deadline runs UNLOCKED rather than wedge
+        with browser_profile.install_lock(timeout_s=0.0):
+            pass  # no raise, no wait forever
+    unwritable = tmp_path / "no-home"
+    unwritable.mkdir()
+    unwritable.chmod(0o500)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: unwritable))
+    with browser_profile.install_lock():  # yields nullcontext, still usable
+        pass

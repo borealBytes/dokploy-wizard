@@ -1,8 +1,8 @@
 """The claim-gateway lane: hub up, tunnel published, links handed over (ADR 0038).
 
 One cf-pin process, one hub, N provider links. The lane blocks while the human
-works the browser half (anywhere, any device — that is the point of the PIN
-gate), then applies every provider's write-back proposal to the operator env
+works the form (anywhere, any device — that is the point of the PIN gate),
+then applies every provider's write-back proposal to the operator env
 file in one atomic pass and tears the tunnel down: when this process exits the
 link is gone, and the quick-tunnel URL will never come back (upstream rate
 limit: wait 60-120s before re-publishing, measured in the 429 lane).
@@ -123,7 +123,6 @@ def run_claim_gateway(
 
     hub = ClaimHub(
         tuple(flows),
-        on_progress=lambda slug, line: _flush_print(f"  {slug}: {line}"),
     )
     port = hub.start()
     tunnel: PublishedTunnel | None = None
@@ -142,17 +141,15 @@ def run_claim_gateway(
     try:
         say(f"publishing claim hub http://127.0.0.1:{port} through cf-pin …")
         tunnel = publish_fn(f"http://127.0.0.1:{port}", emails, host=host)
-        links = tuple(
-            (flow.title, f"{tunnel.base_url}/{flow.slug}/")
-            for flow in flows
-        )
+        links = tuple((flow.title, f"{tunnel.base_url}/{flow.slug}/") for flow in flows)
         say("")
         say("=" * 64)
         for title, url in links:
             say(f"  {title}\n    {url}")
         say(f"  gate: one-time PIN to {', '.join(emails)} (single use, 10 min)")
         say("=" * 64)
-        say("waiting for the browser half — Ctrl-C stops the tunnel …")
+        say("waiting on the forms (OpenRouter also takes its sign-in button) — "
+            "Ctrl-C stops the tunnel …")
 
         deadline = time.monotonic() + timeout_minutes * 60
         outcomes: dict[str, ClaimOutcome] = {}
@@ -164,8 +161,10 @@ def run_claim_gateway(
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    say(f"timed out after {timeout_minutes:g} minutes with "
-                        f"{len(pending)} lane(s) unanswered")
+                    say(
+                        f"timed out after {timeout_minutes:g} minutes with "
+                        f"{len(pending)} lane(s) unanswered"
+                    )
                     break
                 flow = pending[0]
                 if hub.wait(flow.slug, min(5.0, remaining)):

@@ -68,8 +68,7 @@ def verify_vendor_manifest(root: Path | None = None) -> list[str]:
         digest = _sha256(target)
         if digest != entry["sha256"]:
             problems.append(
-                f"vendored file off-pin: {name} "
-                f"(sha256 {digest}, expected {entry['sha256']})"
+                f"vendored file off-pin: {name} (sha256 {digest}, expected {entry['sha256']})"
             )
     return problems
 
@@ -112,9 +111,10 @@ def tooling_notes() -> list[str]:
             "`npm install --global cf` (needs write access to the npm global "
             "dir) or run vendor/cf-pin/install.sh once"
         )
-    if shutil.which("cloudflared") is None and not (
-        Path.home() / ".local" / "bin" / "cloudflared"
-    ).exists():
+    if (
+        shutil.which("cloudflared") is None
+        and not (Path.home() / ".local" / "bin" / "cloudflared").exists()
+    ):
         notes.append(
             "cloudflared not found; cf-pin will download the latest release "
             "into ~/.local/bin on first use"

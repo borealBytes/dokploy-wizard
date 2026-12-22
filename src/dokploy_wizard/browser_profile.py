@@ -1,7 +1,8 @@
-"""Shared browser-profile discipline (ADR 0037; generalized by ADR 0041).
+"""Shared browser-profile discipline (ADR 0037; generalized 2026-12-18).
 
-Every wizard-owned Chromium (the tailnet claim lane, the claim-gateway
-browser doors) opens a DEDICATED persistent profile directory. Two rules
+Every wizard-owned Chromium (the tailnet claim lane's console browser; the
+parked kiosk's project browser) opens a DEDICATED persistent profile
+directory. Two rules
 travel with it, both measured in the tailnet era:
 
 * a profile held by a live browser must produce a NAMED refusal with the
@@ -102,13 +103,14 @@ def install_lock(timeout_s: float = 300.0) -> AbstractContextManager[object]:
     """Cross-PROCESS mutual exclusion around `playwright install chromium`
     and the FIRST launch of that binary.
 
-    Measured 12-19 on the box (hypr-default-3): the kiosk waiter and the
-    claim doors boot together, and whoever execs chromium while a sibling
-    is still UNZIPPING it gets ``spawn ETXTBSY`` (text file busy — the
-    binary is mid-write). The kiosk absorbs that on its retry loop; a door
-    must not REFUSE because a sibling was mid-download. Every browser lane
-    in the project therefore takes this one lock around install+launch
-    (claim_gateway/browser.py, .devcontainer/desktop/kiosk.py).
+    Measured 12-19 on the box (hypr-default-3): two browser lanes booted
+    together, and whoever execs chromium while a sibling is still UNZIPPING
+    it gets ``spawn ETXTBSY`` (text file busy — the binary is mid-write).
+    The kiosk absorbed that on its retry loop; an on-demand lane must not
+    REFUSE because a sibling was mid-download. Every browser lane in the
+    project therefore takes this one lock around install+launch (the
+    parked kiosk at ``.devcontainer/parked/hypr/desktop/kiosk.py``; the
+    ADR 0041 doors used it until ADR 0043 rolled them back).
 
     flock rides process death (a crashed installer cannot wedge the lane),
     and a timeout yields ANYWAY, unlocked: the ETXTBSY retry vocabulary is

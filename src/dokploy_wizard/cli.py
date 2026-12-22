@@ -680,8 +680,9 @@ def build_parser() -> argparse.ArgumentParser:
         "claim-gateway",
         help=(
             "publish the claim hub over a PIN-gated anonymous tunnel (vendored cf-pin, "
-            "ADR 0038): one link per provider, humans log in from their browser, the "
-            "wizard drives the rest headlessly and writes the env file"
+            "ADR 0038): one link per provider, humans fill a small guided form (the "
+            "numbered walkthrough says exactly where each value comes from), "
+            "the wizard verifies it at the provider and writes the env file"
         ),
     )
     claim_gateway_parser.add_argument(
@@ -708,7 +709,7 @@ def build_parser() -> argparse.ArgumentParser:
         "default: anonymous quick tunnel",
     )
     claim_gateway_parser.add_argument(
-        "--timeout-minutes", type=float, default=30.0, help="how long to wait for the browser half"
+        "--timeout-minutes", type=float, default=30.0, help="how long to wait for the form"
     )
     claim_gateway_parser.add_argument(
         "--check",

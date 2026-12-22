@@ -7,6 +7,6 @@ FROM mcr.microsoft.com/playwright:v1.55.0-noble
 WORKDIR /studio
 COPY package.json ./
 RUN npm install --no-audit --no-fund
-COPY capture.mjs redact.mjs playbook.cjs ./
+COPY capture.mjs redact.mjs playbook.cjs provider_capture.mjs ./
 
 ENTRYPOINT ["node"]

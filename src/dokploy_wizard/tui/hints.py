@@ -114,18 +114,19 @@ HINTS: dict[str, str] = {
     "means the model lanes have one provider on day one. Add more later with modify.",
     "alert_email": "optional — the ADR 0033 alarm: one [ALERT] mail when posture "
     "turns red, one [ALL CLEAR] when it heals, nothing between.",
-    "contabo_claim": "opens the PIN-gated claim form from ADR 0038 as a pop-up over "
-    "this page (no navigation away): it verifies the four panel credentials, pins "
-    "the instance id, can rotate the client secret (the old value dies on return) "
-    "and can invite a second user — Contabo emails them their own password link. "
-    "Everything written back lands in the saved config; close the pop-up and reload "
-    "the config to see it. Uses the credentials as saved — Save first if you just "
-    "pasted them.",
-    "provider_claim": "opens the provider's key lane as a pop-up over this page — "
-    "no navigation away, nothing re-typed: the wizard PROVES the key against the "
-    "provider's own API (a real call, its real answer) before writing it into the "
-    "saved config. Where the provider's API can mint keys, the form also offers a "
-    "create-new option.",
+    "contabo_claim": "opens the claim form from ADR 0038 in a pop-up window: paste "
+    "the four values from your Contabo API Access card (the form carries the "
+    "numbered steps — about 3 minutes). The wizard verifies all four against "
+    "Contabo's own endpoint before writing anything, can rotate the client secret "
+    "(the old value dies on return), and can invite a second user — Contabo emails "
+    "them their own password link. Careful: the card page holds TWO passwords; the "
+    "API one is what the form wants, not your login. Written values land in the "
+    "saved config — close the window and reload the config to see them.",
+    "provider_claim": "opens the provider's key lane in a pop-up window: paste the "
+    "key (the form carries the numbered steps to mint it, with the exact page to "
+    "open), and the wizard PROVES it against the provider's own API — a real call, "
+    "its real answer — before writing it into the saved config. Keys show once at "
+    "the provider: copy the moment you see it.",
     "contabo": "the four panel credentials (client id + secret from Access & Security; "
     "a dedicated sub-user) turn on whole-VM snapshots (ADR 0034). The instance is "
     "discovered from the box IP — nothing to type.",

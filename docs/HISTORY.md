@@ -165,6 +165,23 @@ the pass's real bug into the open: the page's fetch submits are multipart,
 pass had been dying at the token gate with a 403 no urlencoded test client
 could reproduce — now parsed, and regression-pinned.
 
+The claim lanes then lived one short, instructive era (ADR 0041/0042,
+2026-12-18/19): sign-in DOORS — the form asks for a portal login and the
+wizard replays it headlessly to fetch the key from the session — and, when
+Contabo's Cloudflare wall refused a headless datacenter IP, a whole desktop
+in the codespace (Hyprland + wayvnc/noVNC, booted through five obituaries to
+a confirmed seat). The machinery closed every mechanical failure; the era
+still died on its precondition — every drive needed the operator's real
+portal password, and the audience that wizard serves trusts a copied key the
+verifier can prove far more easily than a password it must entrust. ADR 0043
+rolled the doors and the desktops back the next day (both park test-pinned,
+one file-move from reviving; the boot forensics and the install-lock stay as
+doctrine). Claims are paste fields carrying numbered beginner walkthroughs —
+single-source copy rendered identically by the web form, its in-page mount,
+and the TUI modal, with optional redacted screenshots on a PNG-only guarded
+asset lane — plus the hand-offs the providers designed: OpenRouter's OAuth
+PKCE, Cloudflare device pairing, the tailnet claim.
+
 ## The pack graveyard
 
 - **OpenClaw, Nexa, Telly, My Farm Advisor, SurfSense** — retired in
@@ -205,5 +222,10 @@ could reproduce — now parsed, and regression-pinned.
   `CODER_COLLABORATOR_PASSWORD_*` line raises a plan-classifier error; the
   measured workaround is to delete the matching keys from the box's state
   `raw-input.json` (done on the reference box 2026-12-14).
+- **Provider walkthrough screenshots** — the ADR 0043 asset lane and
+  `Step.image` are test-pinned; the captures themselves are owed: one
+  session against real accounts (build.nvidia.com, openrouter.ai/keys,
+  app.opencode.ai, the Contabo panel), each frame through the studio's
+  character-precise redaction before it commits — PII never ships.
 - **The front door's remaining box measurements** — the §H ledger in
   [`docs/plans/casdoor-front-door-workspec.md`](plans/casdoor-front-door-workspec.md).

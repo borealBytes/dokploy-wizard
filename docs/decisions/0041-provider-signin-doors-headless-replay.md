@@ -1,6 +1,6 @@
 # ADR 0041 — Provider sign-in doors: headless replay driven FROM the Codespace
 
-- Status: Accepted (2026-12-18)
+- Status: Accepted (2026-12-18), **superseded 2026-12-22 by ADR 0043** (rolled back; stays the field guide)
 - Implements: the operator demand — a claim form must ask for a **login**,
   not for credentials the human already had to go fetch: "log in normally
   and you're supposed to take care of everything"
@@ -230,3 +230,20 @@ ngc's shared shape): if no password field is present after the email fill,
 click the page's own submit, re-wait for the password field, and only then
 call it a magic-link flow. Cookie walls are listed as first-class
 `advance_selectors` (OneTrust measured) — the same one-click discipline.
+
+## Addendum 2026-12-22 — SUPERSEDED by ADR 0043 (rolled back)
+
+The doors shipped complete and every drive through 8 closed at the
+mechanism level — but the mechanism's precondition never arrived: a door
+drive needs the operator's **real portal password**, typed into our form,
+for all four providers at once, and the dummy-credential drives could
+verify everything except the harvest. ADR 0043 rolls `browser.py`, the
+hub's worker-thread door lane, and the kiosk default back; the
+verify-before-write paste lane (ADR 0038) returns as the single human
+lane, now carrying per-provider walkthroughs written for a first-timer.
+The native hand-offs the ladder always preferred (OpenRouter PKCE,
+Cloudflare device pairing, the Tailscale claim) stay. This ADR remains
+the field guide for every measurement quoted above — selectors, wall
+vocabulary, the two-step login shapes, the ETXTBSY lock — the reference
+if a door ever comes back (and ADR 0043 says it would come back as a
+magic-link/device lane, not password replay).

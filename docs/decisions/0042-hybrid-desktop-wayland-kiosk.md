@@ -1,7 +1,7 @@
 # 0042. Hybrid desktop for the Codespaces kiosk: Hyprland + wayvnc + hypruse
 
 Date: 2026-12-18
-Status: Accepted — DEFAULT lane since 2026-12-19 (box #5 confirmed the first Codespaces boot; fluxbox and headless parked two levels deep)
+Status: Accepted — DEFAULT lane 2026-12-19, **PARKED 2026-12-22 by ADR 0043** (moved whole to `.devcontainer/parked/hypr/`; the headless lane is the default again)
 
 ## Context
 
@@ -507,3 +507,20 @@ page's own words only after nobody ticked, NVIDIA reached the real
 shape on the dummy address — the real drive will tell), OpenCode named the
 Google wall honestly. The default lane is CONFIRMED end to end; ADR 0042
 closes here pending only a real-credential harvest.
+
+## Addendum 2026-12-22 — PARKED (ADR 0043)
+
+The seat existed to serve ADR 0041's rung 4; with the doors rolled back
+the desktop parks with them. The whole lane — `devcontainer.json`,
+`boot.sh`, `lifecycle.sh`, `hyprland.lua`, `kiosk.py` — moved intact to
+`.devcontainer/parked/hypr/` (two levels deep, below Codespaces' config
+discovery, its repo-root math re-deepened, test-pinned at the new paths),
+and the headless twin revives as the default installer lane. Every
+measurement in this ADR stands: the azure-kernel/no-vkms answer, the
+libseat `noop` wall, the Lua-lexer config, the discovered instance
+signature, the wayvnc readiness loop, the install lock (which stays in
+`browser_profile` for the tailnet claim's browser and any future lane).
+The revival with the best odds is not codespaces: this stack is the
+proven shape for a **Coder workspace desktop** — headless Hyprland +
+wayvnc/noVNC needs no VM display, and hypruse gives the workspace agent
+hands on the seat.

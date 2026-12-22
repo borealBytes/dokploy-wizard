@@ -81,7 +81,10 @@ async function redactOne(metaPath) {
 
   const outDir = path.join(outRoot, meta.area);
   fs.mkdirSync(outDir, { recursive: true });
-  const outPath = path.join(outDir, meta.shot + '.png');
+  // outName lets a provider-prefixed raw shot (provider_capture.mjs keeps
+  // the prefix so lanes cannot collide in raw/) land as a clean final
+  // filename — the hub serves assets/<slug>/<name>.png, no slug in the stem.
+  const outPath = path.join(outDir, (meta.outName ?? meta.shot) + '.png');
   await sharp(final).toFile(outPath);
   const kinds = [...new Set(meta.rects.map((rect) => rect.text))].sort();
   console.log(`[redact] ${meta.shot}: ${composites.length} region(s) -> ${outPath}${kinds.length ? ' | blurred: ' + kinds.join(', ') : ' | (nothing blurred)'}`);

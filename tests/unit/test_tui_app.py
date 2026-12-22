@@ -619,3 +619,42 @@ def test_load_profile_button_switches_the_verb_to_update(tmp_path: Path) -> None
 
 def _select_options(screen: Screen[Any]) -> list[Any]:
     return list(screen.query_one("#select-profile", Select)._options)
+
+
+def test_claim_modal_carries_the_walkthrough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0043 parity: the TUI's claim modal shows the SAME numbered
+    guidance the web form embeds — a terminal-only operator never has to
+    read the browser half to know where the key comes from."""
+    from dokploy_wizard.claim_gateway.hub import ClaimHub, ClaimOutcome, FormField, ProviderFlow
+    from dokploy_wizard.tui.app import GatewayClaimScreen
+
+    async def drive() -> None:
+        flow = ProviderFlow(
+            slug="contabo",
+            title="Contabo",
+            blurb="paste four values",
+            fields=(FormField("client_id", "Client ID"),),
+            handler=lambda _v: ClaimOutcome(ok=True, receipts=("x",)),
+        )
+        hub = ClaimHub((flow,))
+        hub.start()
+        try:
+            plan = InstallPlan(env_path=tmp_path / ".install.env")
+            app = WizardApp(plan)
+            async with app.run_test(size=(120, 160)) as pilot:
+                app.push_screen(GatewayClaimScreen(plan, "contabo", hub))
+                await pilot.pause()
+                text = str(app.screen.query_one("#gateway-walk-text", Static).content)
+                assert "Contabo: getting your four API values" in text
+                assert any(line.startswith("1. ") for line in text.splitlines())
+                # the panel URL is spelled out in full (no anchors in a terminal)
+                assert "https://my.contabo.com/account/api_access" in text
+                app.screen.query_one("#gateway-close", Button).press()
+                await pilot.pause()
+        finally:
+            hub.stop()
+
+    monkeypatch.setattr("webbrowser.open", lambda _url: True)
+    asyncio.run(drive())

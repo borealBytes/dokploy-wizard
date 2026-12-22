@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-REPO = pathlib.Path(__file__).resolve().parents[2]  # .devcontainer/desktop/kiosk.py
+REPO = pathlib.Path(__file__).resolve().parents[4]  # parked/hypr/desktop/kiosk.py
 PROFILE = pathlib.Path.home() / ".dokploy-wizard" / "kiosk-profile"
 URL = "http://127.0.0.1:8765/"
 ARGS = [
@@ -53,7 +53,7 @@ def ensure_browser() -> None:
     ``spawn ETXTBSY``. Inside the lock the existence re-check is the dedupe
     — a kiosk that waited behind a door's install skips the download whole.
     """
-    repo = pathlib.Path(__file__).resolve().parents[2]
+    repo = pathlib.Path(__file__).resolve().parents[4]
     if str(repo) not in sys.path:
         sys.path.insert(0, str(repo))  # launched as a script: cwd is not sys.path
     from playwright.sync_api import sync_playwright

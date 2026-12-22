@@ -46,7 +46,7 @@ bind_evidence  # if the image ever grows a python, the page is live NOW
 case "${1:-}" in
     update-content)
         log "update-content (uid=$(id -u))"
-        cd "$(dirname "$0")/../.." || log "cannot reach the repo root"
+        cd "$(dirname "$0")/../../../" || log "cannot reach the repo root"
         $ASROOT apt-get update -qq || log "apt update rc $?"
         # plain Ubuntu archives only — NO PPA before the evidence page lives
         $ASROOT apt-get install -y -qq --no-install-recommends \

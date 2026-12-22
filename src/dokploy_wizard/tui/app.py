@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
+from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -45,6 +46,7 @@ from textual.widgets import (
 from dokploy_wizard.claim_gateway.gateway_writeback import apply_outcome_to_plan
 from dokploy_wizard.claim_gateway.hub import ClaimHub
 from dokploy_wizard.claim_gateway.service import OVERLAY_PROVIDERS, build_flows
+from dokploy_wizard.claim_gateway.walkthroughs import WALKTHROUGHS
 from dokploy_wizard.networking.cf_bootstrap import (
     CfBootstrapError,
     CfCli,
@@ -451,9 +453,7 @@ class TargetScreen(FormScreen):
         yield self._input("ssh_user")
         yield self._password("ssh_password")
         yield self._input("remote_path")
-        yield from self._adv(
-            "env_path", self._input("env_path", value=str(self.plan.env_path))
-        )
+        yield from self._adv("env_path", self._input("env_path", value=str(self.plan.env_path)))
 
     def collect(self) -> None:
         self.plan.host = self.text("host")
@@ -478,9 +478,7 @@ class IdentityScreen(FormScreen):
     def fields(self) -> Iterator[Widget]:
         yield self._input("root_domain")
         yield from self._adv("stack_name", self._input("stack_name"))
-        yield from self._adv(
-            "dokploy_subdomain", self._input("dokploy_subdomain")
-        )
+        yield from self._adv("dokploy_subdomain", self._input("dokploy_subdomain"))
         yield self._input("dokploy_admin_email")
         yield self._password("dokploy_admin_password")
 
@@ -507,9 +505,7 @@ class CloudflareScreen(FormScreen):
             yield Static(f"[dim]{pair.note}[/dim]", markup=True)
         yield self._hint_option("pair")
         yield from self._adv("cloudflare_token", self._password("cloudflare_token"))
-        yield from self._adv(
-            "cloudflare_account_id", self._input("cloudflare_account_id")
-        )
+        yield from self._adv("cloudflare_account_id", self._input("cloudflare_account_id"))
         yield from self._adv("cloudflare_zone_id", self._input("cloudflare_zone_id"))
 
     @on(Button.Pressed, "#pair")
@@ -526,9 +522,7 @@ class CloudflareScreen(FormScreen):
         # finish a pass whose consent was already granted in the browser (the
         # web lane's matching button; PairingScreen starts recheck-only)
         self.collect()
-        self.app.push_screen(
-            PairingScreen(self.plan, recheck=True), callback=self._after_pairing
-        )
+        self.app.push_screen(PairingScreen(self.plan, recheck=True), callback=self._after_pairing)
 
     def _after_pairing(self, minted: bool | None) -> None:
         del minted  # the plan is the channel; a None pop just re-seeds
@@ -539,9 +533,7 @@ class CloudflareScreen(FormScreen):
                 "#input-cloudflare_account_id", Input
             ).value = self.plan.cloudflare_account_id
         if self.plan.cloudflare_zone_id:
-            self.query_one(
-                "#input-cloudflare_zone_id", Input
-            ).value = self.plan.cloudflare_zone_id
+            self.query_one("#input-cloudflare_zone_id", Input).value = self.plan.cloudflare_zone_id
 
     def collect(self) -> None:
         token = self.text("cloudflare_token")
@@ -617,9 +609,7 @@ class NetworkScreen(FormScreen):
             # ADR 0037: sign in once, the wizard mints and stores its own
             # credential — the no-paste lane beside the paste lane.
             yield Button("Claim & configure (browser)…", id=f"tailnet-{index}-claim")
-        yield Vertical(
-            Button("Remove network", id=f"tailnet-{index}-remove"), classes="adv"
-        )
+        yield Vertical(Button("Remove network", id=f"tailnet-{index}-remove"), classes="adv")
 
     async def _remount_rows(self) -> None:
         container = self.query_one("#tailnet-rows", Vertical)
@@ -642,9 +632,7 @@ class NetworkScreen(FormScreen):
                         label=self.text(f"tailnet{index}label"),
                         control_plane=self.checked(f"tailnet{index}cp"),
                         hostname=self.text(f"tailnet{index}hostname"),
-                        auth_key=self.query_one(
-                            f"#input-tailnet{index}key", Input
-                        ).value.strip(),
+                        auth_key=self.query_one(f"#input-tailnet{index}key", Input).value.strip(),
                         tags=self.text(f"tailnet{index}tags"),
                         enable_ssh=self.checked(f"tailnet{index}ssh"),
                         # ADR 0036 addendum: the policy-lane knobs have no
@@ -670,8 +658,9 @@ class NetworkScreen(FormScreen):
     async def _add_hosted(self) -> None:
         await self._mutate_rows(
             lambda rows: rows.append(
-                TailnetRow(net_id=_free_id(rows, "headscale"), mode="hosted",
-                           label="Hosted tailnet")
+                TailnetRow(
+                    net_id=_free_id(rows, "headscale"), mode="hosted", label="Hosted tailnet"
+                )
             )
         )
 
@@ -684,9 +673,7 @@ class NetworkScreen(FormScreen):
         if not button_id.endswith("-remove"):
             return
         index = int(button_id.removeprefix("tailnet-").removesuffix("-remove"))
-        await self._mutate_rows(
-            lambda rows: rows.pop(index) if index < len(rows) else None
-        )
+        await self._mutate_rows(lambda rows: rows.pop(index) if index < len(rows) else None)
 
     def _start_claim(self, index: int) -> None:
         self.collect()
@@ -729,9 +716,7 @@ class NetworkScreen(FormScreen):
         await self._remount_rows()
 
     def collect(self) -> None:
-        self.plan.private_network = self.radio_value(
-            "private_network", self.plan.private_network
-        )
+        self.plan.private_network = self.radio_value("private_network", self.plan.private_network)
         rows = self._read_rows()
         self.plan.set_tailnets(rows if rows else self.plan.tailnets)
 
@@ -841,9 +826,7 @@ class OpsScreen(FormScreen):
             if spec.note:
                 yield Static(f"[dim]{spec.note}[/dim]", markup=True)
             yield self._hint_option(key)
-        yield from self._adv(
-            "ai_default_api_key", self._password("ai_default_api_key")
-        )
+        yield from self._adv("ai_default_api_key", self._password("ai_default_api_key"))
         yield from self._adv("alert_email", self._input("alert_email"))
         for key in (
             "contabo_client_id",
@@ -852,9 +835,7 @@ class OpsScreen(FormScreen):
             "contabo_password",
         ):
             field = self.option(key)
-            widget = (
-                self._password(key) if field.kind == "password" else self._input(key)
-            )
+            widget = self._password(key) if field.kind == "password" else self._input(key)
             yield from self._adv(key, widget)
         yield from self._adv(
             "snapshot_opt_out",
@@ -1064,13 +1045,16 @@ class UninstallConfirmScreen(_ThreadUiMixin, ModalScreen[Path | None]):
             return
         path = self.plan.uninstall_confirm_file_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        body = "\n".join(
-            [
-                f"# Uninstall ({self.plan.uninstall_mode}) confirmation for "
-                f"{self.plan.resolved_stack_name}",
-                *lines,
-            ]
-        ) + "\n"
+        body = (
+            "\n".join(
+                [
+                    f"# Uninstall ({self.plan.uninstall_mode}) confirmation for "
+                    f"{self.plan.resolved_stack_name}",
+                    *lines,
+                ]
+            )
+            + "\n"
+        )
         path.write_text(body, encoding="utf-8")
         path.chmod(0o600)
         try:
@@ -1302,9 +1286,7 @@ class TailscaleClaimScreen(_ThreadUiMixin, ModalScreen[bool]):
             stack_name = self.plan.resolved_stack_name or "stack"
             receipt, oauth = tailnet_claim.run_claim(
                 env_values=dict(self.plan.build_raw_env().values),
-                tags=tuple(
-                    tag.strip() for tag in self.row.tags.split(",") if tag.strip()
-                ),
+                tags=tuple(tag.strip() for tag in self.row.tags.split(",") if tag.strip()),
                 hostname=self.row.hostname or f"{stack_name}-{self.row.net_id}",
                 session_factory=self._session_factory(),
                 on_status=self._status,
@@ -1363,16 +1345,28 @@ class GatewayClaimScreen(_ThreadUiMixin, ModalScreen[None]):
         with Vertical(id="gateway-body"):
             yield Static(f"[b]Claim: {self._slug}[/b]", id="gateway-title", markup=True)
             yield Static("", id="gateway-status", markup=True)
+            w = WALKTHROUGHS.get(self._slug)
+            if w is not None:
+                # ADR 0043: the same numbered guidance the web form carries,
+                # rendered as plain text (no markup) so provider copy with
+                # brackets cannot be eaten by Rich and the terminal never
+                # depends on the browser half being readable.
+                with VerticalScroll(id="gateway-walk"):
+                    yield Static(Text("\n".join(w.as_text())), id="gateway-walk-text")
             yield RichLog(id="gateway-log", markup=True, wrap=True)
             yield Button("Close", id="gateway-close")
 
     def on_mount(self) -> None:
         url = self._hub.url_for(self._slug)
         webbrowser.open(url)
+        # plain Text, not markup: the URL's `://` breaks Textual's attribute
+        # parser (caught by the modal test — the markup lane had never run)
         self.query_one("#gateway-status", Static).update(
-            f"opened [link={url}]{url}[/link] in your browser — submit the form "
-            "there; the receipts land here and the keys fold into the plan "
-            "automatically (Save first if you just pasted values)"
+            Text(
+                f"opened {url} in your browser — submit the form there; the "
+                "receipts land here and the keys fold into the plan "
+                "automatically (Save first if you just pasted values)"
+            )
         )
         self.set_interval(0.5, self._poll_outcome)
 
@@ -1433,8 +1427,7 @@ class RunScreen(_ThreadUiMixin, Screen[None]):
             self.log_line(f"$ {self.plan.argv_preview()}")
         else:
             self.log_line(
-                f"$ dokploy-wizard install --env-file {self.env_path} "
-                "(local engine, in-process)"
+                f"$ dokploy-wizard install --env-file {self.env_path} (local engine, in-process)"
             )
         self.run_worker(self._execute, thread=True, exclusive=True)
 
@@ -1687,9 +1680,7 @@ class WizardApp(App[None]):
         """
         if self._claim_hub is None:
             env_snapshot = dict(self.plan.build_raw_env().values)
-            self._claim_hub = ClaimHub(
-                tuple(build_flows(OVERLAY_PROVIDERS, env_snapshot))
-            )
+            self._claim_hub = ClaimHub(tuple(build_flows(OVERLAY_PROVIDERS, env_snapshot)))
             self._claim_hub.start()
         return self._claim_hub
 

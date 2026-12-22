@@ -83,7 +83,8 @@ as a **Claim & configure (browser)…** button.
 ```
 
 For providers whose credentials exist only behind a **browser login** (no
-device pairing): the lane starts a loopback claim hub, publishes it through
+device pairing, no mint API): the lane starts a loopback claim hub — the form
+is a paste field with a numbered walkthrough (ADR 0043), publishes it through
 the vendored, checksum-pinned `borealBytes/cf-pin` (`vendor/cf-pin/`,
 `PIN.json` — drift fails the suite), and prints one link per provider under
 one random `*.trycloudflare.com` URL — e.g. `…/contabo/`. The visitor
@@ -105,27 +106,26 @@ downloads on first use); the box sees nothing. Next adapters (OpenRouter,
 NVIDIA developer portal, OpenCode, GitHub/Codespaces) are `ProviderFlow`
 registrations, not architecture.
 
-Every claim lane is now **two doors** (ADR 0041): a paste/manual door, and
-a **sign-in door** that asks only for a normal login. The human types the
-provider's email+password (plus an optional 2FA code, or a link pasted from
-a login email) into the form; the wizard replays it at the provider's own
-pages **on the Codespace** (Playwright is `--extra claim` there; the build
-pre-installs chromium's system libs, the binary self-installs on first door use
-with progress lines, and a libs-missing launch self-repairs via
-`playwright install-deps`; the install is serialized against the kiosk's own
-through one shared flock, `browser_profile.install_lock` (ADR 0042 drive 8)), harvests the
-credential from the logged-in session — Contabo READS the client pair off
-the API Access card and sets the API password on the card's own form,
-NVIDIA/OpenCode harvest past masked rows clicking the page's own create
-button — and proves it at the provider's endpoint before any write. The
-ladder: provider-native handshake (OpenRouter PKCE, cf device flow) beats
-replay; replay beats the social wall; an undrivable wall is a named refusal
-pointing at the kiosk noVNC hand-off. The desktop is the Wayland hybrid (ADR 0042, default since 2026-12-19: Hyprland headless + wayvnc/noVNC + hypruse MCP gives the AGENT hands on the seat — the checkbox click stops being human-only; Playwright still drives every page; at a cloud IP the bot-check wall holds a human-tick window inside the door itself rather than refusing). Doors run on a worker thread (hub
-status `running`, the dialog rides a 3 s refresh page, progress streams to
-the claim lane log). Profiles persist at `~/.dokploy-wizard/playwright-<slug>`
-— outside the bundle, so a fresh Codespace asks for the password once more.
-All first-cut selectors are TODO-MEASURE guesses; a failure embeds the
-page's own headings/buttons so each fix is one line.
+Every claim is one of exactly two things (ADR 0043, which rolled back the
+ADR 0041 sign-in doors: every door drive needed the operator's real portal
+password, while the paste lane was already complete): a **native handshake**
+where the provider designed one — OpenRouter's OAuth PKCE round (the key
+returns over `/{slug}/callback` and writes itself), Cloudflare's device
+pairing, the Tailscale claim — or a **paste field carrying a
+beginner-grade walkthrough**: numbered steps written for someone who has
+never minted an API key, the exact provider page linked from the step that
+needs it, and the measured traps in the copy (Contabo's card holds TWO
+passwords; every provider shows a new key exactly once). The guidance is
+one data source, `claim_gateway/walkthroughs.py`: the hub renders it inline
+on the form page (published gateway, installer's `/gateway/` mount, and the
+TUI's pop-over all show identical copy), the TUI's claim modal renders the
+same records as numbered text via `as_text()`. Optional per-step
+screenshots ride the hub's PNG-only, traversal-guarded
+`/assets/<slug>/<name>.png` lane; committed captures pass the screenshot
+studio's character-precise redaction first (email, name, avatar, key
+fragments — PII never ships). `browser_profile.install_lock` outlives the
+doors as the browser-install race lock for every future lane; ADR 0041
+stays the field guide for every door measurement.
 
 ### Web installer (TUI parity twin, ADR 0039)
 
@@ -160,13 +160,14 @@ loading one flips the pass to **update** (the simple view drives that with one
 Update checkbox; the advanced verb radio wins when it names a verb beyond
 install/modify). Claims (Contabo, OpenRouter, NVIDIA, OpenCode — each verifies
 the key against the provider's own API before writing; OpenRouter also offers a
-**zero-paste sign-in door** — a full OAuth PKCE round where the approved key
-returns over `/{slug}/callback` and writes itself, ADR 0038 12-18 addendum) open as **in-page
+**zero-paste sign-in** — a full OAuth PKCE round where the approved key
+returns over `/{slug}/callback` and writes itself, ADR 0038 12-18 addendum, kept by ADR 0043) open as **in-page
 dialogs** on the installer origin at `/gateway/…`: the same `ClaimHub` router
 the published gateway uses, mounted in-process, write-back folded into the
 plan and the env file by `claim_gateway/gateway_writeback`. The TUI's twins:
 the same gating, the same profiles dropdown, and a loopback claim pop-up
-(`GatewayClaimScreen`) that opens the hub's form in the operator's browser.
+(`GatewayClaimScreen`) that opens the hub's form in the operator's browser
+and carries the same ADR 0043 walkthrough inline, numbered, in the terminal.
 
 A published page rides a flaky gate: the quick tunnel can expire the PIN session
 seconds after login and answers an unauthenticated POST with a bare 401 (no
@@ -208,30 +209,21 @@ present, with or without the Go key). The shared LiteLLM pair is NEVER
 seeded (say()s so when it exists alone); the new pair joins the box-bundle
 scrub and redaction. 0600 atomic, an existing entry is never clobbered —
 codespace-guarded, idempotent, never fatal.
-The default `.devcontainer/devcontainer.json` **is the kiosk** — the ADR
-0042 Wayland hybrid since the 12-19 box confirmation (it replaced the ADR
-0040 desktop-lite/X11 stack, which parks with the headless twin at
-`.devcontainer/parked/`, two levels deep: below Codespaces' one-level config
-discovery, test-pinned, one file-move from reviving). Hyprland runs headless
-(software GL; on the Codespaces VM its Hyper-V synthetic card answers instead
-of vkms — same output name), wayvnc + websockify serve noVNC on 6080, and
-that ONE auto-opened tab is passwordless by decision, because GitHub's
-private-port login is the real gate and a second password guards nothing.
-The kiosk is the project's own Playwright chromium in `--app=` mode
-(chromeless; the deb is a snap stub in containers), and the web daemon
-carries `WAYLAND_DISPLAY`, so the ADR 0041 sign-in doors drive a VISIBLE
-Chromium on that seat — this is rung 4: a Contabo bot-check gets its one
-human tick while the door HOLDS the page open, and `cf_clearance` then rides
-the box profile. The boot is SELF-INSTRUMENTED: lifecycle stages dispatch to
-`.devcontainer/desktop/lifecycle.sh` (the bare ubuntu base has no python3 —
-the lane apt-bootstraps its own and binds the evidence server as its first
-act), postStart runs `.devcontainer/desktop/boot.sh` synchronously with a
-dated heartbeat, and `GET https://{box}-8766.app.github.dev/build.log`
-answers with the whole transcript — kernel/vkms forensics, every apt rc, the
-seat verdict — with nothing but the codespace token, from ANY state of the
-boot. Hyprland 0.57 parses Lua configs (`desktop/hyprland.lua`), mints its
-own instance signature (discovered, not preset), and the seat is
-Wayland-only (libseat `noop`; no X, no seatd — both walls, measured). The Host gate
+The default `.devcontainer/devcontainer.json` **is the headless
+installer** again (ADR 0043, 2026-12-22): the python:3.12 image, an sshd
+feature for `gh cs ssh`, and nothing else — the lane hosts the single-page
+installer and one auto-opened tab. The desktop eras are PARKED two levels
+deep (below Codespaces' one-level config discovery, test-pinned, one
+file-move from reviving): `.devcontainer/parked/fluxbox/` (ADR 0040's X11
+stack) and `.devcontainer/parked/hypr/` (ADR 0042's Wayland hybrid —
+Hyprland headless + wayvnc/noVNC + hypruse MCP for the agent, boot-confirmed
+on five boxes; every measurement — the azure-kernel/no-vkms answer, the
+libseat `noop` wall, the Lua-lexer configs, the discovered instance
+signature, the readiness loops — lives in ADR 0042). The desktop existed for
+ADR 0041's rung-4 human tick; with the doors rolled back it parks, noted in
+the ADR as the proven shape for a future Coder workspace desktop. Playwright
+stays installed here (`--extra claim`) for the Tailscale claim lane's
+console browser only. The Host gate
 learned `--allow-host` and the `{CODESPACE_NAME}-{port}.github.dev` pattern
 (12-17 measured: codespace ports ride the plain `github.dev` parent; the
 older `app.github.dev` shapes stay allowed for older boxes); the PIN mailbox
@@ -284,9 +276,9 @@ observed, and a new digest auto-adopts only after holding unchanged for the quie
 The snapshot lane needs `SNAPSHOT_PROVIDER=contabo` + the five `CONTABO_*` keys in the env file
 (panel-minted, token-scoped; see docs/deployment.md). `contabo-claim` is the operator-side
 preflight for that lane — Contabo has no credential-minting API, so the first
-Create press on a brand-new account stays human (the ADR 0041 sign-in door READS
-the pair off the API Access card and sets the API password itself once it exists)
-and the verb proves everything after it; unlike the Tailscale OAuth pair these credentials ride
+Create press on a brand-new account stays human (the claim form's walkthrough
+numbers the clicks on the API Access card; ADR 0041's door READ the pair off the
+page itself but rolled back with ADR 0043) and the verb proves everything after it; unlike the Tailscale OAuth pair these credentials ride
 to the box (the snapshot timer runs there), so the pin is a plain env key the next upload carries. The alert lane is opt-in via
 `WIZARD_ALERT_EMAIL` and rides the shared-core Postfix relay. All three verbs forward through the
 remote helper.

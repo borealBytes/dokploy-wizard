@@ -31,7 +31,7 @@
 set -u
 log() { printf '[hypr-boot] %s\n' "$*"; }
 
-REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO="$(cd "$(dirname "$0")/../../../" && pwd)"
 # the venv can live outside the repo (DW_VENV) — the local test container
 # mounts the real worktree, and a second interpreter would fight the host's
 # .venv (measured: host uv rebuilt it to 3.14 and the noble 3.12 side lost
@@ -121,7 +121,7 @@ seat_worker() {
     apt_desktop_set
     forensics
 
-    Hypr_conf="$REPO/.devcontainer/desktop/hyprland.lua"
+    Hypr_conf="$REPO/.devcontainer/parked/hypr/desktop/hyprland.lua"
     # aquamarine opens DRM cards through libseat. A container has no logind,
     # and seatd is a dead end HERE (measured 12-18): its seat is VT-bound,
     # there is no /dev/tty0, so the client can never become ACTIVE and every
@@ -227,7 +227,7 @@ seat_worker() {
 
     # kiosk: the unbounded waiter (ADR 0040 — a capped budget once painted a
     # frozen error wall), then the project's own chromium on the compositor
-    setsid nohup bash -c "while ! curl -sf -o /dev/null http://127.0.0.1:8765/; do sleep 5; done; cd '$REPO' && exec '$VENV_ABS/bin/python' .devcontainer/desktop/kiosk.py" \
+    setsid nohup bash -c "while ! curl -sf -o /dev/null http://127.0.0.1:8765/; do sleep 5; done; cd '$REPO' && exec '$VENV_ABS/bin/python' .devcontainer/parked/hypr/desktop/kiosk.py" \
         > /tmp/hypr-kiosk.log 2>&1 &
 
     # register hypruse for the box-side opencode (the binary lands from

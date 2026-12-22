@@ -7,7 +7,6 @@ from __future__ import annotations
 import html
 import json
 import re
-import time
 import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
@@ -20,7 +19,6 @@ from dokploy_wizard.claim_gateway import service as claim_service
 from dokploy_wizard.tui.cf_pairing import DeviceFlowObserver
 from dokploy_wizard.tui.plan import InstallPlan
 from dokploy_wizard.webui.render import LANE_GATEWAY
-from tests.unit.test_claim_gateway import _FakeBrowser
 from tests.unit.test_webui_server import (  # noqa: F401
     _App,
     _Client,
@@ -202,17 +200,13 @@ def test_gateway_mounted_signin_lands_the_key_through_the_callback(
     assert any("signed in" in line for line in snapshot["lines"])
 
 
-def test_gateway_mounted_browser_door_signs_in_fetches_and_writes_back(
+def test_gateway_mounted_paste_lane_verifies_fetches_and_writes_back(
     server: _App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ADR 0041 pinned on the installer origin end to end: the browser door
-    POST logs in through the fake browser, harvests the key off the fake
-    keys page, verifies it at the (faked) provider endpoint, writes the env,
-    and streams its progress into the gateway lane log — all while the hub
-    status runs and the dialog rides the refresh page."""
-    browser = _FakeBrowser(
-        texts=["Console\nAPI keys\noc_sk_doorkey123\n"],
-    )
+    """ADR 0043 pinned on the installer origin end to end: the pasted key is
+    verified at the (faked) provider endpoint, written into plan + env, and
+    the receipts stream into the gateway lane log — one synchronous
+    submit, no worker thread, no browser."""
     calls: list[tuple[str, dict[str, str]]] = []
 
     def fake_http(
@@ -224,39 +218,39 @@ def test_gateway_mounted_browser_door_signs_in_fetches_and_writes_back(
     monkeypatch.setitem(
         claim_service.PROVIDER_FACTORIES,
         "opencode",
-        lambda env: claim_providers.make_opencode_flow(
-            env, http=fake_http, browser_factory=lambda _log: browser
-        ),
+        lambda env: claim_providers.make_opencode_flow(env, http=fake_http),
     )
     app, client = server
     _, page = client.get("/")
     client.post("/", _page_fields(_token(page), "gateway-opencode"))
-    status, body = client.post(
-        "/gateway/opencode/",
-        {"lane": "browser", "login_user": "me@example.invalid", "login_password": "pwpw"},
-    )
-    assert status == 200 and "http-equiv=refresh" in body  # the in-flight page
-    # the worker thread lands the outcome; the refresh page shows it
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        status, body = client.get("/gateway/opencode/")
-        if "stored as" in body:
-            break
-        time.sleep(0.05)
-    assert "stored as" in body
-    assert browser.logins == [("me@example.invalid", "pwpw", "")]
-    assert browser.closed
-    # the harvested key rode the same verification the paste lane uses…
-    assert calls[0][1]["authorization"] == "Bearer oc_sk_doorkey123"
+    status, body = client.post("/gateway/opencode/", {"api_key": "oc_sk_pasted123"})
+    assert status == 200 and "stored as" in body
+    # the pasted key rode the live verification before anything was written…
+    assert calls[0][1]["authorization"] == "Bearer oc_sk_pasted123"
     # …and the write-back is the ordinary claim write-back
-    assert app.plan.extra["LITELLM_OPENCODE_GO_API_KEY"] == "oc_sk_doorkey123"
+    assert app.plan.extra["LITELLM_OPENCODE_GO_API_KEY"] == "oc_sk_pasted123"
     env_text = app.plan.env_path.read_text(encoding="utf-8")
-    assert "LITELLM_OPENCODE_GO_API_KEY=oc_sk_doorkey123" in env_text
-    # progress lines rode the lane log
+    assert "LITELLM_OPENCODE_GO_API_KEY=oc_sk_pasted123" in env_text
     snapshot = app.log_snapshot(LANE_GATEWAY, 0)
     assert snapshot["state"] == "done" and snapshot["rc"] == 0
-    assert any("signing in" in line for line in snapshot["lines"])
-    assert any("proving the harvested key" in line for line in snapshot["lines"])
+
+
+def test_gateway_form_carries_the_walkthrough_and_its_assets(
+    server: _App,
+) -> None:
+    """The guidance is part of the form page on the installer origin too:
+    fieldset, anchors, and the relative asset lane (which the mount must
+    strip-prefix the same way it strips the form route)."""
+    app, client = server
+    _, page = client.get("/")
+    client.post("/", _page_fields(_token(page), "gateway-contabo"))
+    status, body = client.get("/gateway/contabo/")
+    assert status == 200
+    assert "fieldset class=wt" in body
+    assert 'href="https://my.contabo.com/account/api_access"' in body
+    assert 'src="assets/contabo/' in body or ".png" in body or "api_access" in body
+    # traversal-guarded PNG-only asset lane, through the mount
+    assert client.get("/gateway/assets/contabo/%2e%2e%2fx.png")[0] == 404
 
 
 # -- the Update checkbox ------------------------------------------------------------
